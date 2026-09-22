@@ -2,7 +2,7 @@
 REM Build with MSVC — run from "x64 Native Tools Command Prompt for VS".
 REM Set ASIOSDK to the SDK root (folder containing common\ and host\).
 setlocal
-if "%ASIOSDK%"=="" set ASIOSDK=C:\asiosdk
+if "%ASIOSDK%"=="" set ASIOSDK=.\asiosdk
 if not exist obj mkdir obj
 
 cl /nologo /W3 /O2 /EHsc /MD /D_CRT_SECURE_NO_WARNINGS /wd4267 ^
