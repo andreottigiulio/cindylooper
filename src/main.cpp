@@ -34,6 +34,9 @@ namespace {
 constexpr const char* kAppClass = "CindyLooperMain";
 constexpr const char* kOptClass = "CindyLooperOptions";
 constexpr const char* kAppTitle = "CindyLooper";
+constexpr const char* kIniSectionAudio = "Audio";
+constexpr UINT kMsgUnloadSelectedDriver = WM_APP + 121;
+constexpr UINT kMsgUnloadDriverFromOk = WM_APP + 122;
 
 enum : int {
   IDC_BTN_OPTIONS = 1001,
@@ -49,6 +52,7 @@ enum : int {
   IDC_BTN_CLOSE   = 2007,
   IDC_BTN_REFRESH = 2008,
   IDC_BTN_CONTROL_PANEL = 2009,
+  IDC_BTN_OK      = 2010,
 };
 
 enum class LooperMode { STOPPED, REC, PLAY };
@@ -60,12 +64,16 @@ constexpr int    kAsioNameLen = 32;   // asiolist stores driver names in char[32
 
 // ---------------------------------------------------- ASIOSampleRate shim
 // With IEEE754_64FLOAT defined, ASIOSampleRate is a simple typedef to double.
+// Converts a native double into the ASIO sample-rate type used by the SDK.
 ASIOSampleRate ToAsioRate(double d)   { return d; }
+// Converts the ASIO sample-rate type back to a native double value.
 double         FromAsioRate(const ASIOSampleRate& r) { return r; }
 
 // ---------------------------------------------------------------- helpers
+// Clamps a value inside the [lo, hi] range.
 template <typename T> T Clamp(T v, T lo, T hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
+// Returns sample size in bytes for supported ASIO sample formats.
 long SampleWidth(long type)
 {
   switch (type) {
@@ -77,6 +85,7 @@ long SampleWidth(long type)
   }
 }
 
+// Human-readable label for supported ASIO sample formats.
 const char* FormatTypeName(long type)
 {
   switch (type) {
@@ -88,6 +97,7 @@ const char* FormatTypeName(long type)
   }
 }
 
+// Decodes a single sample from the ASIO input buffer into normalized double.
 double ReadSample(const unsigned char* p, long type)
 {
   switch (type) {
@@ -108,6 +118,7 @@ double ReadSample(const unsigned char* p, long type)
   }
 }
 
+// Encodes a normalized double sample into the target ASIO output format.
 void WriteSample(unsigned char* p, long type, double s)
 {
   switch (type) {
@@ -150,6 +161,7 @@ struct LooperState {
   size_t playPosition = 0;          // current playback position in buffer
   std::mutex mutex;                // protects buffer and mode
   
+  // Clears recorded audio and returns looper to stopped state.
   void Clear() {
     std::lock_guard<std::mutex> lock(mutex);
     buffer.clear();
@@ -157,6 +169,7 @@ struct LooperState {
     mode = LooperMode::STOPPED;
   }
   
+  // Starts a new recording by resetting buffer and position.
   void StartRecord() {
     std::lock_guard<std::mutex> lock(mutex);
     buffer.clear();
@@ -164,12 +177,14 @@ struct LooperState {
     mode = LooperMode::REC;
   }
   
+  // Finishes recording and switches looper to playback mode.
   void StopRecordAndPlay() {
     std::lock_guard<std::mutex> lock(mutex);
     playPosition = 0;
     mode = LooperMode::PLAY;
   }
   
+  // Stops loop playback/recording without deleting recorded buffer.
   void StopPlayback() {
     std::lock_guard<std::mutex> lock(mutex);
     mode = LooperMode::STOPPED;
@@ -185,6 +200,7 @@ struct StreamParams {
   ASIOBufferInfo buffers[2];
 };
 
+// Runtime driver state managed mostly by the UI thread.
 struct DriverState {              // UI thread only (srCurrent is shared)
   bool loaded = false;
   std::string name;
@@ -201,6 +217,7 @@ struct DriverState {              // UI thread only (srCurrent is shared)
 
   // Explicit reset instead of whole-struct assignment: the atomic member
   // makes the implicit copy-assignment deleted.
+  // Resets all cached driver/runtime fields to defaults.
   void Reset()
   {
     loaded = false;
@@ -227,7 +244,22 @@ AsioDrivers* g_drivers = nullptr;   // our own instance; no SDK global needed
 std::atomic<bool>          g_resetRequested{false};
 std::atomic<StreamParams*> g_active{nullptr};
 ASIOCallbacks g_callbacks{};
+bool g_driverOpInProgress = false;
+bool g_optionsUiSyncInProgress = false;
+bool g_skipNextOptionsActivateRefresh = false;
+bool g_unloadInProgress = false;
+bool g_asioInitialized = false;
+char g_iniPath[MAX_PATH] = {};
 
+struct SavedSettings {
+  std::string driverName;
+  double sampleRate = 48000.0;
+  long inChannel = 0;
+  long outChannel = 0;
+  long bufferSize = 0;
+};
+
+// Lazily creates and returns the ASIO driver-list helper object.
 AsioDrivers* EnsureAsioDrivers()
 {
   if (!g_drivers) g_drivers = new AsioDrivers();
@@ -235,15 +267,125 @@ AsioDrivers* EnsureAsioDrivers()
 }
 
 // forward decls (mutually recursive UI helpers)
+std::vector<std::string> EnumDrivers();
 bool LoadDriver(const std::string& name, HWND sysRef);
+void UnloadDriverInternal();
 void StopStream();
 void UpdateToggleText();
 void UpdateStatus();
 void UpdateInfo();
 void RefreshOptionsControls();
+void SafeRefreshOptions();
+void ApplyOptionsFromDialog(HWND hopts);
 void OpenOptions();
+void SaveSettings();
+
+void InitIniPath()
+{
+  DWORD len = GetModuleFileNameA(nullptr, g_iniPath, MAX_PATH);
+  if (len == 0 || len >= MAX_PATH) {
+    std::strcpy(g_iniPath, "cindylooper.ini");
+    return;
+  }
+
+  for (int i = static_cast<int>(len) - 1; i >= 0; --i) {
+    if (g_iniPath[i] == '\\' || g_iniPath[i] == '/') {
+      std::strcpy(g_iniPath + i + 1, "cindylooper.ini");
+      return;
+    }
+  }
+  std::strcpy(g_iniPath, "cindylooper.ini");
+}
+
+bool DriverExists(const std::vector<std::string>& names, const std::string& name)
+{
+  return std::find(names.begin(), names.end(), name) != names.end();
+}
+
+bool LoadSavedSettings(SavedSettings* out)
+{
+  if (!out) return false;
+
+  char driver[256] = {};
+  GetPrivateProfileStringA(kIniSectionAudio, "Driver", "", driver, sizeof(driver), g_iniPath);
+  if (!driver[0]) return false;
+
+  out->driverName = driver;
+  out->sampleRate = GetPrivateProfileIntA(kIniSectionAudio, "SampleRate", 48000, g_iniPath);
+  out->inChannel = GetPrivateProfileIntA(kIniSectionAudio, "InputChannel", 0, g_iniPath);
+  out->outChannel = GetPrivateProfileIntA(kIniSectionAudio, "OutputChannel", 0, g_iniPath);
+  out->bufferSize = GetPrivateProfileIntA(kIniSectionAudio, "BufferSize", 0, g_iniPath);
+  return true;
+}
+
+void ApplySavedSettingsToDriver(const SavedSettings& s)
+{
+  if (g_drv.numIn > 0) g_drv.inChannel = Clamp(s.inChannel, 0L, g_drv.numIn - 1);
+  else g_drv.inChannel = 0;
+  if (g_drv.numOut > 0) g_drv.outChannel = Clamp(s.outChannel, 0L, g_drv.numOut - 1);
+  else g_drv.outChannel = 0;
+
+  g_drv.bufferSize = s.bufferSize;
+  if (g_drv.bufferSize > 0) {
+    if (g_drv.bufferSize < g_drv.bMin) g_drv.bufferSize = g_drv.bMin;
+    if (g_drv.bufferSize > g_drv.bMax) g_drv.bufferSize = g_drv.bMax;
+  }
+
+  g_drv.srWanted = s.sampleRate > 0.0 ? s.sampleRate : 48000.0;
+}
+
+bool RestoreSavedSettings()
+{
+  SavedSettings saved;
+  if (!LoadSavedSettings(&saved)) return false;
+
+  const std::vector<std::string> names = EnumDrivers();
+  if (!DriverExists(names, saved.driverName)) return false;
+  if (!LoadDriver(saved.driverName, g_main)) return false;
+
+  ApplySavedSettingsToDriver(saved);
+  UpdateToggleText();
+  UpdateStatus();
+  return true;
+}
+
+void SaveSettings()
+{
+  if (!g_drv.loaded || !g_iniPath[0]) return;
+
+  char value[64];
+  WritePrivateProfileStringA(kIniSectionAudio, "Driver", g_drv.name.c_str(), g_iniPath);
+
+  std::sprintf(value, "%.0f", g_drv.srWanted);
+  WritePrivateProfileStringA(kIniSectionAudio, "SampleRate", value, g_iniPath);
+
+  std::sprintf(value, "%ld", g_drv.inChannel);
+  WritePrivateProfileStringA(kIniSectionAudio, "InputChannel", value, g_iniPath);
+
+  std::sprintf(value, "%ld", g_drv.outChannel);
+  WritePrivateProfileStringA(kIniSectionAudio, "OutputChannel", value, g_iniPath);
+
+  std::sprintf(value, "%ld", g_drv.bufferSize);
+  WritePrivateProfileStringA(kIniSectionAudio, "BufferSize", value, g_iniPath);
+}
+
+// Re-reads capabilities and runtime defaults from the currently loaded driver.
+void RefreshLoadedDriverState()
+{
+  if (!g_drv.loaded) return;
+
+  ASIOGetChannels(&g_drv.numIn, &g_drv.numOut);
+  ASIOGetBufferSize(&g_drv.bMin, &g_drv.bMax, &g_drv.bPref, &g_drv.bGran);
+  ASIOSampleRate srApi{};
+  if (ASIOGetSampleRate(&srApi) == ASE_OK) {
+    double sr = FromAsioRate(srApi);
+    g_drv.srCurrent.store(sr);
+    if (sr > 0.0) g_drv.srWanted = sr;
+  }
+}
 
 // --------------------------------------------------------------- ASIO glue
+// Enumerates available ASIO driver names from the SDK driver list.
 std::vector<std::string> EnumDrivers()
 {
   std::vector<std::string> out;
@@ -267,16 +409,41 @@ std::vector<std::string> EnumDrivers()
   return out;
 }
 
-void UnloadDriver()
+// Stops active stream and fully unloads the currently selected ASIO driver.
+void UnloadDriverInternal()
 {
+  if (g_unloadInProgress) return;
+  g_unloadInProgress = true;
+
   StopStream();
-  if (g_drv.loaded) {
-    ASIOExit();
-    if (g_drivers) g_drivers->removeCurrentDriver();
-    g_drv.Reset();
+
+  if (g_asioInitialized) {
+    __try {
+      ASIOExit();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+      // Some drivers are unstable during teardown; keep the UI alive.
+    }
+    g_asioInitialized = false;
   }
+
+  if (g_drivers) {
+    __try {
+      g_drivers->removeCurrentDriver();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+      // Keep app alive even if the vendor unload path faults.
+    }
+  }
+
+  g_drv.Reset();
+  g_unloadInProgress = false;
 }
 
+void UnloadDriver()
+{
+  UnloadDriverInternal();
+}
+
+// Loads and initializes one ASIO driver, then caches its capabilities.
 bool LoadDriver(const std::string& name, HWND sysRef)
 {
   UnloadDriver();
@@ -302,22 +469,19 @@ bool LoadDriver(const std::string& name, HWND sysRef)
     return false;
   }
 
+  g_asioInitialized = true;
   g_drv.loaded  = true;
   g_drv.name    = name;
   g_drv.version = di.driverVersion;
-  ASIOGetChannels(&g_drv.numIn, &g_drv.numOut);
-  ASIOGetBufferSize(&g_drv.bMin, &g_drv.bMax, &g_drv.bPref, &g_drv.bGran);
-  ASIOSampleRate srApi{};
-  ASIOGetSampleRate(&srApi);
-  double sr = FromAsioRate(srApi);
-  g_drv.srCurrent.store(sr);
-  g_drv.srWanted = (sr > 0.0) ? sr : 48000.0;
+  RefreshLoadedDriverState();
+  if (g_drv.srCurrent.load() <= 0.0) g_drv.srWanted = 48000.0;
   g_drv.inChannel = 0;
   g_drv.outChannel = 0;
   g_drv.bufferSize = 0;
   return true;
 }
 
+// Main audio callback: handles passthrough, record, and loop playback.
 void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
 {
   StreamParams* p = g_active.load(std::memory_order_acquire);
@@ -359,14 +523,17 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
   ASIOOutputReady();
 }
 
+// ASIO callback for sample-rate changes notified by the driver.
 void OnRateChange(ASIOSampleRate rate) { g_drv.srCurrent.store(FromAsioRate(rate)); }
 
+// Time-info callback wrapper that reuses the plain buffer callback path.
 ASIOTime* OnBufferSwitchTimeInfo(ASIOTime*, long index, ASIOBool direct)
 {
   OnBufferSwitch(index, direct);
   return nullptr;
 }
 
+// Generic ASIO message callback used for reset/support notifications.
 long OnAsioMessage(long selector, long value, void* /*message*/, double* /*opt*/)
 {
   switch (selector) {
@@ -387,6 +554,7 @@ long OnAsioMessage(long selector, long value, void* /*message*/, double* /*opt*/
   }
 }
 
+// Registers function pointers used by ASIO for audio and control callbacks.
 void SetupCallbacks()
 {
   g_callbacks.bufferSwitch         = &OnBufferSwitch;
@@ -395,6 +563,7 @@ void SetupCallbacks()
   g_callbacks.bufferSwitchTimeInfo = &OnBufferSwitchTimeInfo;
 }
 
+// Creates ASIO buffers and starts real-time streaming with current settings.
 bool StartStream(HWND parent)
 {
   if (g_drv.started) return true;
@@ -472,6 +641,7 @@ bool StartStream(HWND parent)
   return true;
 }
 
+// Stops ASIO processing and disposes callback snapshot and driver buffers.
 void StopStream()
 {
   // Order matters: detach first (callback becomes a no-op), then ASIOStop,
@@ -483,6 +653,7 @@ void StopStream()
 }
 
 // -------------------------------------------------------------- UI helpers
+// Convenience helper to create one Win32 control and apply default GUI font.
 HWND AddControl(HWND parent, const char* cls, const char* text, DWORD style,
                 int x, int y, int w, int h, int id)
 {
@@ -495,6 +666,7 @@ HWND AddControl(HWND parent, const char* cls, const char* text, DWORD style,
   return c;
 }
 
+// Finds a combobox item by its associated numeric item-data value.
 int FindComboItemByData(HWND h, long data)
 {
   int n = static_cast<int>(SendMessageA(h, CB_GETCOUNT, 0, 0));
@@ -503,6 +675,7 @@ int FindComboItemByData(HWND h, long data)
   return CB_ERR;
 }
 
+// Selects combobox item by item-data, with fallback to first element.
 void SelectComboItemByData(HWND h, long data)
 {
   int i = FindComboItemByData(h, data);
@@ -510,6 +683,7 @@ void SelectComboItemByData(HWND h, long data)
   if (i != CB_ERR) SendMessageA(h, CB_SETCURSEL, i, 0);
 }
 
+// Returns currently selected combobox item-data, or fallback on no selection.
 long SelectedComboData(HWND h, long fallback)
 {
   int i = static_cast<int>(SendMessageA(h, CB_GETCURSEL, 0, 0));
@@ -517,17 +691,21 @@ long SelectedComboData(HWND h, long fallback)
   return static_cast<long>(SendMessageA(h, CB_GETITEMDATA, i, 0));
 }
 
+// Selects combobox item by visible text, with fallback to first entry.
 void SelectComboItemByText(HWND h, const std::string& text)
 {
   int n = static_cast<int>(SendMessageA(h, CB_GETCOUNT, 0, 0));
   for (int i = 0; i < n; ++i) {
-    char buf[128];
-    SendMessageA(h, CB_GETLBTEXT, i, reinterpret_cast<LPARAM>(buf));
-    if (text == buf) { SendMessageA(h, CB_SETCURSEL, i, 0); return; }
+    int len = static_cast<int>(SendMessageA(h, CB_GETLBTEXTLEN, i, 0));
+    if (len < 0) continue;
+    std::vector<char> buf(static_cast<size_t>(len) + 1, '\0');
+    if (SendMessageA(h, CB_GETLBTEXT, i, reinterpret_cast<LPARAM>(buf.data())) == CB_ERR) continue;
+    if (text == buf.data()) { SendMessageA(h, CB_SETCURSEL, i, 0); return; }
   }
   if (n > 0) SendMessageA(h, CB_SETCURSEL, 0, 0);
 }
 
+// Populates input/output channel combobox from current driver channels.
 void FillChannelCombo(HWND h, bool input)
 {
   SendMessageA(h, CB_RESETCONTENT, 0, 0);
@@ -549,6 +727,7 @@ void FillChannelCombo(HWND h, bool input)
   SelectComboItemByData(h, input ? g_drv.inChannel : g_drv.outChannel);
 }
 
+// Populates available sample-rate choices supported by the current driver.
 void FillRateCombo(HWND h)
 {
   SendMessageA(h, CB_RESETCONTENT, 0, 0);
@@ -571,6 +750,7 @@ void FillRateCombo(HWND h)
   }
 }
 
+// Populates buffer-size choices derived from driver limits and granularity.
 void FillBufferCombo(HWND h)
 {
   SendMessageA(h, CB_RESETCONTENT, 0, 0);
@@ -594,22 +774,28 @@ void FillBufferCombo(HWND h)
   SelectComboItemByData(h, g_drv.bufferSize ? g_drv.bufferSize : g_drv.bPref);
 }
 
+// Refreshes the driver list combobox and auto-loads the first driver if needed.
 void FillDriverCombo(HWND h)
 {
+  g_optionsUiSyncInProgress = true;
   std::vector<std::string> names = EnumDrivers();
   SendMessageA(h, CB_RESETCONTENT, 0, 0);
+
   for (const std::string& n : names)
-    SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(n.c_str()));
-  if (names.empty()) return;
+  {
+    LRESULT idx = SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(n.c_str()));
+    SendMessageA(h, CB_SETITEMDATA, idx, idx);
+  }
 
   if (g_drv.loaded) {
     SelectComboItemByText(h, g_drv.name);
-  } else {
+  } else if (!names.empty()) {
     SendMessageA(h, CB_SETCURSEL, 0, 0);
-    if (LoadDriver(names[0], g_main)) RefreshOptionsControls();
   }
+  g_optionsUiSyncInProgress = false;
 }
 
+// Refreshes all option controls to reflect current driver configuration.
 void RefreshOptionsControls()
 {
   if (!g_opts) return;
@@ -620,13 +806,52 @@ void RefreshOptionsControls()
   UpdateInfo();
 }
 
+// Centralized safe refresh path for the options window.
+void SafeRefreshOptions()
+{
+  if (!g_opts || g_driverOpInProgress) return;
+
+  g_driverOpInProgress = true;
+  g_optionsUiSyncInProgress = true;
+
+  if (g_drv.loaded) {
+    const std::string name = g_drv.name;
+    const long inChannel = g_drv.inChannel;
+    const long outChannel = g_drv.outChannel;
+    const long bufferSize = g_drv.bufferSize;
+    const double wantedRate = g_drv.srWanted;
+
+    if (LoadDriver(name, g_main)) {
+      if (g_drv.numIn > 0) g_drv.inChannel = Clamp(inChannel, 0L, g_drv.numIn - 1);
+      else g_drv.inChannel = 0;
+      if (g_drv.numOut > 0) g_drv.outChannel = Clamp(outChannel, 0L, g_drv.numOut - 1);
+      else g_drv.outChannel = 0;
+      g_drv.bufferSize = bufferSize;
+      g_drv.srWanted = wantedRate;
+    }
+  }
+
+  HWND hDrv = GetDlgItem(g_opts, IDC_CMB_DRIVER);
+  std::string wanted = g_drv.name;
+  FillDriverCombo(hDrv);
+  if (!wanted.empty()) SelectComboItemByText(hDrv, wanted);
+
+  RefreshOptionsControls();
+  UpdateToggleText();
+  UpdateStatus();
+  g_optionsUiSyncInProgress = false;
+  g_driverOpInProgress = false;
+}
+
 // ---------------------------------------------------------------- status UI
+// Updates AVVIA/FERMA label according to stream running state.
 void UpdateToggleText()
 {
   SetWindowTextA(GetDlgItem(g_main, IDC_BTN_TOGGLE),
                  g_drv.started ? "FERMA" : "AVVIA");
 }
 
+// Updates main window status text with stream and latency information.
 void UpdateStatus()
 {
   char s[512];
@@ -647,6 +872,7 @@ void UpdateStatus()
   SetWindowTextA(GetDlgItem(g_main, IDC_ST_STATUS), s);
 }
 
+// Updates detailed driver info panel in the options window.
 void UpdateInfo()
 {
   if (!g_opts) return;
@@ -669,6 +895,7 @@ void UpdateInfo()
   SetWindowTextA(GetDlgItem(g_opts, IDC_ST_INFO), s);
 }
 
+// Handles user parameter changes, stopping stream if live reconfigure is needed.
 void ParamChanged()
 {
   if (g_drv.started) {
@@ -681,19 +908,61 @@ void ParamChanged()
   UpdateInfo();
 }
 
-// ------------------------------------------------------------ options window
-void OnDriverComboChange(HWND hopts)
+// Applies staged options only when user confirms with OK.
+void ApplyOptionsFromDialog(HWND hopts)
 {
-  int i = static_cast<int>(SendDlgItemMessageA(hopts, IDC_CMB_DRIVER, CB_GETCURSEL, 0, 0));
-  if (i == CB_ERR) return;
-  char name[kAsioNameLen] = "";
-  SendDlgItemMessageA(hopts, IDC_CMB_DRIVER, CB_GETLBTEXT, i,
-                      reinterpret_cast<LPARAM>(name));
-  if (g_drv.loaded && g_drv.name == name) return;
-  if (LoadDriver(name, g_main)) RefreshOptionsControls();
+  HWND hDrv = GetDlgItem(hopts, IDC_CMB_DRIVER);
+  int sel = static_cast<int>(SendMessageA(hDrv, CB_GETCURSEL, 0, 0));
+  if (sel == CB_ERR) {
+    MessageBoxA(hopts, "Seleziona un driver.", kAppTitle, MB_ICONINFORMATION);
+    return;
+  }
+
+  int len = static_cast<int>(SendMessageA(hDrv, CB_GETLBTEXTLEN, sel, 0));
+  if (len < 0) return;
+  std::vector<char> name(static_cast<size_t>(len) + 1, '\0');
+  if (SendMessageA(hDrv, CB_GETLBTEXT, sel, reinterpret_cast<LPARAM>(name.data())) == CB_ERR) return;
+
+  bool driverChanged = (!g_drv.loaded || g_drv.name != name.data());
+  if (driverChanged) {
+    if (!LoadDriver(name.data(), g_main)) return;
+    RefreshOptionsControls();
+  }
+
+  long inSel = SelectedComboData(GetDlgItem(hopts, IDC_CMB_IN), g_drv.inChannel);
+  long outSel = SelectedComboData(GetDlgItem(hopts, IDC_CMB_OUT), g_drv.outChannel);
+  long bufSel = SelectedComboData(GetDlgItem(hopts, IDC_CMB_BUFFER), g_drv.bufferSize);
+  long rateIdx = SelectedComboData(GetDlgItem(hopts, IDC_CMB_RATE), -1);
+
+  if (inSel >= 0 && inSel < g_drv.numIn) g_drv.inChannel = inSel;
+  if (outSel >= 0 && outSel < g_drv.numOut) g_drv.outChannel = outSel;
+  if (bufSel > 0) g_drv.bufferSize = bufSel;
+  if (rateIdx >= 0 && rateIdx < kNumRates) g_drv.srWanted = kRates[rateIdx];
+
+  SaveSettings();
   ParamChanged();
 }
 
+// ------------------------------------------------------------ options window
+// Handles selection change of the ASIO driver combobox.
+void OnDriverComboChange(HWND hopts)
+{
+  if (g_driverOpInProgress || g_optionsUiSyncInProgress) return;
+  HWND hDrv = GetDlgItem(hopts, IDC_CMB_DRIVER);
+  int i = static_cast<int>(SendMessageA(hDrv, CB_GETCURSEL, 0, 0));
+  if (i == CB_ERR) return;
+
+  int len = static_cast<int>(SendDlgItemMessageA(hopts, IDC_CMB_DRIVER, CB_GETLBTEXTLEN, i, 0));
+  if (len < 0) return;
+  std::vector<char> name(static_cast<size_t>(len) + 1, '\0');
+  if (SendDlgItemMessageA(hopts, IDC_CMB_DRIVER, CB_GETLBTEXT, i,
+                          reinterpret_cast<LPARAM>(name.data())) == CB_ERR) return;
+  if (g_drv.loaded && g_drv.name == name.data()) return;
+  if (LoadDriver(name.data(), g_main)) RefreshOptionsControls();
+  ParamChanged();
+}
+
+// Opens vendor ASIO control panel for the currently loaded driver.
 void ShowAsioControlPanel()
 {
   if (!g_drv.loaded) {
@@ -705,6 +974,7 @@ void ShowAsioControlPanel()
   }
 }
 
+// Creates (once) and shows the options popup window and its controls.
 void OpenOptions()
 {
   if (!g_opts) {
@@ -721,8 +991,8 @@ void OpenOptions()
                SS_LEFT, 20, 12, 260, 18, 0);
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
                20, 32, 196, 240, IDC_CMB_DRIVER);
-    AddControl(g_opts, "BUTTON", "Agg.", BS_PUSHBUTTON | WS_TABSTOP,
-               224, 32, 56, 24, IDC_BTN_REFRESH);
+    AddControl(g_opts, "BUTTON", "Opzioni driver", BS_PUSHBUTTON | WS_TABSTOP,
+           218, 30, 80, 24, IDC_BTN_CONTROL_PANEL);
     AddControl(g_opts, "STATIC", "Canale di ingresso:", SS_LEFT, 20, 68, 260, 18, 0);
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
                20, 88, 260, 240, IDC_CMB_IN);
@@ -736,53 +1006,64 @@ void OpenOptions()
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
                20, 256, 260, 240, IDC_CMB_BUFFER);
     AddControl(g_opts, "STATIC", "", SS_LEFT | WS_BORDER, 20, 292, 260, 160, IDC_ST_INFO);
-    AddControl(g_opts, "BUTTON", "Pannello driver", BS_PUSHBUTTON | WS_TABSTOP,
-               20, 462, 126, 28, IDC_BTN_CONTROL_PANEL);
+    AddControl(g_opts, "BUTTON", "OK", BS_PUSHBUTTON | WS_TABSTOP,
+               64, 462, 84, 28, IDC_BTN_OK);
     AddControl(g_opts, "BUTTON", "Chiudi", BS_PUSHBUTTON | WS_TABSTOP,
-               154, 462, 126, 28, IDC_BTN_CLOSE);
+               152, 462, 84, 28, IDC_BTN_CLOSE);
   }
-  FillDriverCombo(GetDlgItem(g_opts, IDC_CMB_DRIVER));  // rescan each open
-  UpdateInfo();
+  SafeRefreshOptions();
   ShowWindow(g_opts, SW_SHOW);
   SetForegroundWindow(g_opts);
 }
 
 // ------------------------------------------------------------- window procs
+// Window procedure for the options popup (controls, combos, refresh actions).
 LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
   (void)l;
   switch (m) {
+    case kMsgUnloadSelectedDriver:
+      if (g_driverOpInProgress) return 0;
+      g_driverOpInProgress = true;
+      // Keep this path minimal: unload only, avoid re-enumeration/repopulation
+      // while driver teardown is in progress.
+      UnloadDriver();
+      g_skipNextOptionsActivateRefresh = true;
+      UpdateToggleText();
+      UpdateStatus();
+      UpdateInfo();
+      g_driverOpInProgress = false;
+      return 0;
     case WM_COMMAND: {
       int id = LOWORD(w), note = HIWORD(w);
+      if (note == CBN_SELCHANGE && (g_driverOpInProgress || g_optionsUiSyncInProgress)) break;
       if (note != CBN_SELCHANGE) {
-        if (id == IDC_BTN_REFRESH) FillDriverCombo(GetDlgItem(h, IDC_CMB_DRIVER));
+        if (id == IDC_BTN_REFRESH) {
+          SafeRefreshOptions();
+        }
+        else if (id == IDC_BTN_OK) {
+          ApplyOptionsFromDialog(h);
+        }
         else if (id == IDC_BTN_CONTROL_PANEL) ShowAsioControlPanel();
         else if (id == IDC_BTN_CLOSE) ShowWindow(h, SW_HIDE);
         break;
       }
       switch (id) {
         case IDC_CMB_DRIVER:
-          OnDriverComboChange(h);
+          // Staged, apply on OK.
           break;
         case IDC_CMB_IN:
-          g_drv.inChannel = SelectedComboData(GetDlgItem(h, IDC_CMB_IN), g_drv.inChannel);
-          ParamChanged();
+          // Staged, apply on OK.
           break;
         case IDC_CMB_OUT:
-          g_drv.outChannel = SelectedComboData(GetDlgItem(h, IDC_CMB_OUT), g_drv.outChannel);
-          ParamChanged();
+          // Staged, apply on OK.
           break;
         case IDC_CMB_RATE: {
-          long ri = SelectedComboData(GetDlgItem(h, IDC_CMB_RATE), -1);
-          if (ri >= 0 && ri < kNumRates) {
-            g_drv.srWanted = kRates[ri];
-            ParamChanged();
-          }
+          // Staged, apply on OK.
           break;
         }
         case IDC_CMB_BUFFER:
-          g_drv.bufferSize = SelectedComboData(GetDlgItem(h, IDC_CMB_BUFFER), g_drv.bufferSize);
-          ParamChanged();
+          // Staged, apply on OK.
           break;
       }
       break;
@@ -790,8 +1071,12 @@ LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_ACTIVATE:
       // When window regains focus (e.g., after closing ASIO control panel),
       // refresh all controls in case driver settings changed
-      if (LOWORD(w) != WA_INACTIVE) {
-        RefreshOptionsControls();
+      if (LOWORD(w) != WA_INACTIVE && !g_driverOpInProgress) {
+        if (g_skipNextOptionsActivateRefresh) {
+          g_skipNextOptionsActivateRefresh = false;
+          break;
+        }
+        SafeRefreshOptions();
       }
       break;
     case WM_CLOSE:
@@ -801,9 +1086,20 @@ LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
   return DefWindowProcA(h, m, w, l);
 }
 
+// Window procedure for the main app window and periodic status updates.
 LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
   switch (m) {
+    case kMsgUnloadDriverFromOk:
+      if (g_driverOpInProgress) return 0;
+      g_driverOpInProgress = true;
+      UnloadDriver();
+      UpdateToggleText();
+      UpdateStatus();
+      if (g_opts && IsWindowVisible(g_opts)) SafeRefreshOptions();
+      else if (g_opts) UpdateInfo();
+      g_driverOpInProgress = false;
+      return 0;
     case WM_CREATE:
       AddControl(h, "BUTTON", "Opzioni audio", BS_PUSHBUTTON | WS_TABSTOP,
                  20, 14, 200, 28, IDC_BTN_OPTIONS);
@@ -862,9 +1158,11 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
 
 } // namespace
 
+// Win32 entry point: registers windows, initializes COM, runs message loop.
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
 {
   g_hInst = hInst;
+  InitIniPath();
 
   WNDCLASSA wc{};
   wc.hInstance     = hInst;
@@ -880,7 +1178,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
 
   if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
 
-  RECT rc{0, 0, 240, 170};
+  RECT rc{0, 0, 240, 370};
   DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
   AdjustWindowRect(&rc, style, FALSE);
   g_main = CreateWindowExA(0, kAppClass, kAppTitle, style,
@@ -889,6 +1187,11 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
                            nullptr, nullptr, hInst, nullptr);
   if (!g_main) { CoUninitialize(); return 1; }
   ShowWindow(g_main, show);
+  UpdateWindow(g_main);
+
+  if (!RestoreSavedSettings()) {
+    OpenOptions();
+  }
 
   MSG msg;
   while (GetMessageA(&msg, nullptr, 0, 0) > 0) {
