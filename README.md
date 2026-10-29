@@ -32,6 +32,11 @@ Non servono privilegi di amministratore, non viene installato nulla nel sistema 
 `PATH` non viene modificato in modo permanente (viene esteso solo nel processo dello
 script, perché il compilatore trovi le proprie DLL).
 
+Al primo avvio lo script scarica circa 370 MB (Git 57 MB, CMake 52 MB, GCC 263 MB) e
+occupa circa 1,8 GB in `work\`; le build successive sono incrementali e funzionano anche
+offline. Servono solo PowerShell 5.1 (incluso in Windows 10), `curl.exe` e `tar.exe` di
+sistema (Windows 10 1803+); se mancano, lo script usa i fallback nativi di PowerShell.
+
 Opzioni utili:
 
 ```bat
@@ -68,6 +73,26 @@ Per aggiornare una versione si modificano URL e nome file nella tabella `$Toolch
 all'inizio di `scripts/build.ps1`. Lo script stampa lo SHA-256 di ogni archivio
 scaricato; il controllo di hash *pin* non è ancora applicato.
 
+### Git portatile e credenziali
+
+Il Git scaricato non viene messo nel `PATH`: per usarlo manualmente serve il percorso
+completo.
+
+```bat
+work\tools\git\bin\git.exe status
+work\tools\git\bin\git.exe push origin main
+```
+
+La prima volta che un'operazione verso GitHub richiede credenziali, Git Credential
+Manager apre la finestra *Select a credential helper*: scegli **manager**, spunta
+*Always use this from now on* e premi *Select*, poi completa il login nel browser.
+`wincred` e `<no helper>` non supportano più l'autenticazione GitHub e producono
+`Invalid username or token`.
+
+La credenziale viene salvata da GCM nel Windows Credential Manager ed è quindi valida
+anche per il Git di sistema; se la finestra dell'helper ricompare, rispondi allo stesso
+modo.
+
 ### Build con CMake già installato
 
 Se hai già CMake e un compilatore (GCC o MSVC x64):
@@ -85,14 +110,16 @@ Opzioni CMake:
 
 ### Build con MSVC
 
-Se preferisci Visual Studio, da *x64 Native Tools Command Prompt*:
+Serve Visual Studio (o Build Tools) con il workload *Desktop development with C++*:
+da *x64 Native Tools Command Prompt*:
 
 ```bat
 build.bat
 ```
 
-Compila in `bin\cindylooper.exe` con CRT statico (`/MT`). La variabile `ASIOSDK`
-può puntare a un SDK esterno.
+Compila in `bin\cindylooper.exe` con CRT statico (`/MT`), quindi non serve il
+redistributable Visual C++. Gli oggetti intermedi finiscono in `obj\`. La variabile
+`ASIOSDK` può puntare a un SDK esterno.
 
 ## Layout del repository
 
@@ -140,6 +167,23 @@ float32 LSB.
 - Un solo loop e un solo canale per direzione; nessun mixer tra ingresso e loop.
 - Con GCC non c'è la protezione SEH attorno a `ASIOExit`/`removeCurrentDriver`
   (disponibile solo nelle build MSVC).
+
+## Risoluzione problemi
+
+- **Prima build lenta**: circa 370 MB di download e 1,8 GB di estrazione; antivirus e
+  indicizzazione possono allungare i tempi. Le build successive sono incrementali.
+- **`sh.exe was found in your PATH`**: capita solo lanciando CMake a mano da Git Bash,
+  perché il generatore *MinGW Makefiles* non convive con `sh.exe` nel `PATH`. Usa
+  `build.cmd` (lo script lo rimuove solo dal proprio processo) o avvia CMake da `cmd`.
+- **Build incoerenti dopo aver cambiato compilatore o generatore**: svuota la cache con
+  `clean.cmd -Binaries` (rimuove anche `work\build`) e ricompila.
+- **SDK ASIO in un'altra cartella**: passa `-DASIOSDK_DIR=<percorso>` a CMake.
+- **`Invalid username or token` al push**: vedi
+  [Git portatile e credenziali](#git-portatile-e-credenziali).
+- **"Il driver ha richiesto un reset"**: il driver ha cambiato parametri mentre lo
+  stream era attivo; premere di nuovo `AVVIA`.
+- **Un driver instabile fa chiudere l'app allo scaricamento**: nelle build GCC manca la
+  protezione SEH attorno a `ASIOExit` (vedi [Limiti noti](#limiti-noti)).
 
 ## Roadmap
 
