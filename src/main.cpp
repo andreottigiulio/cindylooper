@@ -418,20 +418,29 @@ void UnloadDriverInternal()
   StopStream();
 
   if (g_asioInitialized) {
+#if defined(_MSC_VER)
     __try {
       ASIOExit();
     } __except (EXCEPTION_EXECUTE_HANDLER) {
       // Some drivers are unstable during teardown; keep the UI alive.
     }
+#else
+    // GCC has no __try/__except; vendor faults abort the app here.
+    ASIOExit();
+#endif
     g_asioInitialized = false;
   }
 
   if (g_drivers) {
+#if defined(_MSC_VER)
     __try {
       g_drivers->removeCurrentDriver();
     } __except (EXCEPTION_EXECUTE_HANDLER) {
       // Keep app alive even if the vendor unload path faults.
     }
+#else
+    g_drivers->removeCurrentDriver();
+#endif
   }
 
   g_drv.Reset();
@@ -944,24 +953,6 @@ void ApplyOptionsFromDialog(HWND hopts)
 }
 
 // ------------------------------------------------------------ options window
-// Handles selection change of the ASIO driver combobox.
-void OnDriverComboChange(HWND hopts)
-{
-  if (g_driverOpInProgress || g_optionsUiSyncInProgress) return;
-  HWND hDrv = GetDlgItem(hopts, IDC_CMB_DRIVER);
-  int i = static_cast<int>(SendMessageA(hDrv, CB_GETCURSEL, 0, 0));
-  if (i == CB_ERR) return;
-
-  int len = static_cast<int>(SendDlgItemMessageA(hopts, IDC_CMB_DRIVER, CB_GETLBTEXTLEN, i, 0));
-  if (len < 0) return;
-  std::vector<char> name(static_cast<size_t>(len) + 1, '\0');
-  if (SendDlgItemMessageA(hopts, IDC_CMB_DRIVER, CB_GETLBTEXT, i,
-                          reinterpret_cast<LPARAM>(name.data())) == CB_ERR) return;
-  if (g_drv.loaded && g_drv.name == name.data()) return;
-  if (LoadDriver(name.data(), g_main)) RefreshOptionsControls();
-  ParamChanged();
-}
-
 // Opens vendor ASIO control panel for the currently loaded driver.
 void ShowAsioControlPanel()
 {

@@ -129,19 +129,27 @@ void UnloadDriverInternal(HWND owner, bool showUi)
   }
 
   if (g_asioInitialized) {
+#if defined(_MSC_VER)
     __try {
       ASIOExit();
     } __except (EXCEPTION_EXECUTE_HANDLER) {
       // Some buggy drivers may raise SEH exceptions during teardown.
     }
+#else
+    ASIOExit();
+#endif
     g_asioInitialized = false;
   }
 
+#if defined(_MSC_VER)
   __try {
     EnsureDrivers()->removeCurrentDriver();
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     // Keep app alive even if driver unload path is unstable.
   }
+#else
+  EnsureDrivers()->removeCurrentDriver();
+#endif
 
   g_driverLoaded = false;
   g_unloadInProgress = false;

@@ -1,0 +1,34 @@
+# Portable toolchain and build tree (created by scripts/build.ps1)
+/work/
+/build/
+/obj/
+
+# Build artifacts
+/bin/
+*.exe
+*.obj
+*.dll
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.map
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+CMakeUserPresets.json
+
+# Runtime settings written next to the executable
+cindylooper.ini
+
+# IDE / editor
+.vs/
+.vscode/
+*.user
+*.suo
+*.ncb
+*.sdf
+*.opensdf

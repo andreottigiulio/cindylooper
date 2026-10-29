@@ -1,20 +1,24 @@
 @echo off
-REM Build with MSVC — run from "x64 Native Tools Command Prompt for VS".
-REM Set ASIOSDK to the SDK root (folder containing common\ and host\).
+REM Alternative MSVC build. Run from "x64 Native Tools Command Prompt for VS".
+REM Portable toolchain (no Visual Studio needed): use build.cmd instead.
+REM Optional: set ASIOSDK to an SDK root containing common\ and host\.
 setlocal
-if "%ASIOSDK%"=="" set ASIOSDK=.\asiosdk
+if "%ASIOSDK%"=="" set "ASIOSDK=%~dp0ASIOSDK"
+if not exist "%ASIOSDK%\common\asio.cpp" (
+  echo ASIOSDK non valida: %ASIOSDK%
+  exit /b 1
+)
 if not exist obj mkdir obj
+if not exist bin mkdir bin
 
-cl /nologo /W3 /O2 /EHsc /MD /D_CRT_SECURE_NO_WARNINGS /wd4267 ^
+cl /nologo /W3 /O2 /EHsc /MT /D_CRT_SECURE_NO_WARNINGS /wd4267 ^
   /I"%ASIOSDK%\common" /I"%ASIOSDK%\host" /I"%ASIOSDK%\host\pc" ^
   src\main.cpp ^
   "%ASIOSDK%\common\asio.cpp" ^
   "%ASIOSDK%\host\asiodrivers.cpp" ^
   "%ASIOSDK%\host\pc\asiolist.cpp" ^
-  /Fo:obj\ /Fe:cindylooper.exe ^
+  /Fo:obj\ /Fe:bin\cindylooper.exe ^
   /link /SUBSYSTEM:WINDOWS ole32.lib user32.lib gdi32.lib advapi32.lib
 
-if errorlevel 1 (echo BUILD FAILED & exit /b 1)
-echo Build OK: cindylooper.exe
-
-cindylooper.exe
+if errorlevel 1 (echo BUILD FALLITO & exit /b 1)
+echo Build OK: bin\cindylooper.exe
