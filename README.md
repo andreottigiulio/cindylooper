@@ -1,11 +1,13 @@
 # CindyLooper
 
-Host ASIO minimale per Windows con pass-through audio e un looper in fase embrionale.
-Carica un singolo driver ASIO, prende un canale di ingresso e lo manda a un canale di
-uscita dello stesso driver, con la possibilità di registrare e ripetere un loop.
+Host ASIO minimale per Windows con pass-through audio, un mixer di loop
+multicanale e l'esportazione del progetto su cartella (JSON + FLAC). Carica un
+singolo driver ASIO, prende un canale di ingresso e lo somma ai loop dei canali
+attivi, mandando il mix a un canale di uscita dello stesso driver.
 
-> Stato: **in sviluppo**. Il pass-through e la gestione del driver sono usabili; il
-> looper funziona solo come prova (vedi [Limiti noti](#limiti-noti)).
+> Stato: **in sviluppo**. Pass-through, gestione del driver, mixer multicanale,
+> esportazione e importazione del progetto sono usabili; il mixer ha ancora
+> funzioni essenziali (vedi [Limiti noti](#limiti-noti)).
 
 ## Requisiti
 
@@ -125,8 +127,12 @@ redistributable Visual C++. Gli oggetti intermedi finiscono in `obj\`. La variab
 
 ```
 ASIOSDK/            ASIO SDK 2.3 (Steinberg, incluso nel repo con la sua licenza)
-src/main.cpp        applicazione: ASIO, UI Win32, looper
+src/main.cpp        applicazione: ASIO, UI Win32, mixer di loop, progetto
+src/json.h          lettore JSON minimale per project.json (import)
 src/test-asio.cpp   sonda di test per load/unload del driver (opzionale)
+app.rc              risorse dell'eseguibile (icona integrata)
+assets/project.ico  icona dell'app e delle cartelle di progetto
+assets/make-icon.ps1  rigenera project.ico (PowerShell + System.Drawing)
 scripts/build.ps1   setup toolchain portatile + build
 scripts/clean.ps1   rimozione di binari compilati e toolchain
 build.cmd           entry point portatile (chiama lo script PowerShell)
@@ -146,27 +152,144 @@ obj/                oggetti di build MSVC (ignorata da git)
    produttore. Conferma con `OK`.
 3. `AVVIA` avvia lo streaming, `FERMA` lo interrompe. I parametri si possono cambiare
    solo a stream fermo.
-4. `REC` registra dall'ingresso; premendolo di nuovo la registrazione si chiude e il
-   loop parte in riproduzione (l'ingresso continua a passare in uscita).
-5. Le impostazioni audio vengono salvate in `cindylooper.ini` accanto all'eseguibile.
+4. Il mixer parte con un canale. `Aggiungi canale` crea nuove strisce (massimo 8);
+   l'ingresso selezionato viene sempre monitorato in uscita. La riga `Master`
+   sopra i canali ha la levetta che regola il volume dell'intera uscita e il
+   meter del picco del mix.
+5. Ogni striscia ha l'etichetta `Ch N`, la barra del volume, un meter a
+   segmenti (verde/giallo/rosso) che mostra il picco del canale e cinque
+   pulsanti:
+   - `REC` registra un loop nuovo; durante la registrazione diventa `FINE REC` e
+     chiude la registrazione facendo partire il loop.
+   - `PLAY` riproduce il loop registrato (quando il canale è fermo).
+   - `STOP` ferma registrazione, riproduzione e overdub senza cancellare il loop.
+   - `OVERDUB` è un interruttore: mentre è attivo il loop continua a suonare e
+     l'ingresso viene sommato nel buffer del loop, così si sovraincide.
+   - `AZZERA` cancella il loop registrato e riporta il canale a fermo.
+   I pulsanti non applicabili sono disabilitati (es. `PLAY` e `OVERDUB` senza loop).
+6. `Importa progetto` carica una cartella esportata in precedenza e sostituisce
+   la sessione attuale (impostazioni audio, canali, volumi e loop); `Esporta
+   progetto` salva l'intera sessione in una cartella vuota: `project.json` con
+   le impostazioni audio e i canali, i loop in `audio\chNN.flac` e
+   `icon.ico`/`desktop.ini` per l'icona della cartella (vedi
+   [Esporta e importa progetti](#esporta-e-importa-progetti)).
+7. Le impostazioni audio vengono salvate in `cindylooper.ini` accanto all'eseguibile;
+   canali, volumi e master si conservano solo con `Esporta progetto`.
 
-Note d'uso: ingresso e uscita devono stare nello stesso driver; è gestito un solo
-canale per direzione; i formati campione supportati sono int16, int24, int32 e
-float32 LSB.
+Note d'uso: ingresso e uscita devono stare nello stesso driver; ogni canale è mono e
+registra lo stesso canale di ingresso; il loop dura al massimo 30 secondi alla
+frequenza corrente (buffer allocato al primo `REC`); i formati campione supportati
+sono int16, int24, int32 e float32 LSB. `REC` richiede lo streaming attivo; in
+overdub il campione memorizzato viene limitato a ±1 per evitare accumuli fuori scala.
+
+## Esporta e importa progetti
+
+`Esporta progetto` chiede una cartella **vuota** e la riempie con:
+
+```
+<progetto>\
+  project.json      impostazioni audio e descrizione dei canali
+  audio\ch01.flac   un FLAC 24 bit mono per ogni canale con un loop (ch02, ...)
+  icon.ico          icona della cartella (copia incorporata nell'eseguibile)
+  desktop.ini       [.ShellClassInfo] con IconResource=icon.ico,0
+```
+
+Se lo streaming è attivo viene fermato prima di leggere i buffer, così i loop sono
+stabili durante la scrittura; il messaggio finale lo ricorda. I canali senza loop
+non producono file (`loopFrames: 0`, `file: null`).
+
+La codifica FLAC usa **Media Foundation**, inclusa in Windows 10/11: non serve
+ffmpeg né un codec esterno. Ogni loop viene salvato alla frequenza con cui è stato
+registrato (annotata in `sampleRate`), in 24 bit.
+
+Per l'icona la cartella viene marcata *sola lettura + sistema* e `desktop.ini`
+viene nascosto e marcato di sistema; sono i requisiti classici perché Explorer
+mostri l'icona personalizzata. Un `SHChangeNotify` aggiorna la vista di Explorer
+subito dopo l'esportazione.
+
+`project.json` (formato `cindylooper-project`, versione 1) contiene:
+
+```json
+{
+  "format": "cindylooper-project",
+  "version": 1,
+  "app": "CindyLooper",
+  "savedAt": "2026-12-02T14:30:00",
+  "audio": {
+    "driver": "ASIO4ALL v2",
+    "driverVersion": 2,
+    "sampleRate": 48000,
+    "masterGain": 1.000,
+    "requestedSampleRate": 48000,
+    "inputChannel": 0,
+    "outputChannel": 0,
+    "bufferSize": 256,
+    "inputFormat": "16 bit int",
+    "outputFormat": "32 bit float",
+    "streaming": false
+  },
+  "channels": [
+    {
+      "index": 1,
+      "name": "Ch 1",
+      "gain": 0.800,
+      "mode": "stopped",
+      "loopFrames": 96000,
+      "loopSeconds": 2.000,
+      "sampleRate": 48000,
+      "file": "audio/ch01.flac"
+    }
+  ]
+}
+```
+
+`mode` è `stopped`, `rec`, `play` o `overdub`; `gain` e `masterGain` sono lineari 0–1.
+
+### Importa progetto
+
+`Importa progetto` chiede la cartella di un progetto esportato e la rilegge:
+
+- Se la sessione attuale contiene loop, chiede conferma prima di sostituirla;
+  eventuale streaming attivo viene fermato.
+- `project.json` viene letto con un parser interno; se manca o non ha
+  `"format": "cindylooper-project"` l'import si interrompe con un errore.
+- Se il driver salvato è installato, viene caricato e ricevono i parametri del
+  progetto: frequenza (in `requestedSampleRate`), canali di ingresso/uscita e
+  buffer, limitati a quelli dichiarati dal driver. Il volume `masterGain` viene
+  ripristinato in ogni caso. Se il driver non c'è, compare un avviso e le
+  impostazioni audio attuali restano invariate.
+- I loop FLAC vengono decodificati con Media Foundation e, se la loro frequenza
+  differisce da quella della sessione, risamplati (interpolazione lineare) a
+  quella corrente. Il volume di ogni canale viene ripristinato.
+- I canali importati partono in `STOP`: premere `PLAY` per ascoltarli. Il campo
+  `mode` di `project.json` viene ignorato all'import.
+- Oltre gli 8 canali gli extra vengono ignorati; percorsi che escono dalla
+  cartella del progetto e FLAC illeggibili vengono saltati. Il messaggio finale
+  riassume canali e loop caricati, con gli eventuali avvisi.
 
 ## Limiti noti
 
-- **Looper non real-time safe**: in registrazione il callback audio fa `push_back`
-  su un `std::vector` senza lock (possibili glitch o crash per riallocazione e data
-  race); in riproduzione prende un `std::mutex` dentro il callback.
-- **Nessuno stop reale del loop**: dopo la registrazione il tasto mostra `STOP`, ma
-  premendolo si ricomincia da capo azzerando il buffer; `LooperMode::STOPPED` non
-  viene mai raggiunto dall'interfaccia.
-- La durata del loop è quella della registrazione: niente misure/BPM, metronomo,
-  overdub o undo.
-- Un solo loop e un solo canale per direzione; nessun mixer tra ingresso e loop.
+- **Mixer essenziale**: massimo 8 canali, un solo canale di ingresso condiviso,
+  niente rimozione o riordino, niente pan, volume lineare 0-100 (non in dB) sia
+  sui canali sia sul master, che agisce solo sull'uscita e non sui meter dei
+  singoli canali.
+  Il meter è un picco (non RMS) aggiornato ogni 250 ms su scala dB da -48 dB a
+  0 dB, e non c'è meter sull'ingresso monitorato.
+- **Loop mono e di durata fissa**: il buffer è allocato al primo `REC` per almeno
+  30 secondi alla frequenza in uso; cambiare frequenza dopo non ridimensiona i
+  buffer già allocati.
+- **Stato non persistito**: canali, volumi, master e loop vivono solo in memoria e si
+  perdono alla chiusura; per conservarli si esporta il progetto.
+- Niente misure/BPM, metronomo o undo; nessun mixer tra ingresso e loop oltre alla
+  somma con il monitor diretto dell'ingresso. L'overdub è cumulativo: ogni passata
+  aggiunge l'ingresso al loop e non è possibile annullarla (solo `AZZERA`).
+- **Riavvio**: fermando e riavviando lo streaming i canali mantengono il proprio
+  stato; una registrazione interrotta da `FERMA` riprende all'avvio successivo.
 - Con GCC non c'è la protezione SEH attorno a `ASIOExit`/`removeCurrentDriver`
   (disponibile solo nelle build MSVC).
+
+Il percorso audio è lock-free: buffer preallocati sul thread UI, nessuna
+allocazione e nessun mutex nel callback; lo stato condiviso passa solo da atomics.
 
 ## Risoluzione problemi
 
@@ -182,16 +305,31 @@ float32 LSB.
   [Git portatile e credenziali](#git-portatile-e-credenziali).
 - **"Il driver ha richiesto un reset"**: il driver ha cambiato parametri mentre lo
   stream era attivo; premere di nuovo `AVVIA`.
+- **`REC` risponde "Avvia lo streaming prima di registrare"**: è voluto; i canali
+  registrano solo a stream attivo.
+- **Un canale non si sente**: controlla che non sia in `STOP`, che il volume non sia
+  a zero e che il loop sia stato registrato (`FINE REC`).
 - **Un driver instabile fa chiudere l'app allo scaricamento**: nelle build GCC manca la
   protezione SEH attorno a `ASIOExit` (vedi [Limiti noti](#limiti-noti)).
+- **La cartella esportata non mostra l'icona**: la cartella deve restare marcata
+  *sola lettura + sistema* e contenere `desktop.ini` e `icon.ico`; se hai copiato
+  la cartella dopo l'esportazione, premi `F5` in Explorer o riapri la finestra.
+- **L'esportazione segnala un errore**: se ci sono loop FLAC, serve Media
+  Foundation (Windows 10/11 la include). Controlla anche che la cartella scelta
+  fosse vuota e scrivibile.
+- **L'import avvisa che il driver del progetto non è stato trovato**: quel
+  driver non è installato su questa macchina. Canali e loop vengono caricati lo
+  stesso; apri `Opzioni audio`, scegli un driver e conferma, poi premi `AVVIA`.
+- **Un loop importato non si sente**: i canali importati partono in `STOP` e con
+  il volume salvato; premi `PLAY` e controlla la barra del volume.
 
 ## Roadmap
 
-- Buffer del loop preallocato e lock-free (atomics), niente allocazioni né mutex nel
-  thread audio.
-- Macchina a stati REC/PLAY/STOP corretta, con etichette coerenti.
-- Lunghezza loop configurabile (misure/BPM), metronomo e overdub.
-- Mix ingresso + loop in uscita con livelli regolabili.
+- Rimozione/riordino dei canali, nome e pan per canale, volumi in dB.
+- Persistenza di canali, volumi e loop in `cindylooper.ini` (o file dedicato).
+- Lunghezza loop configurabile (misure/BPM), metronomo e undo dell'overdub.
+- Meter dell'ingresso e valori numerici (percentuale o dB) sulle strisce.
+- Mix ingresso + loop con livelli regolabili.
 
 ## Convenzioni di codice
 

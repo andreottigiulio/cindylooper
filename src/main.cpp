@@ -1,5 +1,6 @@
 // main.cpp � "ASIO Pass": minimal single-driver ASIO pass-through with a
-// tiny Win32 UI. One input channel -> one output channel of the SAME driver.
+// tiny Win32 UI with a lock-free multi-channel loop mixer. The input is
+// monitored and summed with every playing channel into one output channel.
 //
 // Targets the modernized ASIO SDK (strong-typed ASIOSampleRate class).
 // Project rules: identifiers/comments in English, UI strings in Italian.
@@ -10,7 +11,12 @@
 #define WIN32_LEAN_AND_MEAN
 #define IEEE754_64FLOAT 1  // Ensure ASIOSampleRate is typedef'd as double, not a struct
 #include <windows.h>
+#include <commctrl.h>      // msctls_trackbar32 for the mixer volume strips
 #include <objbase.h>       // CoInitializeEx/CoUninitialize (LEAN_AND_MEAN omits ole2)
+#include <shlobj.h>        // folder picker, shell notifications
+#include <mfapi.h>         // Media Foundation: FLAC export via sink writer
+#include <mfidl.h>
+#include <mfreadwrite.h>
 
 #include <asio.h>          // SDK: common/asio.h
 #include <asiodrivers.h>   // SDK: host/asiodrivers.h
@@ -24,15 +30,19 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <mutex>
+#include <cwchar>
+#include <new>
 #include <string>
 #include <vector>
+
+#include "json.h"          // minimal project.json reader (import)
 
 namespace {
 
 // ---------------------------------------------------------------- constants
 constexpr const char* kAppClass = "CindyLooperMain";
 constexpr const char* kOptClass = "CindyLooperOptions";
+constexpr const char* kMeterClass = "CindyLooperMeter";
 constexpr const char* kAppTitle = "CindyLooper";
 constexpr const char* kIniSectionAudio = "Audio";
 constexpr UINT kMsgUnloadSelectedDriver = WM_APP + 121;
@@ -42,7 +52,9 @@ enum : int {
   IDC_BTN_OPTIONS = 1001,
   IDC_BTN_TOGGLE  = 1002,
   IDC_ST_STATUS   = 1003,
-  IDC_BTN_REC_PLAY = 1004,
+  IDC_BTN_ADD_CH  = 1005,
+  IDC_BTN_EXPORT  = 1006,
+  IDC_BTN_IMPORT  = 1007,
   IDC_CMB_DRIVER  = 2001,
   IDC_CMB_IN      = 2002,
   IDC_CMB_OUT     = 2003,
@@ -53,14 +65,39 @@ enum : int {
   IDC_BTN_REFRESH = 2008,
   IDC_BTN_CONTROL_PANEL = 2009,
   IDC_BTN_OK      = 2010,
+
+  // One control block per mixer channel index (base + channel).
+  IDC_CH_REC_BASE    = 3000,
+  IDC_CH_PLAY_BASE   = 3100,
+  IDC_CH_SLIDER_BASE = 3200,
+  IDC_CH_STOP_BASE   = 3300,
+  IDC_CH_OVD_BASE    = 3400,
+  IDC_CH_CLR_BASE    = 3500,
+  IDC_CH_METER_BASE  = 3600,
+  IDC_MASTER_METER   = 3700,
+  IDC_MASTER_SLIDER  = 3701,
 };
 
-enum class LooperMode { STOPPED, REC, PLAY };
+enum class LooperMode { STOPPED, REC, PLAY, OVERDUB };
 
 constexpr double kRates[] = { 44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0 };
 constexpr int    kNumRates    = static_cast<int>(sizeof(kRates) / sizeof(kRates[0]));
 constexpr int    kMaxDrivers  = 64;
 constexpr int    kAsioNameLen = 32;   // asiolist stores driver names in char[32]
+
+// Mixer limits and main-window layout. The audio thread only sees the array
+// under MixerState; strips are created on demand by the UI thread.
+constexpr int    kMaxMixerChannels = 8;
+constexpr int    kMaxLoopSeconds   = 30;   // per-channel recording length cap
+constexpr int    kWinWidth         = 380;
+constexpr int    kMasterTop        = 176;  // master fader + meter row
+constexpr int    kMasterHeight     = 44;
+constexpr int    kChannelsTop      = kMasterTop + kMasterHeight;
+constexpr int    kRowHeight        = 76;
+constexpr int    kRowWidth         = 354;
+constexpr int    kMeterWidth       = 108;
+constexpr int    kMeterHeight      = 14;
+constexpr int    kMeterX           = 236;
 
 // ---------------------------------------------------- ASIOSampleRate shim
 // With IEEE754_64FLOAT defined, ASIOSampleRate is a simple typedef to double.
@@ -72,6 +109,15 @@ double         FromAsioRate(const ASIOSampleRate& r) { return r; }
 // ---------------------------------------------------------------- helpers
 // Clamps a value inside the [lo, hi] range.
 template <typename T> T Clamp(T v, T lo, T hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+// Peak magnitude in integer milliunits: lets the audio thread publish meter
+// levels through a plain atomic int, without float atomics or locks.
+int PeakMilli(float s)
+{
+  const double a = std::fabs(s) * 1000.0;
+  if (a > 2147483647.0) return 2147483647;
+  return static_cast<int>(a);
+}
 
 // Returns sample size in bytes for supported ASIO sample formats.
 long SampleWidth(long type)
@@ -154,42 +200,58 @@ void WriteSample(unsigned char* p, long type, double s)
 }
 
 // --------------------------------------------------------------- app state
-// Looper state: shared between UI thread and audio thread with mutex protection
-struct LooperState {
-  std::vector<double> buffer;      // recording buffer (mono, normalized -1.0 to 1.0)
-  LooperMode mode = LooperMode::STOPPED;
-  size_t playPosition = 0;          // current playback position in buffer
-  std::mutex mutex;                // protects buffer and mode
-  
-  // Clears recorded audio and returns looper to stopped state.
-  void Clear() {
-    std::lock_guard<std::mutex> lock(mutex);
-    buffer.clear();
-    playPosition = 0;
-    mode = LooperMode::STOPPED;
-  }
-  
-  // Starts a new recording by resetting buffer and position.
-  void StartRecord() {
-    std::lock_guard<std::mutex> lock(mutex);
-    buffer.clear();
-    playPosition = 0;
-    mode = LooperMode::REC;
-  }
-  
-  // Finishes recording and switches looper to playback mode.
-  void StopRecordAndPlay() {
-    std::lock_guard<std::mutex> lock(mutex);
-    playPosition = 0;
-    mode = LooperMode::PLAY;
-  }
-  
-  // Stops loop playback/recording without deleting recorded buffer.
-  void StopPlayback() {
-    std::lock_guard<std::mutex> lock(mutex);
-    mode = LooperMode::STOPPED;
-  }
+// One mixer channel: a mono loop with its own gain. All fields shared with the
+// audio thread are atomics; the callback never locks and never allocates.
+struct MixerChannel {
+  std::atomic<float*>   data{nullptr};   // loop buffer (allocated by UI thread)
+  std::atomic<unsigned> maxFrames{0};    // capacity of data
+  std::atomic<unsigned> length{0};       // frames recorded so far
+  std::atomic<unsigned> recordPos{0};
+  std::atomic<unsigned> playPos{0};
+  std::atomic<int>      mode{static_cast<int>(LooperMode::STOPPED)};
+  std::atomic<float>    gain{0.8f};
+  std::atomic<double>   recordRate{0.0};  // sample rate of the current loop
+  std::atomic<int>      peakMilli{0};     // peak since the last UI meter poll
+
+  // UI thread only: channel strip controls.
+  HWND frame = nullptr;
+  HWND label = nullptr;
+  HWND slider = nullptr;
+  HWND meter = nullptr;
+  HWND rec = nullptr;
+  HWND play = nullptr;
+  HWND stop = nullptr;
+  HWND overdub = nullptr;
+  HWND clear = nullptr;
 };
+
+struct MixerState {
+  std::atomic<int> count{0};             // published number of channels
+  MixerChannel     ch[kMaxMixerChannels];
+};
+
+// Allocates the loop buffer on first use (UI thread only; the audio callback
+// must never allocate). Freed at shutdown, after the stream has been stopped.
+bool EnsureChannelBuffer(MixerChannel& ch, double sampleRate)
+{
+  if (ch.data.load(std::memory_order_acquire)) return true;
+  if (sampleRate <= 0.0) return false;
+
+  const double wanted = sampleRate * kMaxLoopSeconds;
+  if (wanted > 4294967295.0) return false;   // maxFrames is unsigned 32-bit
+  size_t frames = static_cast<size_t>(wanted);
+  if (frames < 1024) frames = 1024;
+
+  float* buf = nullptr;
+  try {
+    buf = new float[frames]();              // value-initialized (silence)
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+  ch.maxFrames.store(static_cast<unsigned>(frames), std::memory_order_relaxed);
+  ch.data.store(buf, std::memory_order_release);
+  return true;
+}
 
 // StreamParams: immutable snapshot handed to the audio thread, published via
 // atomic pointer. The audio callback never touches UI-owned state.
@@ -198,6 +260,8 @@ struct StreamParams {
   long inType;
   long outType;
   ASIOBufferInfo buffers[2];
+  std::vector<double> input;   // decoded input (monitor and overdub source)
+  std::vector<double> mix;     // input + every channel contribution
 };
 
 // Runtime driver state managed mostly by the UI thread.
@@ -239,7 +303,13 @@ HINSTANCE g_hInst = nullptr;
 HWND      g_main = nullptr;
 HWND      g_opts = nullptr;
 DriverState g_drv;
-LooperState g_looper;
+MixerState  g_mixer;
+
+// Master section: one gain applied to the whole output, plus its meter peak.
+std::atomic<float> g_masterGain{1.0f};
+std::atomic<int>   g_masterPeakMilli{0};
+HWND g_masterSlider = nullptr;
+HWND g_masterMeter  = nullptr;
 AsioDrivers* g_drivers = nullptr;   // our own instance; no SDK global needed
 std::atomic<bool>          g_resetRequested{false};
 std::atomic<StreamParams*> g_active{nullptr};
@@ -249,6 +319,7 @@ bool g_optionsUiSyncInProgress = false;
 bool g_skipNextOptionsActivateRefresh = false;
 bool g_unloadInProgress = false;
 bool g_asioInitialized = false;
+bool g_mfReady = false;            // MFStartup succeeded; FLAC export available
 char g_iniPath[MAX_PATH] = {};
 
 struct SavedSettings {
@@ -490,7 +561,9 @@ bool LoadDriver(const std::string& name, HWND sysRef)
   return true;
 }
 
-// Main audio callback: handles passthrough, record, and loop playback.
+// Main audio callback: decodes the input once (monitor and overdub source),
+// records/plays every mixer channel and sums them into the output. Runs on the
+// ASIO thread: no locks, no allocation, shared state only through atomics.
 void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
 {
   StreamParams* p = g_active.load(std::memory_order_acquire);
@@ -500,35 +573,96 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
 
   const unsigned char* src = static_cast<const unsigned char*>(p->buffers[0].buffers[index]);
   unsigned char*       dst = static_cast<unsigned char*>(p->buffers[1].buffers[index]);
-  
-  LooperMode currentMode;
-  {
-    std::lock_guard<std::mutex> lock(g_looper.mutex);
-    currentMode = g_looper.mode;
-  }
-  
-  if (currentMode == LooperMode::REC) {
-    // Record: copy input to buffer, pass through to output
-    for (long i = 0; i < p->frames; ++i) {
-      double sample = ReadSample(src + i * wIn, p->inType);
-      g_looper.buffer.push_back(sample);
-      WriteSample(dst + i * wOut, p->outType, sample);
+  double* input = p->input.data();
+  double* mix = p->mix.data();
+
+  for (long i = 0; i < p->frames; ++i)
+    input[i] = ReadSample(src + i * wIn, p->inType);
+  std::memcpy(mix, input, static_cast<size_t>(p->frames) * sizeof(double));
+
+  int n = g_mixer.count.load(std::memory_order_acquire);
+  if (n > kMaxMixerChannels) n = kMaxMixerChannels;
+
+  // Snapshot the modes once so a UI transition cannot split a callback.
+  int modes[kMaxMixerChannels];
+  for (int c = 0; c < n; ++c)
+    modes[c] = g_mixer.ch[c].mode.load(std::memory_order_acquire);
+
+  // Recording pass: append the input to channels recording a fresh loop.
+  for (int c = 0; c < n; ++c) {
+    if (modes[c] != static_cast<int>(LooperMode::REC)) continue;
+    MixerChannel& ch = g_mixer.ch[c];
+    float* data = ch.data.load(std::memory_order_acquire);
+    if (!data) continue;
+    const unsigned maxFrames = ch.maxFrames.load(std::memory_order_relaxed);
+    unsigned pos = ch.recordPos.load(std::memory_order_relaxed);
+    int milli = ch.peakMilli.load(std::memory_order_relaxed);
+    for (long i = 0; i < p->frames && pos < maxFrames; ++i) {
+      const float s = static_cast<float>(input[i]);
+      data[pos++] = s;
+      const int a = PeakMilli(s);
+      if (a > milli) milli = a;                 // what is being written
     }
-  } else if (currentMode == LooperMode::PLAY) {
-    // Playback: read from looper buffer in loop, write to output
-    std::lock_guard<std::mutex> lock(g_looper.mutex);
-    if (!g_looper.buffer.empty()) {
+    ch.peakMilli.store(milli, std::memory_order_relaxed);
+    ch.recordPos.store(pos, std::memory_order_relaxed);
+    ch.length.store(pos, std::memory_order_relaxed);
+    if (pos >= maxFrames) {
+      // Buffer full: start looping what was recorded.
+      ch.playPos.store(0, std::memory_order_relaxed);
+      ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+    }
+  }
+
+  // Playback / overdub pass: mix each loop into the output; overdub also adds
+  // the raw input into the loop buffer (clipped to avoid runaway levels).
+  for (int c = 0; c < n; ++c) {
+    const int m = modes[c];
+    if (m != static_cast<int>(LooperMode::PLAY) &&
+        m != static_cast<int>(LooperMode::OVERDUB)) continue;
+    MixerChannel& ch = g_mixer.ch[c];
+    float* data = ch.data.load(std::memory_order_acquire);
+    const unsigned len = ch.length.load(std::memory_order_relaxed);
+    if (!data || len == 0) continue;
+    const double gain = ch.gain.load(std::memory_order_relaxed);
+    unsigned pos = ch.playPos.load(std::memory_order_relaxed);
+    if (pos >= len) pos = 0;
+
+    if (m == static_cast<int>(LooperMode::PLAY)) {
+      int milli = ch.peakMilli.load(std::memory_order_relaxed);
       for (long i = 0; i < p->frames; ++i) {
-        double sample = g_looper.buffer[g_looper.playPosition];
-        WriteSample(dst + i * wOut, p->outType, sample);
-        g_looper.playPosition = (g_looper.playPosition + 1) % g_looper.buffer.size();
+        const double contrib = static_cast<double>(data[pos]) * gain;
+        mix[i] += contrib;
+        const int a = PeakMilli(static_cast<float>(contrib));
+        if (a > milli) milli = a;
+        if (++pos >= len) pos = 0;
       }
+      ch.peakMilli.store(milli, std::memory_order_relaxed);
+    } else {
+      int milli = ch.peakMilli.load(std::memory_order_relaxed);
+      for (long i = 0; i < p->frames; ++i) {
+        const double loop = data[pos];
+        const double contrib = loop * gain;
+        mix[i] += contrib;
+        const int a = PeakMilli(static_cast<float>(contrib));
+        if (a > milli) milli = a;
+        data[pos] = Clamp(static_cast<float>(loop + input[i]), -1.0f, 1.0f);
+        if (++pos >= len) pos = 0;
+      }
+      ch.peakMilli.store(milli, std::memory_order_relaxed);
     }
-  } else {
-    // Passthrough when stopped
-    for (long i = 0; i < p->frames; ++i)
-      WriteSample(dst + i * wOut, p->outType, ReadSample(src + i * wIn, p->inType));
+    ch.playPos.store(pos, std::memory_order_relaxed);
   }
+
+  // Master gain, then the output meter peak of what actually goes to the bus.
+  const double master = g_masterGain.load(std::memory_order_relaxed);
+  int milli = g_masterPeakMilli.load(std::memory_order_relaxed);
+  for (long i = 0; i < p->frames; ++i) {
+    const double out = Clamp(mix[i] * master, -1.0, 1.0);
+    const int a = PeakMilli(static_cast<float>(out));
+    if (a > milli) milli = a;
+    WriteSample(dst + i * wOut, p->outType, out);
+  }
+  g_masterPeakMilli.store(milli, std::memory_order_relaxed);
   ASIOOutputReady();
 }
 
@@ -628,6 +762,8 @@ bool StartStream(HWND parent)
   p->frames = bufsz;
   p->inType = g_drv.inType;
   p->outType = g_drv.outType;
+  p->input.assign(static_cast<size_t>(bufsz), 0.0);   // UI thread allocations
+  p->mix.assign(static_cast<size_t>(bufsz), 0.0);
 
   if (SampleWidth(p->inType) == 0 || SampleWidth(p->outType) == 0) {
     char msg[160];
@@ -1007,6 +1143,1111 @@ void OpenOptions()
   SetForegroundWindow(g_opts);
 }
 
+// --------------------------------------------------------------- mixer strips
+// Re-syncs one strip: REC label, enabled buttons and overdub toggle state.
+void UpdateChannelStrip(int idx)
+{
+  MixerChannel& ch = g_mixer.ch[idx];
+  const int mode = ch.mode.load(std::memory_order_acquire);
+  const unsigned len = ch.length.load(std::memory_order_relaxed);
+
+  if (ch.rec) {
+    const char* text = (mode == static_cast<int>(LooperMode::REC)) ? "FINE REC" : "REC";
+    char current[32] = {};
+    GetWindowTextA(ch.rec, current, sizeof(current));
+    if (std::strcmp(current, text) != 0) SetWindowTextA(ch.rec, text);
+  }
+  if (ch.play)
+    EnableWindow(ch.play, mode == static_cast<int>(LooperMode::STOPPED) && len > 0);
+  if (ch.stop)
+    EnableWindow(ch.stop, mode != static_cast<int>(LooperMode::STOPPED));
+  if (ch.overdub) {
+    EnableWindow(ch.overdub, len > 0 && mode != static_cast<int>(LooperMode::REC));
+    SendMessageA(ch.overdub, BM_SETCHECK,
+                 mode == static_cast<int>(LooperMode::OVERDUB) ? BST_CHECKED : BST_UNCHECKED, 0);
+  }
+  if (ch.clear)
+    EnableWindow(ch.clear, len > 0);
+}
+
+void UpdateChannelStrips()
+{
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  for (int i = 0; i < n; ++i) UpdateChannelStrip(i);
+}
+
+// Repositions the "Aggiungi canale" button and resizes the window for n rows.
+void LayoutMainWindow(int n)
+{
+  const int addY = kChannelsTop + n * kRowHeight + 4;
+
+  HWND add = GetDlgItem(g_main, IDC_BTN_ADD_CH);
+  if (add) {
+    SetWindowPos(add, nullptr, 10, addY, 160, 26, SWP_NOZORDER);
+    EnableWindow(add, n < kMaxMixerChannels);
+  }
+
+  RECT rc{0, 0, kWinWidth, addY + 36};
+  const DWORD style = static_cast<DWORD>(GetWindowLongA(g_main, GWL_STYLE));
+  AdjustWindowRect(&rc, style, FALSE);
+  SetWindowPos(g_main, nullptr, 0, 0, rc.right - rc.left, rc.bottom - rc.top,
+               SWP_NOMOVE | SWP_NOZORDER);
+}
+
+// -------------------------------------------------------------- level meters
+// Each strip shows a small segmented bar (green / yellow / red) driven by the
+// peak the callback publishes. The UI thread owns the displayed value, so the
+// attack is instant and the decay happens on the 250 ms timer.
+constexpr int   kMeterSegments = 16;
+constexpr int   kMeterGap      = 2;
+constexpr float kMeterDecay    = 0.55f;      // per timer tick
+constexpr int   kMasterMeterSlot = kMaxMixerChannels;
+float g_meterVal[kMaxMixerChannels + 1] = {};  // UI thread only; last is master
+
+// dB-scaled number of lit segments for a linear peak level.
+int MeterSegments(float v)
+{
+  if (v <= 0.0f) return 0;
+  const double db = 20.0 * std::log10(v);
+  return Clamp(static_cast<int>((db + 48.0) / 48.0 * kMeterSegments + 0.5),
+               0, kMeterSegments);
+}
+
+COLORREF MeterColor(int seg)
+{
+  if (seg >= kMeterSegments - 2) return RGB(226, 64, 52);    // red
+  if (seg >= kMeterSegments - 6) return RGB(250, 190, 40);   // yellow
+  return RGB(64, 214, 120);                                  // green
+}
+
+LRESULT CALLBACK MeterProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+  switch (m) {
+    case WM_ERASEBKGND:
+      return 1;                        // WM_PAINT covers the whole area
+    case WM_PAINT: {
+      PAINTSTRUCT ps{};
+      HDC dc = BeginPaint(h, &ps);
+      RECT rc{};
+      GetClientRect(h, &rc);
+
+      const int id = GetDlgCtrlID(h);
+      const int slot = (id == IDC_MASTER_METER) ? kMasterMeterSlot
+                                                : id - IDC_CH_METER_BASE;
+      const int lit = (slot >= 0 && slot <= kMasterMeterSlot)
+                          ? MeterSegments(g_meterVal[slot]) : 0;
+      const int segW = (rc.right - (kMeterSegments + 1) * kMeterGap) / kMeterSegments;
+
+      HBRUSH bg = CreateSolidBrush(RGB(24, 24, 26));
+      FillRect(dc, &rc, bg);
+      DeleteObject(bg);
+      for (int s = 0; s < kMeterSegments; ++s) {
+        RECT seg{ kMeterGap + s * (segW + kMeterGap), kMeterGap,
+                  0, rc.bottom - kMeterGap };
+        seg.right = seg.left + segW;
+        HBRUSH b = CreateSolidBrush(lit > s ? MeterColor(s) : RGB(48, 50, 54));
+        FillRect(dc, &seg, b);
+        DeleteObject(b);
+      }
+      EndPaint(h, &ps);
+      return 0;
+    }
+    default:
+      return DefWindowProcA(h, m, w, l);
+  }
+}
+
+// Applies attack/decay to one meter slot and repaints it when it changed.
+void UpdateMeter(int slot, float peak, HWND wnd)
+{
+  const float cur = g_meterVal[slot];
+  float next = peak > cur ? peak : cur * kMeterDecay;
+  if (next < 0.001f) next = 0.0f;
+  if (next != cur) {
+    g_meterVal[slot] = next;
+    if (wnd) InvalidateRect(wnd, nullptr, FALSE);
+  }
+}
+
+// Polls the peaks published by the callback and repaints the meters.
+void UpdateMeters()
+{
+  int n = g_mixer.count.load(std::memory_order_acquire);
+  if (n > kMaxMixerChannels) n = kMaxMixerChannels;
+  for (int i = 0; i < n; ++i)
+    UpdateMeter(i, g_mixer.ch[i].peakMilli.exchange(0, std::memory_order_relaxed) / 1000.0f,
+                g_mixer.ch[i].meter);
+  UpdateMeter(kMasterMeterSlot,
+              g_masterPeakMilli.exchange(0, std::memory_order_relaxed) / 1000.0f,
+              g_masterMeter);
+}
+
+// Creates one channel strip: label, volume trackbar and the transport buttons.
+void CreateChannelControls(int idx)
+{
+  const int y = kChannelsTop + idx * kRowHeight;
+
+  g_mixer.ch[idx].frame = AddControl(g_main, "STATIC", "",
+                                     SS_LEFT | WS_BORDER, 10, y, kRowWidth, 70, 0);
+
+  char label[32];
+  sprintf(label, "Ch %d", idx + 1);
+  g_mixer.ch[idx].label = AddControl(g_main, "STATIC", label, SS_LEFT,
+                                     18, y + 10, 40, 18, 0);
+
+  HWND slider = AddControl(g_main, "msctls_trackbar32", "",
+                           TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
+                           62, y + 8, 166, 26, IDC_CH_SLIDER_BASE + idx);
+  SendMessageA(slider, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
+  SendMessageA(slider, TBM_SETPOS, TRUE, 80);
+  g_mixer.ch[idx].slider = slider;
+
+  g_meterVal[idx] = 0.0f;
+  g_mixer.ch[idx].meter = AddControl(g_main, kMeterClass, "", 0,
+                                     kMeterX, y + 14, kMeterWidth, kMeterHeight,
+                                     IDC_CH_METER_BASE + idx);
+
+  g_mixer.ch[idx].rec = AddControl(g_main, "BUTTON", "REC",
+                                   BS_PUSHBUTTON | WS_TABSTOP,
+                                   16, y + 40, 64, 26, IDC_CH_REC_BASE + idx);
+  g_mixer.ch[idx].play = AddControl(g_main, "BUTTON", "PLAY",
+                                    BS_PUSHBUTTON | WS_TABSTOP,
+                                    84, y + 40, 56, 26, IDC_CH_PLAY_BASE + idx);
+  g_mixer.ch[idx].stop = AddControl(g_main, "BUTTON", "STOP",
+                                    BS_PUSHBUTTON | WS_TABSTOP,
+                                    144, y + 40, 56, 26, IDC_CH_STOP_BASE + idx);
+  g_mixer.ch[idx].overdub = AddControl(g_main, "BUTTON", "OVERDUB",
+                                       BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
+                                       204, y + 40, 76, 26, IDC_CH_OVD_BASE + idx);
+  g_mixer.ch[idx].clear = AddControl(g_main, "BUTTON", "AZZERA",
+                                     BS_PUSHBUTTON | WS_TABSTOP,
+                                     284, y + 40, 58, 26, IDC_CH_CLR_BASE + idx);
+  UpdateChannelStrip(idx);
+}
+
+// Publishes a new channel to the audio thread and grows the window.
+void AddMixerChannel()
+{
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  if (n >= kMaxMixerChannels) return;
+  CreateChannelControls(n);
+  g_mixer.count.store(n + 1, std::memory_order_release);
+  LayoutMainWindow(n + 1);
+}
+
+// Starts a fresh recording, or finishes the current one and starts the loop.
+void ChannelRec(int idx)
+{
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  if (idx < 0 || idx >= n) return;
+  MixerChannel& ch = g_mixer.ch[idx];
+  const int mode = ch.mode.load(std::memory_order_acquire);
+
+  if (mode == static_cast<int>(LooperMode::REC)) {
+    ch.playPos.store(0, std::memory_order_relaxed);
+    ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+    UpdateChannelStrip(idx);
+    return;
+  }
+
+  if (!g_drv.started) {
+    MessageBoxA(g_main, "Avvia lo streaming prima di registrare.",
+                kAppTitle, MB_ICONINFORMATION);
+    return;
+  }
+  double sr = g_drv.srCurrent.load();
+  if (sr <= 0.0) sr = g_drv.srWanted;
+  if (!EnsureChannelBuffer(ch, sr)) {
+    MessageBoxA(g_main, "Memoria insufficiente per il buffer del canale.",
+                kAppTitle, MB_ICONERROR);
+    return;
+  }
+  ch.length.store(0, std::memory_order_relaxed);
+  ch.recordPos.store(0, std::memory_order_relaxed);
+  ch.playPos.store(0, std::memory_order_relaxed);
+  ch.recordRate.store(sr, std::memory_order_relaxed);
+  ch.mode.store(static_cast<int>(LooperMode::REC), std::memory_order_release);
+  UpdateChannelStrip(idx);
+}
+
+void ChannelPlay(int idx)
+{
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  if (idx < 0 || idx >= n) return;
+  MixerChannel& ch = g_mixer.ch[idx];
+  if (ch.mode.load(std::memory_order_acquire) != static_cast<int>(LooperMode::STOPPED)) return;
+  if (ch.length.load(std::memory_order_relaxed) == 0) return;
+  ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+  UpdateChannelStrip(idx);
+}
+
+void ChannelStop(int idx)
+{
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  if (idx < 0 || idx >= n) return;
+  MixerChannel& ch = g_mixer.ch[idx];
+  if (ch.mode.load(std::memory_order_acquire) == static_cast<int>(LooperMode::STOPPED)) return;
+  ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_release);
+  UpdateChannelStrip(idx);
+}
+
+// Toggles overdub on the existing loop: playback continues while the input is
+// summed into the loop buffer.
+void ChannelOverdub(int idx)
+{
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  if (idx < 0 || idx >= n) return;
+  MixerChannel& ch = g_mixer.ch[idx];
+  const int mode = ch.mode.load(std::memory_order_acquire);
+
+  if (mode == static_cast<int>(LooperMode::OVERDUB)) {
+    ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+  } else {
+    if (mode == static_cast<int>(LooperMode::REC)) return;
+    if (ch.length.load(std::memory_order_relaxed) == 0) return;
+    if (!ch.data.load(std::memory_order_acquire)) return;
+    ch.mode.store(static_cast<int>(LooperMode::OVERDUB), std::memory_order_release);
+  }
+  UpdateChannelStrip(idx);
+}
+
+// Clears the recorded loop but keeps the allocated buffer.
+void ChannelClear(int idx)
+{
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  if (idx < 0 || idx >= n) return;
+  MixerChannel& ch = g_mixer.ch[idx];
+  ch.length.store(0, std::memory_order_relaxed);
+  ch.recordPos.store(0, std::memory_order_relaxed);
+  ch.playPos.store(0, std::memory_order_relaxed);
+  ch.recordRate.store(0.0, std::memory_order_relaxed);
+  ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_release);
+  UpdateChannelStrip(idx);
+}
+
+// ------------------------------------------------------- project export/import
+// "Esporta progetto" writes a folder-based project: project.json with the
+// full audio settings, one 24-bit FLAC per recorded loop in audio\, and an
+// icon.ico + desktop.ini pair that gives the folder its own icon in Explorer.
+// "Importa progetto" reads the same folder back: settings, channels and loops.
+// FLAC is encoded/decoded by Media Foundation, so no external codec is needed.
+
+constexpr int kIconRawResource    = 101;  // .ico bytes embedded by app.rc
+constexpr int kIconWindowResource = 102;  // window/taskbar icon resource
+
+// WAVE_FORMAT_FLAC (0xF1AC) as a media subtype, declared locally so the code
+// does not depend on an SDK header vintage that defines MFAudioFormat_FLAC.
+const GUID kFlacSubtype = {0x0000F1AC, 0x0000, 0x0010,
+                           {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
+
+// Minimal JSON string escaping for the values written into project.json.
+std::string JsonEscape(const std::string& in)
+{
+  std::string out;
+  out.reserve(in.size() + 8);
+  for (unsigned char c : in) {
+    switch (c) {
+      case '"':  out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\b': out += "\\b";  break;
+      case '\f': out += "\\f";  break;
+      case '\n': out += "\\n";  break;
+      case '\r': out += "\\r";  break;
+      case '\t': out += "\\t";  break;
+      default:
+        if (c < 0x20) {
+          char esc[8];
+          std::sprintf(esc, "\\u%04x", c);
+          out += esc;
+        } else {
+          out += static_cast<char>(c);
+        }
+    }
+  }
+  return out;
+}
+
+// Creates or truncates a file and writes the whole buffer.
+bool WriteAllBytes(const std::wstring& path, const void* data, size_t size)
+{
+  HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                         CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return false;
+  DWORD written = 0;
+  const bool ok = size == 0 ||
+                  (WriteFile(f, data, static_cast<DWORD>(size), &written, nullptr) &&
+                   written == size);
+  CloseHandle(f);
+  return ok;
+}
+
+// Encodes one mono loop as 24-bit FLAC through the Media Foundation sink writer.
+bool WriteFlacFile(const std::wstring& path, const float* data, unsigned frames,
+                   unsigned sampleRate)
+{
+  if (!g_mfReady || !data || frames == 0 || sampleRate == 0) return false;
+
+  IMFAttributes* attrs = nullptr;
+  if (FAILED(MFCreateAttributes(&attrs, 1))) return false;
+  attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, FALSE);
+
+  IMFSinkWriter* writer = nullptr;
+  HRESULT hr = MFCreateSinkWriterFromURL(path.c_str(), nullptr, attrs, &writer);
+  attrs->Release();
+  if (FAILED(hr)) return false;
+
+  IMFMediaType* out = nullptr;
+  MFCreateMediaType(&out);
+  out->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+  out->SetGUID(MF_MT_SUBTYPE, kFlacSubtype);
+  out->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 1);
+  out->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, sampleRate);
+  out->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 24);
+
+  DWORD stream = 0;
+  hr = writer->AddStream(out, &stream);
+  out->Release();
+  if (FAILED(hr)) { writer->Release(); return false; }
+
+  // 24-bit PCM input, mono: 3 bytes per frame.
+  IMFMediaType* in = nullptr;
+  MFCreateMediaType(&in);
+  in->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+  in->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+  in->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 1);
+  in->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, sampleRate);
+  in->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 24);
+  in->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 3);
+  in->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, sampleRate * 3);
+  hr = writer->SetInputMediaType(stream, in, nullptr);
+  in->Release();
+  if (FAILED(hr)) { writer->Release(); return false; }
+
+  hr = writer->BeginWriting();
+  if (FAILED(hr)) { writer->Release(); return false; }
+
+  const unsigned blockFrames = 4096;
+  std::vector<unsigned char> pcm(static_cast<size_t>(blockFrames) * 3);
+  bool ok = true;
+
+  for (unsigned start = 0; start < frames && ok; start += blockFrames) {
+    const unsigned n = (frames - start < blockFrames) ? frames - start : blockFrames;
+    for (unsigned i = 0; i < n; ++i)
+      WriteSample(&pcm[i * 3], ASIOSTInt24LSB, data[start + i]);
+
+    const DWORD bytes = n * 3;
+    IMFMediaBuffer* buf = nullptr;
+    IMFSample* sample = nullptr;
+    BYTE* dst = nullptr;
+    if (FAILED(MFCreateMemoryBuffer(bytes, &buf)) || !buf ||
+        FAILED(MFCreateSample(&sample)) || !sample) {
+      if (buf) buf->Release();
+      if (sample) sample->Release();
+      ok = false;
+      break;
+    }
+    buf->Lock(&dst, nullptr, nullptr);
+    std::memcpy(dst, pcm.data(), bytes);
+    buf->Unlock();
+    buf->SetCurrentLength(bytes);
+
+    sample->AddBuffer(buf);
+    sample->SetSampleTime(static_cast<LONGLONG>(start) * 10000000 / sampleRate);
+    sample->SetSampleDuration(static_cast<LONGLONG>(n) * 10000000 / sampleRate);
+    hr = writer->WriteSample(stream, sample);
+    sample->Release();
+    buf->Release();
+    if (FAILED(hr)) ok = false;
+  }
+
+  if (ok) hr = writer->Finalize();
+  writer->Release();
+  return ok && SUCCEEDED(hr);
+}
+
+// True when the directory exists and holds no entries besides . and ..
+bool IsFolderEmptyW(const std::wstring& dir)
+{
+  WIN32_FIND_DATAW fd{};
+  HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  bool empty = true;
+  do {
+    if (std::wcscmp(fd.cFileName, L".") != 0 &&
+        std::wcscmp(fd.cFileName, L"..") != 0) {
+      empty = false;
+      break;
+    }
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+  return empty;
+}
+
+// Shows the classic folder picker; returns an empty string on cancel.
+std::wstring PickFolder(HWND parent, const wchar_t* title)
+{
+  BROWSEINFOW bi{};
+  bi.hwndOwner = parent;
+  bi.lpszTitle = title;
+  bi.ulFlags   = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+  LPITEMIDLIST item = SHBrowseForFolderW(&bi);
+  if (!item) return std::wstring();
+
+  wchar_t picked[MAX_PATH] = {};
+  const bool ok = SHGetPathFromIDListW(item, picked) != FALSE;
+  CoTaskMemFree(item);
+  if (!ok) return std::wstring();
+
+  std::wstring dir = picked;
+  while (!dir.empty() && (dir.back() == L'\\' || dir.back() == L'/'))
+    dir.pop_back();
+  return dir;
+}
+
+const char* ModeName(int mode)
+{
+  switch (static_cast<LooperMode>(mode)) {
+    case LooperMode::REC:     return "rec";
+    case LooperMode::PLAY:    return "play";
+    case LooperMode::OVERDUB: return "overdub";
+    default:                  return "stopped";
+  }
+}
+
+// Picks an empty folder and dumps the whole session into it.
+void ExportProject(HWND parent)
+{
+  const std::wstring base =
+      PickFolder(parent, L"Scegli una cartella vuota per il progetto");
+  if (base.empty()) return;
+
+  if (!IsFolderEmptyW(base)) {
+    MessageBoxW(parent,
+                L"La cartella scelta non è vuota.\nCrea una cartella nuova per il progetto.",
+                L"CindyLooper", MB_ICONINFORMATION);
+    return;
+  }
+
+  HCURSOR previous = SetCursor(LoadCursor(nullptr, IDC_WAIT));
+
+  // Freeze the audio thread: after StopStream the loop buffers are stable and
+  // can be read from the UI thread without racing the callback.
+  const bool wasStreaming = g_drv.started;
+  if (wasStreaming) {
+    StopStream();
+    UpdateToggleText();
+    UpdateStatus();
+  }
+
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  double streamRate = g_drv.srCurrent.load();
+  if (streamRate <= 0.0) streamRate = g_drv.srWanted > 0.0 ? g_drv.srWanted : 48000.0;
+
+  bool ok = true;
+  const std::wstring audioDir = base + L"\\audio";
+  if (!CreateDirectoryW(audioDir.c_str(), nullptr) &&
+      GetLastError() != ERROR_ALREADY_EXISTS)
+    ok = false;
+
+  // Folder icon: copy the exact .ico bytes embedded in the executable.
+  bool iconOk = false;
+  {
+    HRSRC res = FindResourceA(g_hInst, MAKEINTRESOURCEA(kIconRawResource), RT_RCDATA);
+    HGLOBAL mem = res ? LoadResource(g_hInst, res) : nullptr;
+    const void* bytes = mem ? LockResource(mem) : nullptr;
+    const DWORD size = res ? SizeofResource(g_hInst, res) : 0;
+    iconOk = bytes && size > 0 &&
+             WriteAllBytes(base + L"\\icon.ico", bytes, size);
+    if (!iconOk) ok = false;
+  }
+
+  std::string channelsJson;
+  unsigned loopCount = 0;
+
+  for (int c = 0; c < n; ++c) {
+    MixerChannel& ch = g_mixer.ch[c];
+    const float* data = ch.data.load(std::memory_order_acquire);
+    unsigned frames = ch.length.load(std::memory_order_relaxed);
+    const unsigned capacity = ch.maxFrames.load(std::memory_order_relaxed);
+    if (frames > capacity) frames = capacity;
+    const bool hasLoop = data && frames > 0;
+
+    double rate = ch.recordRate.load(std::memory_order_relaxed);
+    if (rate <= 0.0) rate = streamRate;
+    if (rate <= 0.0) rate = 48000.0;
+
+    char fileJson[48] = "null";
+    if (hasLoop) {
+      char rel[32];
+      std::sprintf(rel, "audio/ch%02d.flac", c + 1);
+      std::sprintf(fileJson, "\"%s\"", rel);
+
+      wchar_t name[16];
+      std::swprintf(name, 16, L"ch%02d.flac", c + 1);
+      if (WriteFlacFile(audioDir + L"\\" + name, data, frames,
+                        static_cast<unsigned>(rate + 0.5)))
+        ++loopCount;
+      else
+        ok = false;
+    }
+
+    char entry[512];
+    std::sprintf(entry,
+                 "%s    {\"index\": %d, \"name\": \"Ch %d\", \"gain\": %.3f, "
+                 "\"mode\": \"%s\", \"loopFrames\": %u, \"loopSeconds\": %.3f, "
+                 "\"sampleRate\": %.0f, \"file\": %s}",
+                 channelsJson.empty() ? "" : ",\n",
+                 c + 1, c + 1,
+                 ch.gain.load(std::memory_order_relaxed),
+                 ModeName(ch.mode.load(std::memory_order_acquire)),
+                 hasLoop ? frames : 0u,
+                 hasLoop ? frames / rate : 0.0,
+                 rate, fileJson);
+    channelsJson += entry;
+  }
+
+  SYSTEMTIME st{};
+  GetLocalTime(&st);
+  char savedAt[32];
+  std::sprintf(savedAt, "%04u-%02u-%02uT%02u:%02u:%02u",
+               st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+  const long usedBuffer = g_drv.bufferSize ? g_drv.bufferSize : g_drv.bPref;
+
+  std::string json;
+  json += "{\n";
+  json += "  \"format\": \"cindylooper-project\",\n";
+  json += "  \"version\": 1,\n";
+  json += "  \"app\": \"CindyLooper\",\n";
+  char line[512];
+  std::sprintf(line, "  \"savedAt\": \"%s\",\n", savedAt); json += line;
+  json += "  \"audio\": {\n";
+  std::sprintf(line, "    \"driver\": \"%s\",\n",
+               JsonEscape(g_drv.name).c_str()); json += line;
+  std::sprintf(line, "    \"driverVersion\": %ld,\n", g_drv.version); json += line;
+  std::sprintf(line, "    \"sampleRate\": %.0f,\n", streamRate); json += line;
+  std::sprintf(line, "    \"masterGain\": %.3f,\n",
+               g_masterGain.load(std::memory_order_relaxed)); json += line;
+  std::sprintf(line, "    \"requestedSampleRate\": %.0f,\n",
+               g_drv.srWanted); json += line;
+  std::sprintf(line, "    \"inputChannel\": %ld,\n", g_drv.inChannel); json += line;
+  std::sprintf(line, "    \"outputChannel\": %ld,\n", g_drv.outChannel); json += line;
+  std::sprintf(line, "    \"bufferSize\": %ld,\n", usedBuffer); json += line;
+  std::sprintf(line, "    \"inputFormat\": \"%s\",\n",
+               JsonEscape(FormatTypeName(g_drv.inType)).c_str()); json += line;
+  std::sprintf(line, "    \"outputFormat\": \"%s\",\n",
+               JsonEscape(FormatTypeName(g_drv.outType)).c_str()); json += line;
+  std::sprintf(line, "    \"streaming\": %s\n", wasStreaming ? "true" : "false");
+  json += line;
+  json += "  },\n";
+  json += "  \"channels\": [\n";
+  json += channelsJson;
+  json += "\n  ]\n";
+  json += "}\n";
+
+  if (!WriteAllBytes(base + L"\\project.json", json.data(), json.size())) ok = false;
+
+  // desktop.ini must be UTF-16LE with BOM, hidden and system.
+  const std::wstring iniPath = base + L"\\desktop.ini";
+  const std::wstring ini = L"\uFEFF[.ShellClassInfo]\r\n"
+                           L"IconResource=icon.ico,0\r\n"
+                           L"InfoTip=Progetto CindyLooper\r\n";
+  const bool iniOk = WriteAllBytes(iniPath, ini.data(),
+                                   ini.size() * sizeof(wchar_t));
+  if (!iniOk) ok = false;
+  SetFileAttributesW(iniPath.c_str(), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+
+  // The folder itself must be READONLY|SYSTEM for Explorer to honour
+  // desktop.ini; notify the shell so the icon shows up immediately.
+  if (iconOk && iniOk) {
+    const DWORD attrs = GetFileAttributesW(base.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES)
+      SetFileAttributesW(base.c_str(),
+                         attrs | FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM);
+    SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSH, base.c_str(), nullptr);
+    SHChangeNotify(SHCNE_ATTRIBUTES, SHCNF_PATHW, base.c_str(), nullptr);
+  }
+
+  SetCursor(previous);
+  UpdateStatus();
+
+  if (ok) {
+    wchar_t msg[MAX_PATH + 160];
+    std::swprintf(msg, MAX_PATH + 160,
+                  L"Progetto esportato in:\n%ls\n\nCanali: %d, loop FLAC: %u.%ls",
+                  base.c_str(), n, loopCount,
+                  wasStreaming ? L"\nLo streaming è stato fermato." : L"");
+    MessageBoxW(parent, msg, L"CindyLooper", MB_ICONINFORMATION);
+  } else {
+    MessageBoxW(parent,
+                L"Esportazione non riuscita (i file creati restano nella cartella).\n"
+                L"Se ci sono loop, serve Media Foundation: Windows 10/11 la include.",
+                L"CindyLooper", MB_ICONERROR);
+  }
+}
+
+// ------------------------------------------------------------ project import
+
+// Reads a whole file up to maxBytes into a byte vector.
+bool ReadFileBytesW(const std::wstring& path, std::vector<unsigned char>& out,
+                    size_t maxBytes)
+{
+  HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return false;
+
+  LARGE_INTEGER size{};
+  bool ok = GetFileSizeEx(f, &size) != FALSE && size.QuadPart >= 0 &&
+            static_cast<unsigned long long>(size.QuadPart) <= maxBytes;
+  if (ok) {
+    out.resize(static_cast<size_t>(size.QuadPart));
+    DWORD read = 0;
+    ok = out.empty() ||
+         (ReadFile(f, out.data(), static_cast<DWORD>(out.size()), &read, nullptr) &&
+          read == out.size());
+  }
+  CloseHandle(f);
+  return ok;
+}
+
+std::string ReadTextFileW(const std::wstring& path)
+{
+  std::vector<unsigned char> bytes;
+  if (!ReadFileBytesW(path, bytes, 4u * 1024u * 1024u)) return std::string();
+  return std::string(bytes.begin(), bytes.end());
+}
+
+std::wstring Utf8ToWide(const std::string& s)
+{
+  if (s.empty()) return std::wstring();
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(),
+                                    static_cast<int>(s.size()), nullptr, 0);
+  if (n <= 0) return std::wstring();
+  std::wstring w(static_cast<size_t>(n), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &w[0], n);
+  return w;
+}
+
+// Rejects absolute paths, drive letters and ".." segments: only plain
+// relative paths inside the project folder are allowed.
+bool IsSafeRelativePath(const std::string& p)
+{
+  if (p.empty() || p.size() > 240) return false;
+  if (p[0] == '/' || p[0] == '\\') return false;
+  if (p.find(':') != std::string::npos) return false;
+
+  size_t start = 0;
+  for (;;) {
+    const size_t sep = p.find_first_of("/\\", start);
+    const size_t stop = (sep == std::string::npos) ? p.size() : sep;
+    if (stop == start) return false;                       // empty segment
+    if (stop - start == 2 && p[start] == '.' && p[start + 1] == '.')
+      return false;
+    if (sep == std::string::npos) return true;
+    start = sep + 1;
+  }
+}
+
+// Removes every strip and frees its loop buffer. Only call with the stream
+// stopped: the audio callback must not see a buffer being freed.
+void ResetMixer()
+{
+  g_mixer.count.store(0, std::memory_order_release);
+  for (int i = 0; i < kMaxMixerChannels; ++i) {
+    MixerChannel& ch = g_mixer.ch[i];
+    HWND controls[] = {ch.frame, ch.label, ch.slider, ch.meter, ch.rec,
+                       ch.play, ch.stop, ch.overdub, ch.clear};
+    for (HWND w : controls)
+      if (w) DestroyWindow(w);
+    ch.frame = ch.label = ch.slider = ch.meter = ch.rec = nullptr;
+    ch.play = ch.stop = ch.overdub = ch.clear = nullptr;
+
+    delete[] ch.data.exchange(nullptr);
+    ch.maxFrames.store(0, std::memory_order_relaxed);
+    ch.length.store(0, std::memory_order_relaxed);
+    ch.recordPos.store(0, std::memory_order_relaxed);
+    ch.playPos.store(0, std::memory_order_relaxed);
+    ch.recordRate.store(0.0, std::memory_order_relaxed);
+    ch.peakMilli.store(0, std::memory_order_relaxed);
+    g_meterVal[i] = 0.0f;
+    ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_relaxed);
+    ch.gain.store(0.8f, std::memory_order_relaxed);
+  }
+  g_masterPeakMilli.store(0, std::memory_order_relaxed);
+  g_meterVal[kMasterMeterSlot] = 0.0f;
+}
+
+// Converts one packed PCM sample (8/16/24/32 bit) to float in [-1, 1).
+float PcmToFloat(const unsigned char* p, UINT32 bits)
+{
+  switch (bits) {
+    case 8:
+      return (static_cast<int>(p[0]) - 128) / 128.0f;
+    case 16: {
+      short v = 0; std::memcpy(&v, p, 2); return v / 32768.0f;
+    }
+    case 24: {
+      int v = p[0] | (p[1] << 8) | (static_cast<signed char>(p[2]) << 16);
+      return v / 8388608.0f;
+    }
+    case 32: {
+      int v = 0; std::memcpy(&v, p, 4);
+      return static_cast<float>(v / 2147483648.0);
+    }
+    default:
+      return 0.0f;
+  }
+}
+
+// Decodes a FLAC file to mono float samples through the source reader.
+// Returns the file's own sample rate in nativeRate.
+bool DecodeFlacToFloat(const std::wstring& path, std::vector<float>& out,
+                       double& nativeRate)
+{
+  out.clear();
+  nativeRate = 0.0;
+  if (!g_mfReady) return false;
+
+  IMFAttributes* attrs = nullptr;
+  MFCreateAttributes(&attrs, 1);
+  if (attrs) attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, FALSE);
+
+  IMFSourceReader* reader = nullptr;
+  HRESULT hr = MFCreateSourceReaderFromURL(path.c_str(), attrs, &reader);
+  if (attrs) attrs->Release();
+  if (FAILED(hr) || !reader) return false;
+
+  // Prefer float32, fall back to PCM and finally to the decoder default.
+  const GUID wanted[] = {MFAudioFormat_Float, MFAudioFormat_PCM};
+  bool configured = false;
+  for (const GUID& sub : wanted) {
+    IMFMediaType* t = nullptr;
+    if (FAILED(MFCreateMediaType(&t)) || !t) continue;
+    t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+    t->SetGUID(MF_MT_SUBTYPE, sub);
+    hr = reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, t);
+    t->Release();
+    if (SUCCEEDED(hr)) { configured = true; break; }
+  }
+  if (!configured &&
+      SUCCEEDED(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM,
+                                            nullptr, nullptr)))
+    configured = true;
+  if (!configured) { reader->Release(); return false; }
+
+  UINT32 rate = 0, channels = 1, bits = 16;
+  GUID subtype{};
+  auto readFormat = [&]() -> bool {
+    IMFMediaType* cur = nullptr;
+    if (FAILED(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, &cur)) || !cur)
+      return false;
+    const bool got =
+        SUCCEEDED(cur->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate)) &&
+        SUCCEEDED(cur->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels)) &&
+        SUCCEEDED(cur->GetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, &bits)) &&
+        SUCCEEDED(cur->GetGUID(MF_MT_SUBTYPE, &subtype));
+    cur->Release();
+    if (channels == 0) channels = 1;
+    return got && rate > 0;
+  };
+  if (!readFormat()) { reader->Release(); return false; }
+
+  bool isFloat = (subtype == MFAudioFormat_Float);
+  size_t bytesPerSample = isFloat ? 4 : (bits + 7) / 8;
+  if (bytesPerSample == 0 || bytesPerSample > 4) { reader->Release(); return false; }
+
+  // Hard cap: project loops are at most kMaxLoopSeconds long.
+  const size_t decodeCapFrames = 48000u * 60u;
+
+  bool ok = true;
+  for (;;) {
+    DWORD flags = 0;
+    IMFSample* sample = nullptr;
+    hr = reader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0,
+                            nullptr, &flags, nullptr, &sample);
+    if (FAILED(hr)) { ok = false; break; }   // sample is null on failure
+    if (flags & MF_SOURCE_READERF_ERROR) {
+      if (sample) sample->Release();
+      ok = false;
+      break;
+    }
+
+    if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
+      if (!readFormat()) { ok = false; break; }
+      isFloat = (subtype == MFAudioFormat_Float);
+      bytesPerSample = isFloat ? 4 : (bits + 7) / 8;
+      if (bytesPerSample == 0 || bytesPerSample > 4) { ok = false; break; }
+    }
+    if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+      if (sample) sample->Release();
+      break;
+    }
+
+    if (sample) {
+      IMFMediaBuffer* buf = nullptr;
+      if (SUCCEEDED(sample->ConvertToContiguousBuffer(&buf)) && buf) {
+        BYTE* p = nullptr;
+        DWORD len = 0;
+        if (SUCCEEDED(buf->Lock(&p, nullptr, &len))) {
+          const size_t frameBytes = bytesPerSample * channels;
+          const size_t frames = frameBytes ? len / frameBytes : 0;
+          const size_t room =
+              out.size() < decodeCapFrames ? decodeCapFrames - out.size() : 0;
+          const size_t n = frames < room ? frames : room;
+          for (size_t i = 0; i < n; ++i) {
+            const unsigned char* base = p + i * frameBytes;
+            float acc = 0.0f;
+            for (UINT32 c = 0; c < channels; ++c) {
+              if (isFloat) {
+                float v = 0.0f;
+                std::memcpy(&v, base + c * 4, 4);
+                acc += v;
+              } else {
+                acc += PcmToFloat(base + c * bytesPerSample, bits);
+              }
+            }
+            out.push_back(acc / static_cast<float>(channels));
+          }
+          buf->Unlock();
+        }
+        buf->Release();
+      }
+      sample->Release();
+    }
+    if (out.size() >= decodeCapFrames) break;
+  }
+
+  reader->Release();
+  nativeRate = ok ? static_cast<double>(rate) : 0.0;
+  return ok && nativeRate > 0.0 && !out.empty();
+}
+
+// Linear-interpolation resampler: good enough for loop material.
+void ResampleLinear(const std::vector<float>& in, double inRate, double outRate,
+                    size_t maxFrames, std::vector<float>& out)
+{
+  out.clear();
+  if (in.empty() || inRate <= 0.0 || outRate <= 0.0) return;
+
+  if (std::fabs(inRate - outRate) < 0.01) {
+    const size_t n = in.size() < maxFrames ? in.size() : maxFrames;
+    out.assign(in.begin(), in.begin() + static_cast<std::ptrdiff_t>(n));
+    return;
+  }
+
+  const double ratio = outRate / inRate;
+  size_t n = static_cast<size_t>(static_cast<double>(in.size()) * ratio);
+  if (n > maxFrames) n = maxFrames;
+  out.resize(n);
+  for (size_t i = 0; i < n; ++i) {
+    const double pos = static_cast<double>(i) / ratio;
+    const size_t i0 = static_cast<size_t>(pos);
+    const double frac = pos - static_cast<double>(i0);
+    const float a = in[i0];
+    const float b = i0 + 1 < in.size() ? in[i0 + 1] : a;
+    out[i] = static_cast<float>(a + (b - a) * frac);
+  }
+}
+
+// Picks a project folder and replaces the current session with its content.
+void ImportProject(HWND parent)
+{
+  const std::wstring base =
+      PickFolder(parent, L"Scegli la cartella del progetto da importare");
+  if (base.empty()) return;
+
+  const std::string text = ReadTextFileW(base + L"\\project.json");
+  if (text.empty()) {
+    MessageBoxW(parent, L"La cartella non contiene un project.json leggibile.",
+                L"CindyLooper", MB_ICONERROR);
+    return;
+  }
+  json::Value root;
+  if (!json::Parse(text, root) || root.type != json::Value::Type::Object) {
+    MessageBoxW(parent, L"project.json non è un JSON valido.",
+                L"CindyLooper", MB_ICONERROR);
+    return;
+  }
+  const json::Value* format = root.Find("format");
+  if (!format || format->type != json::Value::Type::String ||
+      format->text != "cindylooper-project") {
+    MessageBoxW(parent, L"Il file non è un progetto CindyLooper.",
+                L"CindyLooper", MB_ICONERROR);
+    return;
+  }
+
+  const int oldCount = g_mixer.count.load(std::memory_order_acquire);
+  bool hasLoops = false;
+  for (int i = 0; i < oldCount; ++i)
+    if (g_mixer.ch[i].length.load(std::memory_order_relaxed) > 0) {
+      hasLoops = true;
+      break;
+    }
+  if (hasLoops &&
+      MessageBoxW(parent,
+                  L"L'import sostituisce i canali e i loop attuali.\nContinuare?",
+                  L"CindyLooper", MB_ICONQUESTION | MB_YESNO) != IDYES)
+    return;
+
+  HCURSOR previous = SetCursor(LoadCursor(nullptr, IDC_WAIT));
+
+  // Freeze the audio thread before touching any loop buffer.
+  const bool wasStreaming = g_drv.started;
+  if (wasStreaming) StopStream();
+
+  std::wstring warning;
+
+  // Audio settings from the project, applied only if the driver exists.
+  const json::Value* audio = root.Find("audio");
+  std::string driverName;
+  double savedRate = 0.0, wantedRate = 0.0, masterGain = 1.0;
+  long inCh = 0, outCh = 0, bufSize = 0;
+  if (audio && audio->type == json::Value::Type::Object) {
+    if (const json::Value* v = audio->Find("driver")) driverName = v->Str();
+    if (const json::Value* v = audio->Find("sampleRate")) savedRate = v->Num();
+    if (const json::Value* v = audio->Find("masterGain")) masterGain = v->Num();
+    if (const json::Value* v = audio->Find("requestedSampleRate")) wantedRate = v->Num();
+    if (const json::Value* v = audio->Find("inputChannel"))
+      inCh = static_cast<long>(std::lround(v->Num()));
+    if (const json::Value* v = audio->Find("outputChannel"))
+      outCh = static_cast<long>(std::lround(v->Num()));
+    if (const json::Value* v = audio->Find("bufferSize"))
+      bufSize = static_cast<long>(std::lround(v->Num()));
+  }
+
+  if (!driverName.empty()) {
+    if (DriverExists(EnumDrivers(), driverName)) {
+      if ((g_drv.loaded && g_drv.name == driverName) ||
+          LoadDriver(driverName, parent)) {
+        if (wantedRate < 8000.0 || wantedRate > 384000.0) wantedRate = savedRate;
+        if (wantedRate > 0.0) g_drv.srWanted = wantedRate;
+        g_drv.inChannel = g_drv.numIn > 0 ? Clamp(inCh, 0L, g_drv.numIn - 1) : 0;
+        g_drv.outChannel = g_drv.numOut > 0 ? Clamp(outCh, 0L, g_drv.numOut - 1) : 0;
+        if (bufSize > 0) {
+          long buf = bufSize;
+          if (g_drv.bMin > 0 && buf < g_drv.bMin) buf = g_drv.bMin;
+          if (g_drv.bMax > 0 && buf > g_drv.bMax) buf = g_drv.bMax;
+          g_drv.bufferSize = buf;
+        } else {
+          g_drv.bufferSize = g_drv.bPref;
+        }
+        SaveSettings();
+      }
+    } else {
+      warning += L"Driver \"" + Utf8ToWide(driverName) +
+                 L"\" non trovato: impostazioni audio non applicate.\n";
+    }
+  }
+
+  // Loops are resampled to the rate the stream will run at: the requested
+  // rate when a driver is loaded, otherwise the project's recorded rate.
+  double targetRate = g_drv.loaded ? g_drv.srWanted : savedRate;
+  if (targetRate <= 0.0) targetRate = g_drv.srCurrent.load();
+  if (targetRate <= 0.0) targetRate = 48000.0;
+
+  const json::Value* chanList = root.Find("channels");
+  int listed = 0;
+  int wanted = 1;
+  if (chanList && chanList->type == json::Value::Type::Array) {
+    listed = static_cast<int>(chanList->items.size());
+    wanted = listed;
+  }
+  if (wanted < 1) wanted = 1;
+  if (wanted > kMaxMixerChannels) {
+    warning += L"Canali oltre il limite di 8: gli extra sono ignorati.\n";
+    wanted = kMaxMixerChannels;
+  }
+
+  ResetMixer();
+  LayoutMainWindow(0);
+
+  const float mg = static_cast<float>(Clamp(masterGain, 0.0, 1.0));
+  g_masterGain.store(mg, std::memory_order_relaxed);
+  if (g_masterSlider)
+    SendMessageA(g_masterSlider, TBM_SETPOS, TRUE,
+                 static_cast<LPARAM>(std::lround(mg * 100.0)));
+
+  int loadedLoops = 0;
+  for (int i = 0; i < wanted; ++i) {
+    CreateChannelControls(i);
+    g_mixer.count.store(i + 1, std::memory_order_release);
+
+    MixerChannel& ch = g_mixer.ch[i];
+    const json::Value* entry =
+        (chanList && i < listed) ? &chanList->items[i] : nullptr;
+
+    double gain = 0.8;
+    std::string name;
+    std::string relPath;
+    if (entry && entry->type == json::Value::Type::Object) {
+      if (const json::Value* v = entry->Find("gain")) gain = v->Num(0.8);
+      if (const json::Value* v = entry->Find("name")) name = v->Str();
+      if (const json::Value* v = entry->Find("file")) relPath = v->Str();
+    }
+
+    const float g = static_cast<float>(Clamp(gain, 0.0, 1.0));
+    ch.gain.store(g, std::memory_order_relaxed);
+    if (ch.slider)
+      SendMessageA(ch.slider, TBM_SETPOS, TRUE,
+                   static_cast<LPARAM>(std::lround(g * 100.0)));
+    if (ch.label && !name.empty()) SetWindowTextW(ch.label, Utf8ToWide(name).c_str());
+
+    if (!relPath.empty()) {
+      if (!IsSafeRelativePath(relPath)) {
+        warning += L"Percorso loop non valido ignorato.\n";
+      } else {
+        std::wstring wrel = Utf8ToWide(relPath);
+        for (wchar_t& c : wrel)
+          if (c == L'/') c = L'\\';
+        const std::wstring path = base + L"\\" + wrel;
+
+        std::vector<float> decoded;
+        double nativeRate = 0.0;
+        if (!DecodeFlacToFloat(path, decoded, nativeRate)) {
+          warning += L"Loop non decodificabile: " + wrel + L"\n";
+        } else {
+          std::vector<float> resampled;
+          const size_t cap = static_cast<size_t>(targetRate * kMaxLoopSeconds);
+          ResampleLinear(decoded, nativeRate, targetRate, cap, resampled);
+          if (resampled.empty()) {
+            warning += L"Loop vuoto: " + wrel + L"\n";
+          } else if (!EnsureChannelBuffer(ch, targetRate)) {
+            warning += L"Memoria insufficiente per il loop del canale " +
+                       std::to_wstring(i + 1) + L".\n";
+          } else {
+            const unsigned n = static_cast<unsigned>(resampled.size());
+            float* dst = ch.data.load(std::memory_order_relaxed);
+            std::memcpy(dst, resampled.data(),
+                        static_cast<size_t>(n) * sizeof(float));
+            ch.length.store(n, std::memory_order_relaxed);
+            ch.recordPos.store(n, std::memory_order_relaxed);
+            ch.playPos.store(0, std::memory_order_relaxed);
+            ch.recordRate.store(targetRate, std::memory_order_relaxed);
+            ch.mode.store(static_cast<int>(LooperMode::STOPPED),
+                          std::memory_order_relaxed);
+            ++loadedLoops;
+          }
+        }
+      }
+    }
+    UpdateChannelStrip(i);
+  }
+  LayoutMainWindow(wanted);
+
+  UpdateToggleText();
+  UpdateStatus();
+  if (g_opts && IsWindowVisible(g_opts)) UpdateInfo();
+  UpdateChannelStrips();
+
+  SetCursor(previous);
+
+  std::wstring msg = L"Progetto importato.\nCanali: " + std::to_wstring(wanted) +
+                     L", loop: " + std::to_wstring(loadedLoops) + L".";
+  if (wasStreaming) msg += L"\nLo streaming è stato fermato.";
+  if (!warning.empty()) msg += L"\n\n" + warning;
+  MessageBoxW(parent, msg.c_str(), L"CindyLooper",
+              warning.empty() ? MB_ICONINFORMATION : MB_ICONWARNING);
+}
+
 // ------------------------------------------------------------- window procs
 // Window procedure for the options popup (controls, combos, refresh actions).
 LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -1093,12 +2334,30 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       return 0;
     case WM_CREATE:
       AddControl(h, "BUTTON", "Opzioni audio", BS_PUSHBUTTON | WS_TABSTOP,
-                 20, 14, 200, 28, IDC_BTN_OPTIONS);
+                 10, 10, 118, 28, IDC_BTN_OPTIONS);
+      AddControl(h, "BUTTON", "Importa progetto", BS_PUSHBUTTON | WS_TABSTOP,
+                 134, 10, 116, 28, IDC_BTN_IMPORT);
+      AddControl(h, "BUTTON", "Esporta progetto", BS_PUSHBUTTON | WS_TABSTOP,
+                 256, 10, 114, 28, IDC_BTN_EXPORT);
       AddControl(h, "BUTTON", "AVVIA", BS_PUSHBUTTON | WS_TABSTOP,
-                 20, 50, 200, 46, IDC_BTN_TOGGLE);
-      AddControl(h, "BUTTON", "REC", BS_PUSHBUTTON | WS_TABSTOP,
-                 20, 104, 200, 28, IDC_BTN_REC_PLAY);
-      AddControl(h, "STATIC", "", SS_LEFT, 14, 140, 212, 58, IDC_ST_STATUS);
+                 10, 44, 180, 40, IDC_BTN_TOGGLE);
+      AddControl(h, "STATIC", "", SS_LEFT, 10, 88, kWinWidth - 24, 56, IDC_ST_STATUS);
+      AddControl(h, "STATIC", "Mixer", SS_LEFT, 10, 152, 120, 18, 0);
+
+      // Master row: one fader and one meter for the whole output bus.
+      AddControl(h, "STATIC", "", SS_LEFT | WS_BORDER, 10, kMasterTop,
+                 kRowWidth, kMasterHeight - 4, 0);
+      AddControl(h, "STATIC", "Master", SS_LEFT, 18, kMasterTop + 13, 46, 18, 0);
+      g_masterSlider = AddControl(h, "msctls_trackbar32", "",
+                                  TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
+                                  68, kMasterTop + 9, 160, 26, IDC_MASTER_SLIDER);
+      SendMessageA(g_masterSlider, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
+      SendMessageA(g_masterSlider, TBM_SETPOS, TRUE, 100);
+      g_masterMeter = AddControl(h, kMeterClass, "", 0, kMeterX, kMasterTop + 15,
+                                 kMeterWidth, kMeterHeight, IDC_MASTER_METER);
+
+      AddControl(h, "BUTTON", "Aggiungi canale", BS_PUSHBUTTON | WS_TABSTOP,
+                 10, kChannelsTop + 4, 160, 26, IDC_BTN_ADD_CH);
       SetTimer(h, 1, 250, nullptr);
       break;
     case WM_TIMER:
@@ -1109,36 +2368,54 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                     kAppTitle, MB_ICONINFORMATION);
       }
       UpdateStatus();
+      UpdateChannelStrips();
+      UpdateMeters();
       if (g_opts && IsWindowVisible(g_opts)) UpdateInfo();
       break;
-    case WM_COMMAND:
-      if (LOWORD(w) == IDC_BTN_OPTIONS) {
+    case WM_HSCROLL: {
+      HWND slider = reinterpret_cast<HWND>(l);
+      const int id = slider ? GetDlgCtrlID(slider) : 0;
+      const int pos = static_cast<int>(SendMessageA(slider, TBM_GETPOS, 0, 0));
+      const float gain = Clamp(pos, 0, 100) / 100.0f;
+      if (id >= IDC_CH_SLIDER_BASE && id < IDC_CH_SLIDER_BASE + kMaxMixerChannels)
+        g_mixer.ch[id - IDC_CH_SLIDER_BASE].gain.store(gain, std::memory_order_relaxed);
+      else if (id == IDC_MASTER_SLIDER)
+        g_masterGain.store(gain, std::memory_order_relaxed);
+      break;
+    }
+    case WM_COMMAND: {
+      const int id = LOWORD(w);
+      if (id == IDC_BTN_OPTIONS) {
         OpenOptions();
-      } else if (LOWORD(w) == IDC_BTN_TOGGLE) {
+      } else if (id == IDC_BTN_EXPORT) {
+        ExportProject(h);
+      } else if (id == IDC_BTN_IMPORT) {
+        ImportProject(h);
+      } else if (id == IDC_BTN_TOGGLE) {
         if (g_drv.started) StopStream();
         else StartStream(h);
         UpdateToggleText();
         UpdateStatus();
-      } else if (LOWORD(w) == IDC_BTN_REC_PLAY) {
-        LooperMode currentMode;
-        {
-          std::lock_guard<std::mutex> lock(g_looper.mutex);
-          currentMode = g_looper.mode;
-        }
-        if (currentMode == LooperMode::STOPPED || currentMode == LooperMode::PLAY) {
-          g_looper.StartRecord();
-          SetDlgItemTextA(h, IDC_BTN_REC_PLAY, "STOP");
-        } else if (currentMode == LooperMode::REC) {
-          if (!g_looper.buffer.empty()) {
-            g_looper.StopRecordAndPlay();
-            SetDlgItemTextA(h, IDC_BTN_REC_PLAY, "STOP");
-          }
-        }
+      } else if (id == IDC_BTN_ADD_CH) {
+        AddMixerChannel();
+      } else if (id >= IDC_CH_REC_BASE && id < IDC_CH_REC_BASE + kMaxMixerChannels) {
+        ChannelRec(id - IDC_CH_REC_BASE);
+      } else if (id >= IDC_CH_PLAY_BASE && id < IDC_CH_PLAY_BASE + kMaxMixerChannels) {
+        ChannelPlay(id - IDC_CH_PLAY_BASE);
+      } else if (id >= IDC_CH_STOP_BASE && id < IDC_CH_STOP_BASE + kMaxMixerChannels) {
+        ChannelStop(id - IDC_CH_STOP_BASE);
+      } else if (id >= IDC_CH_OVD_BASE && id < IDC_CH_OVD_BASE + kMaxMixerChannels) {
+        ChannelOverdub(id - IDC_CH_OVD_BASE);
+      } else if (id >= IDC_CH_CLR_BASE && id < IDC_CH_CLR_BASE + kMaxMixerChannels) {
+        ChannelClear(id - IDC_CH_CLR_BASE);
       }
       break;
+    }
     case WM_DESTROY:
       KillTimer(h, 1);
       UnloadDriver();          // stop -> dispose -> ASIOExit -> remove driver
+      for (int i = 0; i < g_mixer.count.load(); ++i)
+        delete[] g_mixer.ch[i].data.exchange(nullptr);
       PostQuitMessage(0);
       break;
     default:
@@ -1158,7 +2435,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
   WNDCLASSA wc{};
   wc.hInstance     = hInst;
   wc.hCursor       = LoadCursor(nullptr, IDC_ARROW);
-  wc.hIcon         = LoadIcon(nullptr, IDI_APPLICATION);
+  wc.hIcon         = LoadIconA(hInst, MAKEINTRESOURCEA(kIconWindowResource));
+  if (!wc.hIcon) wc.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
   wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
   wc.lpfnWndProc   = &MainProc;
   wc.lpszClassName = kAppClass;
@@ -1167,9 +2445,22 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
   wc.lpszClassName = kOptClass;
   RegisterClassA(&wc);
 
-  if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
+  WNDCLASSA mc{};
+  mc.hInstance     = hInst;
+  mc.lpfnWndProc   = &MeterProc;
+  mc.lpszClassName = kMeterClass;
+  mc.hCursor       = LoadCursor(nullptr, IDC_ARROW);
+  RegisterClassA(&mc);
 
-  RECT rc{0, 0, 240, 370};
+  if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
+  if (SUCCEEDED(MFStartup(MF_VERSION))) g_mfReady = true;
+
+  INITCOMMONCONTROLSEX icc{};
+  icc.dwSize = sizeof(icc);
+  icc.dwICC = ICC_BAR_CLASSES;   // registers msctls_trackbar32
+  InitCommonControlsEx(&icc);
+
+  RECT rc{0, 0, kWinWidth, kChannelsTop + kRowHeight + 40};
   DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
   AdjustWindowRect(&rc, style, FALSE);
   g_main = CreateWindowExA(0, kAppClass, kAppTitle, style,
@@ -1179,6 +2470,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
   if (!g_main) { CoUninitialize(); return 1; }
   ShowWindow(g_main, show);
   UpdateWindow(g_main);
+
+  AddMixerChannel();   // start with one channel strip
 
   if (!RestoreSavedSettings()) {
     OpenOptions();
@@ -1191,6 +2484,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
   }
   delete g_drivers;   // release the driver-list object before COM teardown
   g_drivers = nullptr;
+  if (g_mfReady) MFShutdown();
   CoUninitialize();
   return static_cast<int>(msg.wParam);
 }

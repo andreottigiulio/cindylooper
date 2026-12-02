@@ -1,0 +1,4 @@
+// 101: raw .ico bytes, copied verbatim into exported project folders.
+// 102: icon resource used for the window and taskbar.
+101 RCDATA "assets/project.ico"
+102 ICON "assets/project.ico"
