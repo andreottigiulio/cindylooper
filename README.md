@@ -22,6 +22,10 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 - **Cronologia con limite di memoria**: gli stati salvati occupano solo gli
   audio che contengono, con un tetto di 64 MB per canale; oltre, si perdono i
   take più vecchi. `AZZERA` azzera contatore e cronologia.
+- **ASIO4ALL quando non c'è nessun driver**: se il sistema non espone alcun
+  driver ASIO, `AVVIA` e `Opzioni audio` propongono di scaricare l'installer
+  ufficiale di ASIO4ALL e avviarlo (vedi
+  [ASIO4ALL integrato](#asio4all-integrato)).
 
 ## Novità 0.3.0
 
@@ -54,7 +58,9 @@ pass-through ASIO con mixer multicanale.
 ## Requisiti
 
 - Windows 10 1803 / 11 a 64 bit (gli aggiornamenti usano `tar.exe` di sistema)
-- Un driver ASIO a 64 bit installato (scheda audio, interfaccia, driver virtuale...)
+- Un driver ASIO a 64 bit installato (scheda audio, interfaccia, driver virtuale...).
+  Se non ce n'è, il programma può scaricare e avviare l'installer di ASIO4ALL
+  (vedi [ASIO4ALL integrato](#asio4all-integrato))
 - Solo per la build: connessione a internet al primo avvio (la toolchain viene scaricata)
 
 ## Build portatile (consigliata)
@@ -375,6 +381,36 @@ Chiavi in `cindylooper.ini`, sezione `[Update]`:
 Vengono sostituiti solo l'eseguibile: `cindylooper.ini`, i progetti esportati e
 le cartelle dell'app non vengono toccati.
 
+## ASIO4ALL integrato
+
+Senza alcun driver ASIO il mixer non può aprire lo streaming. In quel caso:
+
+- `AVVIA` chiede se si vuole scaricare e installare ASIO4ALL;
+- in `Opzioni audio` compare il pulsante `Installa ASIO4ALL` (compare solo
+  quando l'elenco driver è vuoto) e il riquadro informativo spiega cosa fare;
+- il testo di stato della finestra principale ricorda che il driver manca.
+
+Cosa succede dopo la conferma:
+
+1. l'installer ufficiale viene scaricato in `%TEMP%\cindylooper\` con la stessa
+   HTTPS di sistema usata per gli aggiornamenti;
+2. il file viene confrontato con l'SHA-256 bloccato nel codice
+   (`kAsio4AllSha256`, quello dell'installer 2.22): se non corrisponde viene
+   cancellato e non eseguito;
+3. la procedura del produttore viene avviata così com'è — niente installazione
+   silenziosa: si vede cosa viene scritto e Windows può chiedere i diritti di
+   amministratore;
+4. alla chiusura dell'installer l'elenco dei driver viene riletto e il programma
+   dice se `ASIO4ALL v2` è disponibile.
+
+A quel punto si seleziona ASIO4ALL nel menu `Driver` e si usa `Opzioni driver`
+per collegare la periferica WDM di registrazione e riproduzione.
+
+L'installer **non** è incluso nello zip della release: ASIO4ALL è gratuito per
+l'utente finale ma la sua licenza limita la ridistribuzione commerciale, quindi
+viene scaricato al momento del bisogno. Il programma non lo tocca se non quando
+glielo si chiede.
+
 ## Limiti noti
 
 - **Mixer essenziale**: massimo 8 canali, un solo canale di ingresso condiviso,
@@ -422,6 +458,11 @@ allocazione e nessun mutex nel callback; lo stato condiviso passa solo da atomic
   [Git portatile e credenziali](#git-portatile-e-credenziali).
 - **"Il driver ha richiesto un reset"**: il driver ha cambiato parametri mentre lo
   stream era attivo; premere di nuovo `AVVIA`.
+- **"Nessun driver ASIO" e il menu `Driver` è vuoto**: nessuna scheda espone un
+  driver ASIO a 64 bit. Si può far scaricare a CindyLooper l'installer di
+  ASIO4ALL (pulsante `Installa ASIO4ALL` in `Opzioni audio`) oppure installare il
+  driver del produttore. Al termine l'elenco viene riletto da solo; se la
+  finestra è chiusa, riaprire `Opzioni audio`.
 - **`REC` risponde "Avvia lo streaming prima di registrare"**: è voluto; i canali
   registrano solo a stream attivo.
 - **Un canale non si sente**: controlla che non sia in `STOP`, che il volume non sia
@@ -459,5 +500,9 @@ indicato in testa a `src/main.cpp`).
 - `ASIOSDK/` è distribuito da Steinberg con la propria licenza: vedi
   `ASIOSDK/LICENSE.txt` e i PDF inclusi (in particolare le linee guida per l'uso del
   marchio ASIO).
+- ASIO4ALL è un driver gratuito di Michael Tippach, distribuito dal suo sito
+  ufficiale: CindyLooper lo scarica e avvia l'installer solo su richiesta, e non
+  lo include nella release perché la licenza limita la ridistribuzione
+  commerciale.
 - Il codice dell'applicazione **non ha ancora una licenza**: da scegliere prima di
   distribuire binari o accettare contributi esterni.

@@ -41,6 +41,32 @@ undo/redo a 1 livello, refresh indicatori da GUI.
    testi restano `UNDO`/`REDO` e la casella è vuota. Righe striscia: `UNDO` 16
    w60, `REDO` 80 w60, `FINE:` 144 w118, casella 272 w100.
 3. All'import di un progetto un loop caricato vale come take 1.
+4. **ASIO4ALL quando il sistema non ha nessun driver ASIO**: senza driver il
+   mixer non può partire, quindi l'app lo propone lei.
+   - Superfici: `AVVIA` con `EnumDrivers()` vuoto apre un `MB_YESNO`
+     ("Vuoi scaricare e installare ASIO4ALL?") invece del vecchio errore;
+     in `Opzioni audio` compare il pulsante `Installa ASIO4ALL`
+     (`IDC_BTN_ASIO4ALL = 2012`, riga di `Aggiornamento indicatori`,
+     150,312, 130x24) mostrato solo quando `!g_drv.loaded && EnumDrivers().empty()`;
+     il riquadro `IDC_ST_INFO` e lo stato della finestra principale spiegano
+     cosa fare (`UpdateInfo`, `UpdateStatus`).
+   - `StartAsio4AllInstall(parent)` = conferma + thread `Asio4AllThread`:
+     `HttpFetch(kAsio4AllUrl, nullptr, &installer)` in `%TEMP%\cindylooper\`,
+     `FileSha256` contro `kAsio4AllSha256` (digest bloccato dell'installer
+     2.22; file diverso = `DeleteFileW`, mai eseguito), `CreateProcessW` della
+     wizard del produttore (niente `/S`: non è documentata dall'autore, e così
+     si vede cosa viene scritto e la UAC resta visibile), poi attesa a secondi
+     1000 ms per un massimo di 30 minuti con uscita se la main window sparisce.
+     Risultato su `kMsgAsio4AllDone` (`WM_APP + 134`, `wParam` 0 ok / 1 errore,
+     `lParam` `std::wstring*`): il `MainProc` rilegge i driver
+     (`SafeRefreshOptions` se le opzioni sono aperte) e dice se `ASIO4ALL v2`
+     è comparso.
+   - `g_asio4AllRunning` impedisce due job sovrapposti; `HasAsio4AllDriver()`
+     confronta in modo lasco perché il nome registrato è text del driver
+     ("ASIO4ALL v2").
+   - **Licenza**: ASIO4ALL è gratuito per l'utente finale ma la ridistribuzione
+     commerciale è limitata, quindi l'installer **non** entra nello zip della
+     release; viene scaricato da `asio4all.org` solo dopo un sì esplicito.
 
 Extra: bump `kAppVersion` 0.3.1; CMake project 0.3.1.
 
@@ -63,6 +89,11 @@ Extra: bump `kAppVersion` 0.3.1; CMake project 0.3.1.
   `ApplyOptionsFromDialog`).
 - Timer: `WM_CREATE` -> `ApplyMeterRefresh(h)`; `WM_TIMER` aggiorna stato,
   strisce, info griglia e meter.
+- ASIO4ALL: costanti `kAsio4AllUrl`/`kAsio4AllFile`/`kAsio4AllSha256`,
+  `Asio4AllArg`, `Asio4AllThread`, `StartAsio4AllInstall`,
+  `OfferAsio4AllInstall`, `HasAsio4AllDriver`, `kMsgAsio4AllDone` (nel blocco
+  dopo `StartUpdateCheck`, riusa `HttpFetch`/`FileSha256`/`CreateProcessW`);
+  `g_asio4AllRunning` è il guard.
 - `ResetMixer`/`WM_DESTROY`: liberano `data` **e** entrambi gli stack.
 
 ## Test
@@ -96,6 +127,14 @@ redo='REDO 3'`, dopo `AZZERA` tutto vuoto). Compilare come l'harness sostituendo
 UI: `powershell -File work/mixer-ui.ps1` (strisce) e `work/options-ui.ps1`
 (dialogo opzioni con la combo refresh), screenshot in `work/*.png`.
 
+`work/open-dump.ps1` avvia `bin/cindylooper.exe`, apre le opzioni con
+`WM_COMMAND 1001` e stampa i testi dei controlli (`2001` driver, `2011` refresh,
+`2012` `Installa ASIO4ALL`, `2006` riquadro info) più lo stato della finestra
+principale. Su questa macchina, senza driver ASIO, dà: pulsante presente,
+info "Nessun driver ASIO nel sistema...", stato "Fermo | Nessun driver ASIO |
+Opzioni audio: installa ASIO4ALL". Utile per verificare i testi senza guardare
+gli screenshot (il riquadro info non si ridisegna con `PrintWindow`).
+
 ## Semantica da non rompere
 
 - La griglia è **solo un tetto**: niente viene mai tagliato; `FINE REC` anticipato
@@ -116,6 +155,9 @@ UI: `powershell -File work/mixer-ui.ps1` (strisce) e `work/options-ui.ps1`
 
 - Il percorso audio reale (driver ASIO vero) non è provabile su questa macchina:
   verificato solo con harness e UI senza driver.
+- Per ASIO4ALL sono verificati URL, firma, digest e pulsanti; la wizard **non**
+  è mai stata eseguita qui (tocca il sistema) e quindi né l'installazione né
+  l'audio con ASIO4ALL sono provati.
 - `undo`/`redo` copiano dentro il buffer live mentre il canale suona: il blocco
   in corso può contenere un mix dei due stati (un click di pochi ms). Swappare
   i puntatori eviterebbe il problema ma imporrebbe snapshot grandi quanto il
