@@ -95,8 +95,12 @@ enum : int {
   IDC_CMB_MEASURE_BASE = 2020,   // one per mixer channel: base + channel
   IDC_ST_MEASURE_BASE  = 2040,   // the channel number under each of them
   IDC_CHK_ALL_BASE     = 2060,   // "All Start": does TUTTI play this channel?
-  IDC_BTN_START_BASE   = 2080,   // "Start Mode": IMMEDIATA / FADE IN toggle
+  IDC_TAB_CH_BASE      = 2080,   // which channel the per-track block below edits
   IDC_CMB_FADE         = 2100,   // Play:Fade Time, in measures
+  IDC_CMB_STARTMODE    = 2120,   // Track:StartMode of the selected channel
+  IDC_CMB_STOPMODE     = 2121,   // Track:StopMode of the selected channel
+  IDC_CHK_REVERSE      = 2122,   // Track:Reverse of the selected channel
+  IDC_CHK_ONESHOT      = 2123,   // Track:One-Shot of the selected channel
 
   // One control block per mixer channel index (base + channel).
   IDC_CH_REC_BASE    = 3000,
@@ -136,6 +140,11 @@ constexpr int    kMaxGridMeasures = 32;
 // so the list is in measures; 1 is what the unit ships with.
 constexpr int kStartImmediate = 0;
 constexpr int kStartFadeIn    = 1;
+// RC-505 Track:StopMode. FADE OUT uses the same Play:Fade Time as FADE IN, so
+// one control covers both; LOOP END keeps playing to the end of the phrase.
+constexpr int kStopImmediate = 0;
+constexpr int kStopFadeOut   = 1;
+constexpr int kStopLoopEnd   = 2;
 constexpr int kFadeMeasures[] = { 1, 2, 4, 8 };
 constexpr int kNumFadeMeasures = static_cast<int>(sizeof(kFadeMeasures) / sizeof(kFadeMeasures[0]));
 // Fixed point used by the level ramps: 2^24 keeps a whole gain step in an int.
@@ -154,7 +163,7 @@ constexpr int    kWinWidth         = 418;   // fits the nine buttons per strip
 // The session tempo belongs to the looper, not to the audio driver, so its
 // panel lives on the main window between the status line and the mixer.
 constexpr int    kTimingTop        = 150;
-constexpr int    kTimingHeight     = 302;
+constexpr int    kTimingHeight     = 354;
 constexpr int    kTimingLeft       = 18;    // first column of the panel
 constexpr int    kTimingPitch      = 96;    // four channel slots per grid row
 constexpr int    kTimingSlotWidth  = 88;    // wide enough for AUTO/FREE/32
@@ -171,8 +180,10 @@ constexpr int    kMeterHeight      = 14;
 constexpr int    kMeterX           = 236;
 
 // First-run guide window ("splash"). Pure GDI text, so the exe needs no .rc.
+// 420 px: five steps plus the version note have to fit without the note
+// running under the bottom edge (the step texts are wrapped at paint time).
 constexpr int kSplashWidth   = 470;
-constexpr int kSplashHeight  = 392;
+constexpr int kSplashHeight  = 420;
 constexpr int kSplashTextL   = 22;
 constexpr int kSplashTextW   = kSplashWidth - 2 * kSplashTextL;
 constexpr int kSplashBodyTop = 66;
@@ -198,7 +209,9 @@ const char* const kSplashSteps[] = {
   "4.  Con la griglia AUTO il primo take che chiudi decide la lunghezza del "
   "loop e tutte le piste si allineano a quella misura. Nel pannello Tempo "
   "sessione, sotto AVVIA, fissi il BPM (anche a TAP), il Beat, le misure del "
-  "loop, il Quantize, il Count-in e le misure di ogni pista.",
+  "loop, il Quantize, il Count-in e le misure di ogni pista. Nella riga "
+  "Parametri del canale scegli 1..8 e imposti per quella pista Partenza, "
+  "Arresto, Reverse e One shot: sotto, il display dice in parole cosa e attivo.",
 
   "5.  Esporta progetto salva audio e impostazioni in un unico file, Importa "
   "progetto rimette giu' tutto. Il pulsante [?] in alto a destra riapre "
@@ -346,11 +359,22 @@ struct MixerChannel {
   // live in the phrase memory on the unit; here they are saved in [Timing].
   std::atomic<int>      startMode{kStartImmediate};
   std::atomic<int>      allStart{1};
+  // Track:StopMode (IMMEDIATE / FADE OUT / LOOP END), Track:Reverse and
+  // Track:One-Shot. The last two change what the callback reads and when it
+  // has to stop; StopMode only changes how the stop is requested.
+  std::atomic<int>      stopMode{kStopImmediate};
+  std::atomic<int>      reverse{0};
+  std::atomic<int>      oneShot{0};
   // Level ramp used by Track:StartMode "FADE IN", in 16.16 (kUnity = 1.0). The
   // callback owns them: playFade scales a playing loop and fadeStep moves it up
   // to kUnity over Play:Fade Time, then stops.
   std::atomic<unsigned> playFade{kUnity};
   std::atomic<unsigned> fadeStep{0};
+  // A stop that has been asked for but not reached yet: fadingOut ramps the
+  // level down and stopAt is the clock frame playback ends on (LOOP END and
+  // One-Shot both end on a frame, never in the middle of the phrase).
+  std::atomic<int>                  fadingOut{0};
+  std::atomic<unsigned long long>   stopAt{0};
   // Frames the take in course must not pass: 0 = session grid or buffer.
   // Written by the UI thread when the take starts, read by the callback.
   std::atomic<unsigned> recLimitFrames{0};
@@ -515,6 +539,12 @@ int g_measurePref[kMaxMixerChannels] = {};
 // recovers the values saved for its slot.
 int g_startPref[kMaxMixerChannels] = {};
 int g_allStartPref[kMaxMixerChannels] = {};
+// StopMode / Reverse / One-Shot of each slot, same reason.
+int g_stopPref[kMaxMixerChannels] = {};
+int g_reversePref[kMaxMixerChannels] = {};
+int g_oneShotPref[kMaxMixerChannels] = {};
+// Which channel the per-track block of the panel edits. UI thread only.
+int g_trackTab = 0;
 // Play:Fade Time, in measures (the unit offers 1..64; the useful range for a
 // loop station fit in these four steps).
 std::atomic<int> g_fadeMeasures{1};
@@ -659,6 +689,12 @@ void UpdateChannelStrips();
 void UpdateLoopInfo();
 void SaveTimingSettings();
 void RecomputeSessionGrid();
+unsigned FadeFrames();
+// True while a Stop Mode or a One-Shot has parked the end of the phrase on the
+// audio clock and the callback has not reached it yet.
+bool StopPending(const MixerChannel& ch);
+void ArmPhraseEnd(MixerChannel& ch);
+bool ArmDeferredStop(MixerChannel& ch);
 
 void InitIniPath()
 {
@@ -801,8 +837,12 @@ void SaveTimingSettings()
   std::sprintf(value, "%d", g_fadeMeasures.load(std::memory_order_relaxed));
   WritePrivateProfileStringA(kIniSectionTiming, "FadeMeasures", value, g_iniPath);
   for (int i = 0; i < channels && i < kMaxMixerChannels; ++i) {
-    g_allStartPref[i] = g_mixer.ch[i].allStart.load(std::memory_order_relaxed);
-    g_startPref[i] = g_mixer.ch[i].startMode.load(std::memory_order_relaxed);
+    MixerChannel& ch = g_mixer.ch[i];
+    g_allStartPref[i] = ch.allStart.load(std::memory_order_relaxed);
+    g_startPref[i] = ch.startMode.load(std::memory_order_relaxed);
+    g_stopPref[i] = ch.stopMode.load(std::memory_order_relaxed);
+    g_reversePref[i] = ch.reverse.load(std::memory_order_relaxed);
+    g_oneShotPref[i] = ch.oneShot.load(std::memory_order_relaxed);
   }
   for (int i = 0; i < kMaxMixerChannels; ++i) {
     char key[24];
@@ -811,6 +851,15 @@ void SaveTimingSettings()
     WritePrivateProfileStringA(kIniSectionTiming, key, value, g_iniPath);
     std::sprintf(key, "Channel%dStartMode", i + 1);
     std::sprintf(value, "%d", g_startPref[i]);
+    WritePrivateProfileStringA(kIniSectionTiming, key, value, g_iniPath);
+    std::sprintf(key, "Channel%dStopMode", i + 1);
+    std::sprintf(value, "%d", g_stopPref[i]);
+    WritePrivateProfileStringA(kIniSectionTiming, key, value, g_iniPath);
+    std::sprintf(key, "Channel%dReverse", i + 1);
+    std::sprintf(value, "%d", g_reversePref[i]);
+    WritePrivateProfileStringA(kIniSectionTiming, key, value, g_iniPath);
+    std::sprintf(key, "Channel%dOneShot", i + 1);
+    std::sprintf(value, "%d", g_oneShotPref[i]);
     WritePrivateProfileStringA(kIniSectionTiming, key, value, g_iniPath);
   }
 }
@@ -882,6 +931,25 @@ void LoadTimingSettings()
     const int start = std::atoi(value) ? kStartFadeIn : kStartImmediate;
     g_startPref[i] = start;
     if (i < channels) g_mixer.ch[i].startMode.store(start, std::memory_order_relaxed);
+
+    std::sprintf(key, "Channel%dStopMode", i + 1);
+    GetPrivateProfileStringA(kIniSectionTiming, key, "0", value, sizeof(value), g_iniPath);
+    int stop = std::atoi(value);
+    if (stop < kStopImmediate || stop > kStopLoopEnd) stop = kStopImmediate;
+    g_stopPref[i] = stop;
+    if (i < channels) g_mixer.ch[i].stopMode.store(stop, std::memory_order_relaxed);
+
+    std::sprintf(key, "Channel%dReverse", i + 1);
+    GetPrivateProfileStringA(kIniSectionTiming, key, "0", value, sizeof(value), g_iniPath);
+    const int rev = std::atoi(value) ? 1 : 0;
+    g_reversePref[i] = rev;
+    if (i < channels) g_mixer.ch[i].reverse.store(rev, std::memory_order_relaxed);
+
+    std::sprintf(key, "Channel%dOneShot", i + 1);
+    GetPrivateProfileStringA(kIniSectionTiming, key, "0", value, sizeof(value), g_iniPath);
+    const int shot = std::atoi(value) ? 1 : 0;
+    g_oneShotPref[i] = shot;
+    if (i < channels) g_mixer.ch[i].oneShot.store(shot, std::memory_order_relaxed);
   }
   RecomputeSessionGrid();
 }
@@ -1115,10 +1183,20 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
     if (pos >= limit) {
       // End of the loop: either the grid was reached or the buffer is full.
       // The channel decides whether it starts playing or chains an overdub.
-      const bool dub = ch.endMode.load(std::memory_order_relaxed) != 0;
+      // A reversed or one-shot phrase cannot be overdubbed (Track:Reverse /
+      // Track:One-Shot on the unit), so it only plays.
+      const bool dub = ch.endMode.load(std::memory_order_relaxed) != 0 &&
+                       !ch.reverse.load(std::memory_order_relaxed) &&
+                       !ch.oneShot.load(std::memory_order_relaxed);
       ch.playPos.store(0, std::memory_order_relaxed);
       ch.mode.store(static_cast<int>(dub ? LooperMode::OVERDUB : LooperMode::PLAY),
                     std::memory_order_release);
+      // A One-Shot phrase plays once from the start to the end and stops; the
+      // first pass of it begins with the next callback.
+      if (ch.oneShot.load(std::memory_order_relaxed))
+        ch.stopAt.store(clock + static_cast<unsigned long long>(p->frames) +
+                            static_cast<unsigned long long>(pos),
+                        std::memory_order_relaxed);
       if (!grid)
         ClaimLoopGrid(pos, ch.recordRate.load(std::memory_order_relaxed));
     }
@@ -1139,22 +1217,38 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
                             : static_cast<double>(ch.gain.load(std::memory_order_relaxed));
     unsigned pos = ch.playPos.load(std::memory_order_relaxed);
     if (pos >= len) pos = 0;
+    // Track:Reverse reads the same buffer from the last sample backwards.
+    const bool rev = ch.reverse.load(std::memory_order_relaxed) != 0;
+    // A phrase that was told to end on the clock (Stop Mode LOOP END / FADE OUT,
+    // One-Shot) cuts this callback short, so the ramp finishes on the same frame
+    // the loop stops on.
+    const unsigned long long stopAt = ch.stopAt.load(std::memory_order_relaxed);
+    const bool cut = stopAt && clock + static_cast<unsigned long long>(p->frames) > stopAt;
+    const long frames = cut ? static_cast<long>(stopAt > clock ? stopAt - clock : 0)
+                            : p->frames;
 
     if (m == static_cast<int>(LooperMode::PLAY)) {
       int milli = ch.peakMilli.load(std::memory_order_relaxed);
       // Start Mode "FADE IN" brings the level up over Fade Time; the ramp is
       // fixed point so no floating state has to be shared with the UI thread.
+      // Stop Mode "FADE OUT" runs the same ramp the other way.
       unsigned fade = ch.playFade.load(std::memory_order_relaxed);
       unsigned step = ch.fadeStep.load(std::memory_order_relaxed);
-      for (long i = 0; i < p->frames; ++i) {
-        const double contrib = static_cast<double>(data[pos]) *
+      const bool out = ch.fadingOut.load(std::memory_order_relaxed) != 0;
+      for (long i = 0; i < frames; ++i) {
+        const double contrib = static_cast<double>(data[rev ? len - 1 - pos : pos]) *
                                gain * (static_cast<double>(fade) / kUnity);
         mix[i] += contrib;
         const int a = PeakMilli(static_cast<float>(contrib));
         if (a > milli) milli = a;
-        if (step && fade < kUnity) {
-          fade += step;
-          if (fade >= kUnity) { fade = kUnity; step = 0; }
+        if (step) {
+          if (out) {
+            fade = fade > step ? fade - step : 0u;
+            if (!fade) step = 0;
+          } else {
+            fade += step;
+            if (fade >= kUnity) { fade = kUnity; step = 0; }
+          }
         }
         if (++pos >= len) pos = 0;
       }
@@ -1164,7 +1258,7 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
       ch.peakMilli.store(milli, std::memory_order_relaxed);
     } else {
       int milli = ch.peakMilli.load(std::memory_order_relaxed);
-      for (long i = 0; i < p->frames; ++i) {
+      for (long i = 0; i < frames; ++i) {
         const double loop = data[pos];
         const double contrib = loop * gain;
         mix[i] += contrib;
@@ -1176,6 +1270,16 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
       ch.peakMilli.store(milli, std::memory_order_relaxed);
     }
     ch.playPos.store(pos, std::memory_order_relaxed);
+    if (stopAt && clock + static_cast<unsigned long long>(p->frames) >= stopAt) {
+      // The parked end is reached: the phrase is over, exactly like the unit's
+      // one-shot and "stop at loop end" behaviours.
+      ch.stopAt.store(0, std::memory_order_relaxed);
+      ch.fadingOut.store(0, std::memory_order_relaxed);
+      ch.fadeStep.store(0, std::memory_order_relaxed);
+      ch.playFade.store(kUnity, std::memory_order_relaxed);
+      ch.playPos.store(0, std::memory_order_relaxed);
+      ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_release);
+    }
   }
 
   // Count-in: one measure of click before the take starts. The RC-505 counts
@@ -1597,6 +1701,32 @@ void FillFadeTimeCombo(HWND h)
   SelectComboItemByData(h, g_fadeMeasures.load(std::memory_order_relaxed));
 }
 
+// Track:StartMode and Track:StopMode of the channel picked in the panel. The
+// unit abbreviates these in its display; here the words are written out.
+void FillStartModeCombo(HWND h)
+{
+  if (!h) return;
+  SendMessageA(h, CB_RESETCONTENT, 0, 0);
+  LRESULT i = SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("IMMEDIATA"));
+  SendMessageA(h, CB_SETITEMDATA, i, kStartImmediate);
+  i = SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("FADE IN"));
+  SendMessageA(h, CB_SETITEMDATA, i, kStartFadeIn);
+  SelectComboItemByData(h, g_mixer.ch[g_trackTab].startMode.load(std::memory_order_relaxed));
+}
+
+void FillStopModeCombo(HWND h)
+{
+  if (!h) return;
+  SendMessageA(h, CB_RESETCONTENT, 0, 0);
+  LRESULT i = SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("IMMEDIATO"));
+  SendMessageA(h, CB_SETITEMDATA, i, kStopImmediate);
+  i = SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("FADE OUT"));
+  SendMessageA(h, CB_SETITEMDATA, i, kStopFadeOut);
+  i = SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("FINE LOOP"));
+  SendMessageA(h, CB_SETITEMDATA, i, kStopLoopEnd);
+  SelectComboItemByData(h, g_mixer.ch[g_trackTab].stopMode.load(std::memory_order_relaxed));
+}
+
 void FillCountInCombo(HWND h, int value)
 {
   SendMessageA(h, CB_RESETCONTENT, 0, 0);
@@ -1658,25 +1788,48 @@ void CreateTimingPanel(HWND h)
                IDC_ST_MEASURE_BASE + i);
   }
 
-  // Play:All Start and Track:StartMode for every channel: the number says which
-  // channel a control belongs to, so the two rows stay readable side by side.
+  // Play:All Start for every channel: the number says which channel the box
+  // belongs to, exactly like the o/x grid of the unit.
   const int labelD = kTimingTop + 214, ctlD = kTimingTop + 234;
-  const int labelE = kTimingTop + 262, ctlE = kTimingTop + 280;
   AddControl(h, "STATIC", "Avvio di gruppo:", SS_LEFT, col1, labelD, 138, 14, 0);
   AddControl(h, "STATIC", "Fade:", SS_LEFT, 162, labelD, 32, 14, 0);
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
              198, labelD - 3, 68, 200, IDC_CMB_FADE);
-  AddControl(h, "STATIC", "Partenza del canale: IMM = subito, FADE = dissolvenza",
-             SS_LEFT, col1, labelE, 384, 14, 0);
   for (int i = 0; i < kMaxMixerChannels; ++i) {
     const int x = col1 + i * kGroupPitch;
     char text[8];
     std::sprintf(text, "%d", i + 1);
     AddControl(h, "BUTTON", text, BS_AUTOCHECKBOX | WS_TABSTOP,
                x, ctlD, kGroupWidth, 20, IDC_CHK_ALL_BASE + i);
-    AddControl(h, "BUTTON", text, BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
-               x, ctlE, kGroupWidth, 22, IDC_BTN_START_BASE + i);
   }
+
+  // The Track settings of one channel at a time. On the unit these live in the
+  // display pages, where they are barely readable; here the row of numbers
+  // picks the channel and the settings below are ordinary labelled controls.
+  const int labelE = kTimingTop + 262, ctlE = kTimingTop + 278;
+  const int labelF = kTimingTop + 306, ctlF = kTimingTop + 322;
+  AddControl(h, "STATIC", "Parametri del canale:", SS_LEFT, col1, labelE, 200, 14, 0);
+  for (int i = 0; i < kMaxMixerChannels; ++i) {
+    const int x = col1 + i * kGroupPitch;
+    char text[8];
+    std::sprintf(text, "%d", i + 1);
+    // BS_AUTOCHECKBOX, not BS_AUTORADIOBUTTON: the radio class walks its
+    // WS_GROUP siblings inside USER32, and this window mixes panel and strip
+    // controls in one z-order, so the walk never ends and the UI thread stops
+    // answering. RefreshTimingControls already keeps exactly one pressed.
+    AddControl(h, "BUTTON", text, BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
+               x, ctlE, kGroupWidth, 22, IDC_TAB_CH_BASE + i);
+  }
+  AddControl(h, "STATIC", "Partenza:", SS_LEFT, col1, labelF, 92, 14, 0);
+  AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
+             col1, ctlF, 92, 160, IDC_CMB_STARTMODE);
+  AddControl(h, "STATIC", "Arresto:", SS_LEFT, 118, labelF, 112, 14, 0);
+  AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
+             118, ctlF, 112, 200, IDC_CMB_STOPMODE);
+  AddControl(h, "BUTTON", "Reverse", BS_AUTOCHECKBOX | WS_TABSTOP,
+             240, ctlF - 1, 70, 20, IDC_CHK_REVERSE);
+  AddControl(h, "BUTTON", "One shot", BS_AUTOCHECKBOX | WS_TABSTOP,
+             314, ctlF - 1, 78, 20, IDC_CHK_ONESHOT);
 }
 
 // WS_CLIPCHILDREN keeps the parent from wiping the controls, but hiding a slot
@@ -1713,32 +1866,40 @@ void RefreshTimingControls()
     if (!cmb) continue;
     HWND num = GetDlgItem(g_main, IDC_ST_MEASURE_BASE + i);
     HWND chk = GetDlgItem(g_main, IDC_CHK_ALL_BASE + i);
-    HWND btn = GetDlgItem(g_main, IDC_BTN_START_BASE + i);
+    HWND tab = GetDlgItem(g_main, IDC_TAB_CH_BASE + i);
     const int show = (i < channels) ? SW_SHOW : SW_HIDE;
     ShowWindow(cmb, show);
     if (num) ShowWindow(num, show);
     if (chk) ShowWindow(chk, show);
-    if (btn) ShowWindow(btn, show);
+    if (tab) ShowWindow(tab, show);
     if (i >= channels) {
       InvalidateFreed(cmb);
       InvalidateFreed(num);
       InvalidateFreed(chk);
-      InvalidateFreed(btn);
+      InvalidateFreed(tab);
     }
     if (i >= channels) continue;
     FillChannelMeasureCombo(cmb, i);
-    // "All Start" of the track and its "Start Mode", shown the way the strip
-    // shows FINE: PLAY / FINE: DUB: the button text carries the value.
+    // "All Start" of the track, and which track the block below edits.
     SendMessageA(chk, BM_SETCHECK,
                  g_mixer.ch[i].allStart.load(std::memory_order_relaxed)
                      ? BST_CHECKED : BST_UNCHECKED, 0);
-    const bool fade = g_mixer.ch[i].startMode.load(std::memory_order_relaxed) !=
-                       kStartImmediate;
-    char text[16];
-    std::snprintf(text, sizeof(text), "%d:%s", i + 1, fade ? "FADE" : "IMM");
-    SetWindowTextA(btn, text);
-    SendMessageA(btn, BM_SETCHECK, fade ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageA(tab, BM_SETCHECK, i == g_trackTab ? BST_CHECKED : BST_UNCHECKED, 0);
   }
+  if (g_trackTab >= channels) g_trackTab = channels > 0 ? channels - 1 : 0;
+  MixerChannel& sel = g_mixer.ch[g_trackTab];
+  FillStartModeCombo(GetDlgItem(g_main, IDC_CMB_STARTMODE));
+  FillStopModeCombo(GetDlgItem(g_main, IDC_CMB_STOPMODE));
+  SendMessageA(GetDlgItem(g_main, IDC_CHK_REVERSE), BM_SETCHECK,
+               sel.reverse.load(std::memory_order_relaxed) ? BST_CHECKED
+                                                           : BST_UNCHECKED, 0);
+  SendMessageA(GetDlgItem(g_main, IDC_CHK_ONESHOT), BM_SETCHECK,
+               sel.oneShot.load(std::memory_order_relaxed) ? BST_CHECKED
+                                                           : BST_UNCHECKED, 0);
+  EnableWindow(GetDlgItem(g_main, IDC_CMB_STARTMODE), channels > 0);
+  EnableWindow(GetDlgItem(g_main, IDC_CMB_STOPMODE), channels > 0);
+  EnableWindow(GetDlgItem(g_main, IDC_CHK_REVERSE), channels > 0);
+  EnableWindow(GetDlgItem(g_main, IDC_CHK_ONESHOT), channels > 0);
   g_timingUiSyncInProgress = false;
 }
 
@@ -2028,11 +2189,10 @@ void ApplyTimingFromMain(HWND h)
     timingChanged = true;
   }
 
-  // Track:All Start and Track:StartMode, one control pair per channel.
+  // Play:All Start, one box per channel.
   for (int i = 0; i < channelCount; ++i) {
     HWND chk = GetDlgItem(h, IDC_CHK_ALL_BASE + i);
-    HWND btn = GetDlgItem(h, IDC_BTN_START_BASE + i);
-    if (!chk || !btn) continue;
+    if (!chk) continue;
     MixerChannel& ch = g_mixer.ch[i];
     const int all = SendMessageA(chk, BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0;
     if (all != ch.allStart.load(std::memory_order_relaxed)) {
@@ -2040,15 +2200,52 @@ void ApplyTimingFromMain(HWND h)
       g_allStartPref[i] = all;
       timingChanged = true;
     }
-    const int start = SendMessageA(btn, BM_GETCHECK, 0, 0) == BST_CHECKED
-                          ? kStartFadeIn : kStartImmediate;
+  }
+
+  // Track:StartMode / StopMode / Reverse / One-Shot of the selected channel.
+  if (channelCount > 0) {
+    MixerChannel& ch = g_mixer.ch[g_trackTab];
+    const int start = static_cast<int>(
+        SelectedComboData(GetDlgItem(h, IDC_CMB_STARTMODE),
+                          ch.startMode.load(std::memory_order_relaxed)));
     if (start != ch.startMode.load(std::memory_order_relaxed)) {
       ch.startMode.store(start, std::memory_order_relaxed);
-      g_startPref[i] = start;
-      char text[16];
-      std::snprintf(text, sizeof(text), "%d:%s", i + 1,
-                    start == kStartFadeIn ? "FADE" : "IMM");
-      SetWindowTextA(btn, text);
+      g_startPref[g_trackTab] = start;
+      timingChanged = true;
+    }
+    const int stop = static_cast<int>(
+        SelectedComboData(GetDlgItem(h, IDC_CMB_STOPMODE),
+                          ch.stopMode.load(std::memory_order_relaxed)));
+    if (stop != ch.stopMode.load(std::memory_order_relaxed)) {
+      ch.stopMode.store(stop, std::memory_order_relaxed);
+      g_stopPref[g_trackTab] = stop;
+      timingChanged = true;
+    }
+    const int rev = SendMessageA(GetDlgItem(h, IDC_CHK_REVERSE), BM_GETCHECK, 0, 0)
+                        == BST_CHECKED ? 1 : 0;
+    if (rev != ch.reverse.load(std::memory_order_relaxed)) {
+      ch.reverse.store(rev, std::memory_order_relaxed);
+      g_reversePref[g_trackTab] = rev;
+      // A reversed phrase cannot be overdubbed: the running overdub closes and
+      // the loop simply plays backwards from where it is.
+      if (rev && ch.mode.load(std::memory_order_acquire) ==
+                     static_cast<int>(LooperMode::OVERDUB))
+        ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+      timingChanged = true;
+    }
+    const int shot = SendMessageA(GetDlgItem(h, IDC_CHK_ONESHOT), BM_GETCHECK, 0, 0)
+                         == BST_CHECKED ? 1 : 0;
+    if (shot != ch.oneShot.load(std::memory_order_relaxed)) {
+      ch.oneShot.store(shot, std::memory_order_relaxed);
+      g_oneShotPref[g_trackTab] = shot;
+      // A one-shot that is already running ends with the pass in progress;
+      // switching it off gives the loop its repeat back.
+      const int m = ch.mode.load(std::memory_order_acquire);
+      if (shot && (m == static_cast<int>(LooperMode::PLAY) ||
+                   m == static_cast<int>(LooperMode::OVERDUB)))
+        ArmPhraseEnd(ch);
+      else if (!shot)
+        ch.stopAt.store(0, std::memory_order_relaxed);
       timingChanged = true;
     }
   }
@@ -2200,14 +2397,29 @@ void UpdateChannelStrip(int idx)
     if (std::strcmp(current, text) != 0) SetWindowTextA(ch.rec, text);
   }
   if (ch.play)
-    EnableWindow(ch.play, shown == static_cast<int>(LooperMode::STOPPED) && len > 0);
-  if (ch.stop)
+    // One-Shot keeps the button live during the phrase: pressing it again
+    // retriggers the playback from the first sample.
+    EnableWindow(ch.play,
+                 len > 0 && (shown == static_cast<int>(LooperMode::STOPPED) ||
+                              (ch.oneShot.load(std::memory_order_relaxed) &&
+                               shown == static_cast<int>(LooperMode::PLAY))));
+  if (ch.stop) {
     EnableWindow(ch.stop, shown != static_cast<int>(LooperMode::STOPPED));
+    // The unit blinks its indicator while a Stop Mode waits for the loop end;
+    // a button can say it in words, and the second press stops on the spot.
+    const char* text = StopPending(ch) ? "STOP ORA" : "STOP";
+    char current[32] = {};
+    GetWindowTextA(ch.stop, current, sizeof(current));
+    if (std::strcmp(current, text) != 0) SetWindowTextA(ch.stop, text);
+  }
   if (ch.muteBtn)
     SendMessageA(ch.muteBtn, BM_SETCHECK,
                  ch.mute.load(std::memory_order_relaxed) ? BST_CHECKED : BST_UNCHECKED, 0);
   if (ch.overdub) {
-    EnableWindow(ch.overdub, len > 0 && shown != static_cast<int>(LooperMode::REC));
+    // No overdub on a reversed phrase or while a Stop Mode is still running out.
+    const bool blocked = ch.reverse.load(std::memory_order_relaxed) || StopPending(ch);
+    EnableWindow(ch.overdub,
+                 len > 0 && !blocked && shown != static_cast<int>(LooperMode::REC));
     SendMessageA(ch.overdub, BM_SETCHECK,
                  shown == static_cast<int>(LooperMode::OVERDUB) ? BST_CHECKED : BST_UNCHECKED, 0);
   }
@@ -2281,6 +2493,16 @@ void UpdateLoopInfo()
   if (std::strcmp(current, text) != 0) SetWindowTextA(st, text);
 }
 
+// Appends a piece of readout text, stopping at the buffer instead of running
+// past it: the display lines are built from several channels of unknown length.
+void AppendReadout(char* out, size_t cap, const char* text)
+{
+  const size_t used = std::strlen(out);
+  if (used + 1 >= cap) return;
+  std::strncpy(out + used, text, cap - used - 1);
+  out[cap - 1] = '\0';
+}
+
 // Seconds before the take or loop that is running ends, or before a start
 // waiting on the grid fires. Negative when this channel is idle.
 double TimeLeftSeconds(const MixerChannel& ch, int mode, double rate,
@@ -2309,8 +2531,10 @@ double TimeLeftSeconds(const MixerChannel& ch, int mode, double rate,
   return -1.0;
 }
 
-// Position of the groove (measure of the loop, beat of the measure) and the
-// time still available, the way the play screen of the unit shows them.
+// The display pages of the unit cram a few characters of status into a slot per
+// parameter, which is why nobody reads them. Here the same information is
+// written out in words: where the groove is, what every live channel is doing
+// and how long it has left, and which track parameters are switched on.
 void UpdatePosition()
 {
   HWND st = g_main ? GetDlgItem(g_main, IDC_ST_POSITION) : nullptr;
@@ -2320,23 +2544,81 @@ void UpdatePosition()
   const unsigned long long clock = g_streamFrames.load(std::memory_order_relaxed);
   const int grid = g_gridMeasures.load(std::memory_order_relaxed);
 
-  int active = 0;
-  double left = -1.0;
+  char text[512] = {};
+  char part[96];
+
+  // --- the groove ---------------------------------------------------------
+  bool running = false;
+  for (int i = 0; i < n && i < kMaxMixerChannels; ++i) {
+    MixerChannel& ch = g_mixer.ch[i];
+    if (ch.mode.load(std::memory_order_acquire) != static_cast<int>(LooperMode::STOPPED) ||
+        ch.pendingMode.load(std::memory_order_acquire) >= 0 || StopPending(ch))
+      running = true;
+  }
+  const double bpm = g_tempo.load(std::memory_order_relaxed);
+  char groove[96];
+  if (!g_drv.started || rate <= 0.0)
+    std::snprintf(groove, sizeof(groove), "Streaming fermo: il conteggio parte con AVVIA");
+  else if (!running)
+    std::snprintf(groove, sizeof(groove), "A riposo");
+  else {
+    const double mf = SessionMeasureFrames(rate);
+    const double bf = SessionBeatFrames(rate);
+    const unsigned long long origin = g_posOrigin.load(std::memory_order_relaxed);
+    const unsigned long long pos = clock > origin ? clock - origin : 0;
+    const int num = g_beatNum.load(std::memory_order_relaxed);
+    int measure = 1, beat = 1;
+    if (mf > 0.0 && bf > 0.0 && num > 0) {
+      measure = static_cast<int>(pos / static_cast<unsigned long long>(mf)) + 1;
+      beat = static_cast<int>((pos / static_cast<unsigned long long>(bf)) % num) + 1;
+    }
+    if (grid > 0)
+      std::snprintf(groove, sizeof(groove), "Misura %d di %d, battuta %d",
+                    ((measure - 1) % grid) + 1, grid, beat);
+    else
+      std::snprintf(groove, sizeof(groove), "Misura %d, battuta %d", measure, beat);
+  }
+  std::snprintf(text, sizeof(text), "%s - %.1f BPM %d/%d", groove, bpm,
+                g_beatNum.load(std::memory_order_relaxed),
+                g_beatDen.load(std::memory_order_relaxed));
+
+  // --- what every live channel is doing -----------------------------------
+  int busy = 0;
   for (int i = 0; i < n && i < kMaxMixerChannels; ++i) {
     MixerChannel& ch = g_mixer.ch[i];
     const int mode = ch.mode.load(std::memory_order_acquire);
-    const double s = TimeLeftSeconds(ch, mode, rate, clock);
-    if (s < 0.0) continue;
-    ++active;
-    if (left < 0.0 || s < left) left = s;
+    const int pending = ch.pendingMode.load(std::memory_order_acquire);
+    const bool waiting = StopPending(ch);
+    const unsigned len = ch.length.load(std::memory_order_relaxed);
+    const double left = TimeLeftSeconds(ch, mode, rate, clock);
+    if (mode == static_cast<int>(LooperMode::STOPPED) && pending < 0 && !waiting) continue;
+    ++busy;
+    if (waiting && (mode == static_cast<int>(LooperMode::PLAY) ||
+                    mode == static_cast<int>(LooperMode::OVERDUB))) {
+      const double secs = ch.stopAt.load(std::memory_order_relaxed) > clock
+                              ? (ch.stopAt.load(std::memory_order_relaxed) - clock) / rate
+                              : 0.0;
+      std::snprintf(part, sizeof(part), "%s%d: si ferma tra %.2f s",
+                    busy == 1 ? "\r\n" : "  ", i + 1, secs);
+    } else if (pending >= 0) {
+      std::snprintf(part, sizeof(part), "%s%d: %s tra %.2f s", busy == 1 ? "\r\n" : "  ",
+                    i + 1,
+                    pending == static_cast<int>(LooperMode::REC) ? "registra" : "riparte",
+                    left > 0.0 ? left : 0.0);
+    } else if (mode == static_cast<int>(LooperMode::REC))
+      std::snprintf(part, sizeof(part), "%s%d: registra, chiude tra %.2f s",
+                    busy == 1 ? "\r\n" : "  ", i + 1, left > 0.0 ? left : 0.0);
+    else if (mode == static_cast<int>(LooperMode::OVERDUB))
+      std::snprintf(part, sizeof(part), "%s%d: sovraincide su %.2f s",
+                    busy == 1 ? "\r\n" : "  ", i + 1, len / rate);
+    else
+      std::snprintf(part, sizeof(part), "%s%d: riproduce %.2f s",
+                    busy == 1 ? "\r\n" : "  ", i + 1, len / rate);
+    AppendReadout(text, sizeof(text), part);
   }
-
-  char text[128];
-  if (!g_drv.started || rate <= 0.0) {
-    std::snprintf(text, sizeof(text), "Misura -- | il conteggio parte con lo streaming");
-  } else if (!active) {
-    // Nothing runs: say how long a new take would be, exactly what the channel
-    // will close on (Measure, session grid, or the free buffer length).
+  if (!busy) {
+    // Nothing runs: say what the next take of a channel would last, which is the
+    // remaining recordable time the unit shows on its display page.
     double best = -1.0;
     for (int i = 0; i < n && i < kMaxMixerChannels; ++i) {
       MixerChannel& ch = g_mixer.ch[i];
@@ -2349,28 +2631,47 @@ void UpdatePosition()
       if (best < 0.0 || s < best) best = s;
     }
     if (best > 0.0)
-      std::snprintf(text, sizeof(text), "A riposo | una nuova ripresa dura %.2f s", best);
+      std::snprintf(part, sizeof(part), "\r\nuna nuova ripresa dura %.2f s", best);
     else
-      std::snprintf(text, sizeof(text), "A riposo | premi REC per iniziare il conteggio");
-  } else {
-    const double mf = SessionMeasureFrames(rate);
-    const double bf = SessionBeatFrames(rate);
-    const unsigned long long origin = g_posOrigin.load(std::memory_order_relaxed);
-    const unsigned long long pos = clock > origin ? clock - origin : 0;
-    const int num = g_beatNum.load(std::memory_order_relaxed);
-    int measure = 1, beat = 1;
-    if (mf > 0.0 && bf > 0.0 && num > 0) {
-      measure = static_cast<int>(pos / static_cast<unsigned long long>(mf)) + 1;
-      beat = static_cast<int>((pos / static_cast<unsigned long long>(bf)) % num) + 1;
-    }
-    if (grid > 0)
-      std::snprintf(text, sizeof(text), "Misura %d di %d  battuta %d  |  finisce tra %.2f s",
-                    ((measure - 1) % grid) + 1, grid, beat, left);
-    else
-      std::snprintf(text, sizeof(text), "Misura %d  battuta %d  |  finisce tra %.2f s",
-                    measure, beat, left);
+      std::snprintf(part, sizeof(part), "\r\npremi REC su un canale per iniziare");
+    AppendReadout(text, sizeof(text), part);
   }
-  char current[128] = {};
+
+  // --- the track parameters, spelled out ----------------------------------
+  // On the unit these are four display pages of on/off cells; here they are a
+  // sentence naming the channels each one is switched on for.
+  char flags[192] = {};
+  int listed = 0;
+  const char* names[4] = { "reverse", "one shot", "arresto in dissolvenza",
+                           "partenza in dissolvenza" };
+  for (int g = 0; g < 4; ++g) {
+    char nums[48] = {};
+    int count = 0;
+    for (int i = 0; i < n && i < kMaxMixerChannels; ++i) {
+      MixerChannel& ch = g_mixer.ch[i];
+      bool on = false;
+      if (g == 0) on = ch.reverse.load(std::memory_order_relaxed) != 0;
+      else if (g == 1) on = ch.oneShot.load(std::memory_order_relaxed) != 0;
+      else if (g == 2) on = ch.stopMode.load(std::memory_order_relaxed) == kStopFadeOut;
+      else on = ch.startMode.load(std::memory_order_relaxed) == kStartFadeIn;
+      if (!on) continue;
+      char num[8];
+      std::snprintf(num, sizeof(num), count ? ",%d" : "%d", i + 1);
+      AppendReadout(nums, sizeof(nums), num);
+      ++count;
+    }
+    if (!count) continue;
+    char part[80];
+    std::snprintf(part, sizeof(part), "%s%s su%s canale%s %s", listed ? ", " : "",
+                  names[g], count == 1 ? "l" : "i", count == 1 ? "" : "i", nums);
+    ++listed;
+    AppendReadout(flags, sizeof(flags), part);
+  }
+  AppendReadout(text, sizeof(text), "\r\n");
+  AppendReadout(text, sizeof(text),
+                listed ? flags : "Nessun parametro attivo sui canali");
+
+  char current[512] = {};
   GetWindowTextA(st, current, sizeof(current));
   if (std::strcmp(current, text) != 0) SetWindowTextA(st, text);
 }
@@ -2492,6 +2793,11 @@ void CreateChannelControls(int idx)
   g_mixer.ch[idx].startMode.store(g_startPref[idx] ? kStartFadeIn : kStartImmediate,
                                   std::memory_order_relaxed);
   g_mixer.ch[idx].allStart.store(g_allStartPref[idx] ? 1 : 0, std::memory_order_relaxed);
+  g_mixer.ch[idx].stopMode.store(g_stopPref[idx], std::memory_order_relaxed);
+  g_mixer.ch[idx].reverse.store(g_reversePref[idx] ? 1 : 0, std::memory_order_relaxed);
+  g_mixer.ch[idx].oneShot.store(g_oneShotPref[idx] ? 1 : 0, std::memory_order_relaxed);
+  g_mixer.ch[idx].stopAt.store(0, std::memory_order_relaxed);
+  g_mixer.ch[idx].fadingOut.store(0, std::memory_order_relaxed);
   g_mixer.ch[idx].playFade.store(kUnity, std::memory_order_relaxed);
   g_mixer.ch[idx].fadeStep.store(0, std::memory_order_relaxed);
 
@@ -2739,13 +3045,16 @@ bool AnythingPlaying()
 }
 
 // Drops a parked mode change (the user pressed STOP, or another channel took
-// the take) and the count-in that came with it.
+// the take) and the count-in that came with it, plus any phrase end the Stop
+// Mode or One-Shot had already parked on the audio clock.
 void CancelPendingStart(MixerChannel& ch)
 {
   ch.pendingMode.store(-1, std::memory_order_release);
   ch.pendingAt.store(0, std::memory_order_relaxed);
   ch.playFade.store(kUnity, std::memory_order_relaxed);
   ch.fadeStep.store(0, std::memory_order_relaxed);
+  ch.fadingOut.store(0, std::memory_order_relaxed);
+  ch.stopAt.store(0, std::memory_order_relaxed);
   g_countInUntil.store(0, std::memory_order_relaxed);
 }
 
@@ -2757,6 +3066,63 @@ unsigned FadeFrames()
   if (measures <= 0 || mf <= 0.0) return 0;
   const unsigned long long frames = static_cast<unsigned long long>(measures * mf);
   return frames > 0 ? static_cast<unsigned>(frames) : 0;
+}
+
+// True while the callback still has to reach the parked end of a phrase.
+bool StopPending(const MixerChannel& ch)
+{
+  return ch.stopAt.load(std::memory_order_relaxed) != 0;
+}
+
+// Parks the end of the current pass of the loop on the audio clock: what a
+// One-Shot phrase and Stop Mode "LOOP END" both wait for.
+void ArmPhraseEnd(MixerChannel& ch)
+{
+  const unsigned len = ch.length.load(std::memory_order_relaxed);
+  if (!len) return;
+  unsigned pos = ch.playPos.load(std::memory_order_relaxed);
+  if (pos >= len) pos = 0;
+  ch.playFade.store(kUnity, std::memory_order_relaxed);
+  ch.fadeStep.store(0, std::memory_order_relaxed);
+  ch.fadingOut.store(0, std::memory_order_relaxed);
+  const unsigned long long clock = g_streamFrames.load(std::memory_order_relaxed);
+  ch.stopAt.store(clock + (len - pos), std::memory_order_relaxed);
+}
+
+// Track:One-Shot from the play button: the single pass is measured from the
+// frame the start lands on, which is the grid when the start is still parked.
+void ArmOneShotPlay(MixerChannel& ch)
+{
+  const unsigned len = ch.length.load(std::memory_order_relaxed);
+  if (!len || !ch.oneShot.load(std::memory_order_relaxed)) return;
+  const int pending = ch.pendingMode.load(std::memory_order_acquire);
+  const unsigned long long start =
+      pending >= 0 ? ch.pendingAt.load(std::memory_order_relaxed)
+                   : g_streamFrames.load(std::memory_order_relaxed);
+  ch.stopAt.store(start + len, std::memory_order_relaxed);
+}
+
+// Stop Mode other than IMMEDIATE keeps the channel running and lets the callback
+// close it: "LOOP END" waits for the end of the pass, "FADE OUT" runs the level
+// down over Play:Fade Time. False means nothing could be armed, so the caller
+// stops the channel on the spot. A second press of the button stops immediately.
+bool ArmDeferredStop(MixerChannel& ch)
+{
+  const int mode = ch.stopMode.load(std::memory_order_relaxed);
+  if (mode == kStopLoopEnd && ch.length.load(std::memory_order_relaxed)) {
+    ArmPhraseEnd(ch);
+    return true;
+  }
+  if (mode != kStopFadeOut) return false;
+  const unsigned frames = FadeFrames();
+  if (!frames) return false;
+  const unsigned long long clock = g_streamFrames.load(std::memory_order_relaxed);
+  if (ch.playFade.load(std::memory_order_relaxed) == 0)
+    ch.playFade.store(kUnity, std::memory_order_relaxed);
+  ch.fadingOut.store(1, std::memory_order_relaxed);
+  ch.fadeStep.store(kUnity / frames + 1, std::memory_order_relaxed);
+  ch.stopAt.store(clock + frames, std::memory_order_relaxed);
+  return true;
 }
 
 // Arms the transition: immediately when the grid says so, otherwise parked on
@@ -2787,6 +3153,8 @@ void StartChannelMode(MixerChannel& ch, int mode, bool recording)
 
   ch.playFade.store(kUnity, std::memory_order_relaxed);
   ch.fadeStep.store(0, std::memory_order_relaxed);
+  ch.fadingOut.store(0, std::memory_order_relaxed);
+  ch.stopAt.store(0, std::memory_order_relaxed);
   // Track:StartMode "FADE IN": the loop comes in over Play:Fade Time.
   if (mode == static_cast<int>(LooperMode::PLAY) &&
       ch.startMode.load(std::memory_order_relaxed) == kStartFadeIn) {
@@ -2863,6 +3231,8 @@ void ChannelRec(int idx)
     ch.recLimitFrames.store(0, std::memory_order_relaxed);
     ch.playPos.store(0, std::memory_order_relaxed);
     ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+    // A One-Shot take ends with the pass that was just recorded.
+    if (ch.oneShot.load(std::memory_order_relaxed)) ArmPhraseEnd(ch);
     UpdateChannelStrip(idx);
     return;
   }
@@ -2917,11 +3287,18 @@ void ChannelPlay(int idx)
   const int n = g_mixer.count.load(std::memory_order_acquire);
   if (idx < 0 || idx >= n) return;
   MixerChannel& ch = g_mixer.ch[idx];
-  if (ch.mode.load(std::memory_order_acquire) != static_cast<int>(LooperMode::STOPPED)) return;
+  const int mode = ch.mode.load(std::memory_order_acquire);
   if (ch.length.load(std::memory_order_relaxed) == 0) return;
+  // Track:One-Shot "Retrigger Playback": pressing play while the phrase is
+  // running sends it back to the first sample instead of doing nothing.
+  const bool retrigger = ch.oneShot.load(std::memory_order_relaxed) &&
+                         mode == static_cast<int>(LooperMode::PLAY);
+  if (!retrigger && mode != static_cast<int>(LooperMode::STOPPED)) return;
+  if (StopPending(ch) && !retrigger) return;
   // Play always restarts the loop from its first sample.
   ch.playPos.store(0, std::memory_order_relaxed);
   StartChannelMode(ch, static_cast<int>(LooperMode::PLAY), false);
+  ArmOneShotPlay(ch);
   UpdateChannelStrip(idx);
 }
 
@@ -2930,14 +3307,21 @@ void ChannelStop(int idx)
   const int n = g_mixer.count.load(std::memory_order_acquire);
   if (idx < 0 || idx >= n) return;
   MixerChannel& ch = g_mixer.ch[idx];
+  const int mode = ch.mode.load(std::memory_order_acquire);
   const bool pending = ch.pendingMode.load(std::memory_order_acquire) >= 0;
-  if (ch.mode.load(std::memory_order_acquire) == static_cast<int>(LooperMode::STOPPED) &&
-      !pending)
+  if (mode == static_cast<int>(LooperMode::STOPPED) && !pending && !StopPending(ch)) return;
+  const bool playing = mode == static_cast<int>(LooperMode::PLAY) ||
+                       mode == static_cast<int>(LooperMode::OVERDUB);
+  // Track:Stop Mode other than IMMEDIATE waits for the phrase end. A second press
+  // during that wait stops the loop on the spot, so fall through.
+  if (playing && !StopPending(ch) && ArmDeferredStop(ch)) {
+    UpdateChannelStrip(idx);
     return;
+  }
   // A stop during the count-in or the quantize wait just drops the pending take:
   // nothing was recorded yet.
   if (pending) CancelPendingStart(ch);
-  else if (ch.mode.load(std::memory_order_acquire) == static_cast<int>(LooperMode::REC)) {
+  else if (mode == static_cast<int>(LooperMode::REC)) {
     // Stopping mid-record keeps what was captured and lets it define the timing.
     QuantizeTakeEnd(ch);
     ClaimLoopGrid(ch.length.load(std::memory_order_relaxed),
@@ -2946,6 +3330,8 @@ void ChannelStop(int idx)
   ch.recLimitFrames.store(0, std::memory_order_relaxed);
   ch.playFade.store(kUnity, std::memory_order_relaxed);
   ch.fadeStep.store(0, std::memory_order_relaxed);
+  ch.fadingOut.store(0, std::memory_order_relaxed);
+  ch.stopAt.store(0, std::memory_order_relaxed);
   ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_release);
   ch.playPos.store(0, std::memory_order_relaxed);
   UpdateChannelStrip(idx);
@@ -2966,7 +3352,7 @@ void AllStartStop()
   for (int i = 0; i < n; ++i) {
     MixerChannel& ch = g_mixer.ch[i];
     if (ch.mode.load(std::memory_order_acquire) != static_cast<int>(LooperMode::STOPPED) ||
-        ch.pendingMode.load(std::memory_order_acquire) >= 0)
+        ch.pendingMode.load(std::memory_order_acquire) >= 0 || StopPending(ch))
       running = true;
   }
   if (running) {
@@ -2997,6 +3383,10 @@ void ChannelOverdub(int idx)
   } else {
     if (ch.length.load(std::memory_order_relaxed) == 0) return;
     if (!ch.data.load(std::memory_order_acquire)) return;
+    // The unit refuses an overdub on a reversed phrase and during the wait of a
+    // Stop Mode that has not reached the loop end yet.
+    if (ch.reverse.load(std::memory_order_relaxed)) return;
+    if (StopPending(ch)) return;
     EndOtherTakes(idx);
     BeginTakeHistory(ch);
     StartChannelMode(ch, static_cast<int>(LooperMode::OVERDUB), false);
@@ -3375,12 +3765,14 @@ void ExportProject(HWND parent)
     if (measure == kMeasureAuto) std::strcpy(measureText, "AUTO");
     else if (measure == kMeasureFree) std::strcpy(measureText, "FREE");
     else std::sprintf(measureText, "%d", measure);
+    const int stopMode = ch.stopMode.load(std::memory_order_relaxed);
     std::sprintf(entry,
                  "%s    {\"index\": %d, \"name\": \"Ch %d\", \"gain\": %.3f, "
                  "\"mute\": %d, \"mode\": \"%s\", \"loopFrames\": %u, "
                  "\"loopSeconds\": %.3f, \"sampleRate\": %.0f, "
                  "\"endOfLoop\": \"%s\", \"measures\": \"%s\", "
-                 "\"startMode\": \"%s\", \"allStart\": %d, \"file\": %s}",
+                 "\"startMode\": \"%s\", \"stopMode\": \"%s\", "
+                 "\"reverse\": %d, \"oneShot\": %d, \"allStart\": %d, \"file\": %s}",
                  channelsJson.empty() ? "" : ",\n",
                  c + 1, c + 1,
                  ch.gain.load(std::memory_order_relaxed),
@@ -3393,6 +3785,10 @@ void ExportProject(HWND parent)
                  measureText,
                  ch.startMode.load(std::memory_order_relaxed) == kStartFadeIn
                      ? "fade-in" : "immediate",
+                 stopMode == kStopFadeOut ? "fade-out"
+                     : stopMode == kStopLoopEnd ? "loop-end" : "immediate",
+                 ch.reverse.load(std::memory_order_relaxed) ? 1 : 0,
+                 ch.oneShot.load(std::memory_order_relaxed) ? 1 : 0,
                  ch.allStart.load(std::memory_order_relaxed) ? 1 : 0,
                  fileJson);
     channelsJson += entry;
@@ -3589,6 +3985,10 @@ void ResetMixer()
     ch.fadeStep.store(0, std::memory_order_relaxed);
     ch.pendingMode.store(-1, std::memory_order_release);
     ch.pendingAt.store(0, std::memory_order_relaxed);
+    // Only the parked phrase end goes: the Track parameters belong to the slot
+    // and come back with the prefs, like Start Mode.
+    ch.stopAt.store(0, std::memory_order_relaxed);
+    ch.fadingOut.store(0, std::memory_order_relaxed);
   }
   g_masterPeakMilli.store(0, std::memory_order_relaxed);
   ClearSessionGrid();
@@ -3985,6 +4385,24 @@ void ImportProject(HWND parent)
         const int all = v->Num() != 0.0 ? 1 : 0;
         ch.allStart.store(all, std::memory_order_relaxed);
         g_allStartPref[i] = all;
+      }
+      if (const json::Value* v = entry->Find("stopMode")) {
+        const std::string& s = v->Str();
+        const int xm = s == "fade-out" ? kStopFadeOut
+                     : s == "loop-end" ? kStopLoopEnd : kStopImmediate;
+        ch.stopMode.store(xm, std::memory_order_relaxed);
+        g_stopPref[i] = xm;
+      }
+      if (const json::Value* v = entry->Find("reverse")) {
+        const int rv = v->Num() != 0.0 ? 1 : 0;
+        ch.reverse.store(rv, std::memory_order_relaxed);
+        g_reversePref[i] = rv;
+      }
+      if (const json::Value* v = entry->Find("oneShot")) {
+        const int os = v->Num() != 0.0 ? 1 : 0;
+        ch.oneShot.store(os, std::memory_order_relaxed);
+        g_oneShotPref[i] = os;
+        ch.stopAt.store(0, std::memory_order_relaxed);
       }
     }
 
@@ -4837,10 +5255,12 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                  120, 18, 0);
       AddControl(h, "STATIC", "", SS_LEFT | SS_RIGHT, 150, kTimingTop + kTimingHeight + 8,
                  kWinWidth - 160, 18, IDC_ST_LOOP);
-      // Measure/beat of the session plus the time left, RC-505 style.
+      // Measure/beat of the session, the state of every live channel and the
+      // track parameters that are switched on, in words instead of the cell
+      // display of the unit.
       AddControl(h, "STATIC", "", SS_LEFT,
-                 10, kTimingTop + kTimingHeight + 34,
-                 kWinWidth - 24, 18, IDC_ST_POSITION);
+                 10, kTimingTop + kTimingHeight + 30,
+                 kWinWidth - 24, 52, IDC_ST_POSITION);
 
       // Master row: one fader and one meter for the whole output bus.
       AddControl(h, "STATIC", "", SS_LEFT | WS_BORDER, 10, kMasterTop,
@@ -4894,15 +5314,25 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             id == IDC_CMB_TEMPO || id == IDC_CMB_BEAT || id == IDC_CMB_LOOPLEN ||
             id == IDC_CMB_QUANTIZE || id == IDC_CMB_CIN_REC ||
             id == IDC_CMB_CIN_PLAY || id == IDC_CMB_FADE ||
+            id == IDC_CMB_STARTMODE || id == IDC_CMB_STOPMODE ||
             (id >= IDC_CMB_MEASURE_BASE && id < IDC_CMB_MEASURE_BASE + kMaxMixerChannels);
         if (timing && !g_timingUiSyncInProgress) ApplyTimingFromMain(h);
         break;
       }
-      // The two per-channel group-start controls toggle on the click itself.
+      // The per-channel boxes toggle on the click itself.
       if (note == BN_CLICKED &&
           ((id >= IDC_CHK_ALL_BASE && id < IDC_CHK_ALL_BASE + kMaxMixerChannels) ||
-           (id >= IDC_BTN_START_BASE && id < IDC_BTN_START_BASE + kMaxMixerChannels))) {
+           id == IDC_CHK_REVERSE || id == IDC_CHK_ONESHOT)) {
         if (!g_timingUiSyncInProgress) ApplyTimingFromMain(h);
+        break;
+      }
+      // The row of numbers picks which channel the parameters below edit.
+      if (note == BN_CLICKED && id >= IDC_TAB_CH_BASE &&
+          id < IDC_TAB_CH_BASE + kMaxMixerChannels) {
+        if (!g_timingUiSyncInProgress) {
+          g_trackTab = id - IDC_TAB_CH_BASE;
+          RefreshTimingControls();
+        }
         break;
       }
       if (id == IDC_BTN_TAP) {

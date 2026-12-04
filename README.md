@@ -33,14 +33,36 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 - **`All Start` per pista**: le caselle `1`…`8` della griglia dicono quali
   canali entrano nel gruppo; una pista spenta continua a partire da sola con il
   suo `PLAY`.
-- **`Start Mode` per pista**: i pulsanti `N:IMM` / `N:FADE` scelgono se il loop
-  parte subito o in dissolvenza, come `Track:StartMode` dell'RC-505. La rampa
-  dura quanto il nuovo `Fade` (1, 2, 4 o 8 misure) e lavora sul livello del
-  callback, senza atomiche lette campione per campione.
-- **Posizione e tempo rimanente**: sotto la riga `Mixer` una nuova scritta mostra
-  `Misura 3 di 4  battuta 2  |  finisce tra 2.45 s`; a riposo dice quanto dura
-  una take nuova, e prima dell'avvio del driver lo dice apertamente.
-- Il pannello `Tempo sessione` è più alto (302 px invece di 216) e la riga
+- **Parametri per pista come sull'RC-505**: la riga `Parametri del canale` sceglie
+  quale pista modificare (i pulsanti `1`…`8`) e sotto ci sono le sue quattro
+  impostazioni, tutte salvate e tutte con il nome per esteso:
+  - **`Partenza`** (`Track:StartMode`): `IMMEDIATA` oppure `FADE IN`, la rampa
+    dura quanto il nuovo `Fade` (1, 2, 4 o 8 misure) e lavora sul livello del
+    callback, senza atomiche lette campione per campione.
+  - **`Arresto`** (`Track:StopMode`): `IMMEDIATO`, `FADE OUT` (il livello scende
+    sulla stessa `Fade` e la pista si ferma alla fine della rampa) o `FINE LOOP`
+    (il giro in corso viene completato). Mentre aspetta, il pulsante della pista
+    diventa `STOP ORA`: una seconda pressione ferma subito, come fa l'RC-505.
+  - **`Reverse`** (`Track:Reverse`): il loop si gioca all'indietro; come
+    sull'unità, con il reverse attivo l'overdub di una take già registrada non è
+    possibile e una ripresa che finisce va in PLAY invece che in OVERDUB.
+  - **`One shot`** (`Track:One-Shot`): la frase suona una volta sola e si ferma da
+    sola a fine giro; premere `PLAY` mentre suona la riavvia dal primo campione
+    (Retrigger Playback), e `OVERDUB` non è disponibile.
+- **Il display in testo normale**: la scritta sotto la riga `Mixer` non usa più
+  le cellanine dell'RC-505 (che sono illeggibili), ma tre righe di parole:
+  `Misura 3 di 4, battuta 2 - 120.0 BPM 3/4`, poi cosa fa ogni pista attiva
+  (`1: registra, chiude tra 3.20 s`, `2: si ferma tra 1.45 s`, `3: riproduce
+  4.00 s`), e infine i parametri accesi scritti per nome
+  (`reverse sul canale 2, one shot sul canale 2, partenza in dissolvenza sul
+  canale 2`). A riposo dice quanto dura una take nuova e prima dell'avvio del
+  driver lo dice apertamente.
+- **Corretto un blocco della finestra**: i pulsanti `1`…`8` di
+  `Parametri del canale` erano radiotipi; la classe Win32 della radio passa da un
+  pulsante all'altro finché trova la fine del gruppo e qui non la trovava mai,
+  quindi un clic sulla riga lasciava la CPU al 100% e la finestra non rispondeva
+  più. Ora sono pulsanti a scelta multipla con l'esclusiva gestita dal pannello.
+- Il pannello `Tempo sessione` è più alto (354 px invece di 216) e la riga
   `Mixer` è scesa di conseguenza: le prove visive usano ora la posizione reale
   dei controlli, non una coordinata fissa.
 

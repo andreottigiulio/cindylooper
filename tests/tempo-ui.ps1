@@ -23,6 +23,9 @@ public class W2 {
   [DllImport("user32.dll", CharSet=CharSet.Ansi, EntryPoint="SendMessage")] public static extern IntPtr SendA(IntPtr h, uint m, IntPtr w, StringBuilder l);
   [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+  // A NULL key empties a whole section, which is how the run gets factory timing.
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern bool
+    WritePrivateProfileStringW(string sec, string key, string val, string path);
   public static IntPtr Find(uint pid, string cls){ IntPtr f=IntPtr.Zero;
     EnumWindows((h,l)=>{ uint p; GetWindowThreadProcessId(h,out p); if(p!=pid||!IsWindowVisible(h)) return true;
       var sb=new StringBuilder(256); GetClassNameW(h,sb,256); if(sb.ToString()==cls){f=h;return false;} return true;},IntPtr.Zero); return f;}
@@ -70,14 +73,23 @@ Dump-State "before"
 # put it back whatever happens.
 $bak = Join-Path $work 'cindylooper.ini.bak'
 if (Test-Path $ini) { Copy-Item $ini $bak -Force }
+# The panel assertions describe the factory state, so the run starts from it:
+# only [Timing] is wiped, his driver and indicator settings stay untouched.
+if (Test-Path $ini) {
+  [void][W2]::WritePrivateProfileStringW('Timing', $null, $null, $ini)
+  Write-Output "sezione [Timing] azzerata per il test"
+}
 function Restore-Ini {
   if (Test-Path $bak) { Copy-Item $bak $ini -Force; Write-Output "ini ripristinato da $bak" }
 }
 
 $p = Start-Process -FilePath $exe -PassThru
-Start-Sleep -Milliseconds 1600
-$h = [W2]::Find([uint32]$p.Id, "CindyLooperMain")
-if (-not $h) { Write-Output "FAIL: main window not found"; Stop-Process -Id $p.Id -Force; exit 1 }
+$h = [IntPtr]::Zero
+for ($try = 0; $try -lt 20 -and $h -eq [IntPtr]::Zero; $try++) {
+  Start-Sleep -Milliseconds 250
+  $h = [W2]::Find([uint32]$p.Id, "CindyLooperMain")
+}
+if ($h -eq [IntPtr]::Zero) { Write-Output "FAIL: main window not found"; Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; exit 1 }
 
 # The timing panel must be on the main window now, not in the options dialog.
 foreach ($id in 2013,2014,2015,2016,2017,2018,2019) {
@@ -132,28 +144,60 @@ Check "pulsante TUTTI presente" ($allBtn -ne [IntPtr]::Zero) ("attivo=" + $allOn
 Check "readout misura/tempo" ($posTxt -ne '') $posTxt
 # The button is only useful with a running stream, and the readout says when it
 # is not running: the two must agree or one of them lies.
-Check "TUTTI e readout coerenti" ($allOn -eq ($posTxt -notmatch 'lo streaming')) ("attivo=" + $allOn + " readout='" + $posTxt + "'")
+Check "TUTTI e readout coerenti" ($allOn -eq ($posTxt -notmatch 'Streaming fermo')) ("attivo=" + $allOn + " readout='" + $posTxt + "'")
 
 for ($i = 0; $i -lt 8; $i++) {
   $chk = [W2]::GetDlgItem($h, 2060 + $i)
-  $btn = [W2]::GetDlgItem($h, 2080 + $i)
+  $tab = [W2]::GetDlgItem($h, 2080 + $i)
   $want = $i -lt 3   # three strips: slots 4..8 stay hidden, like the measure grid
-  Check ("slot " + ($i + 1) + " griglia gruppo") ($chk -ne [IntPtr]::Zero -and $btn -ne [IntPtr]::Zero -and
-    ([W2]::IsWindowVisible($chk) -eq $want) -and ([W2]::IsWindowVisible($btn) -eq $want))
-    ("all=" + [W2]::IsWindowVisible($chk) + " start=" + [W2]::IsWindowVisible($btn) + " etichetta='" + [W2]::Txt($btn) + "'")
+  Check ("slot " + ($i + 1) + " avvio di gruppo + selettore") ($chk -ne [IntPtr]::Zero -and $tab -ne [IntPtr]::Zero -and
+    ([W2]::IsWindowVisible($chk) -eq $want) -and ([W2]::IsWindowVisible($tab) -eq $want))
+    ("all=" + [W2]::IsWindowVisible($chk) + " tab=" + [W2]::IsWindowVisible($tab) + " etichetta='" + [W2]::Txt($tab) + "'")
 }
 
-# Factory defaults: every channel joins TUTTI and starts IMM.
-Check "All Start attivo di default" ([W2]::GetCheck([W2]::GetDlgItem($h, 2061)) -eq 1) ([W2]::Txt([W2]::GetDlgItem($h, 2081)))
-Check "Start Mode IMM di default" (([W2]::Txt([W2]::GetDlgItem($h, 2081))) -match 'IMM') ([W2]::Txt([W2]::GetDlgItem($h, 2081)))
+function SelText1([IntPtr]$hwnd, [int]$id) {
+  $c = [W2]::GetDlgItem($hwnd, $id)
+  if ($c -eq [IntPtr]::Zero) { return "<assente>" }
+  $i = [W2]::CurSel($c)
+  if ($i -lt 0) { return "(nessuno)" }
+  [W2]::Item($c, $i)
+}
 
-[W2]::Click([W2]::GetDlgItem($h, 2080))      # ch1 -> FADE IN
+# Factory defaults: every channel joins TUTTI, the settings block edits channel 1
+# and every parameter is off.
+Check "All Start attivo di default" ([W2]::GetCheck([W2]::GetDlgItem($h, 2061)) -eq 1) ([W2]::Txt([W2]::GetDlgItem($h, 2061)))
+Check "canale 1 selezionato" ([W2]::GetCheck([W2]::GetDlgItem($h, 2080)) -eq 1) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2080)))
+Check "Partenza di default" ((SelText1 $h 2120) -eq 'IMMEDIATA') (SelText1 $h 2120)
+Check "Arresto di default" ((SelText1 $h 2121) -eq 'IMMEDIATO') (SelText1 $h 2121)
+Check "Reverse di default" ([W2]::GetCheck([W2]::GetDlgItem($h, 2122)) -eq 0) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2122)))
+Check "One shot di default" ([W2]::GetCheck([W2]::GetDlgItem($h, 2123)) -eq 0) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2123)))
+
+# The parameters belong to one channel: switch the selector to 2 and set all four
+# there, then go back to 1 and confirm it was left alone.
+[W2]::Click([W2]::GetDlgItem($h, 2081))
 Start-Sleep -Milliseconds 300
+Check "selettore su 2" ([W2]::GetCheck([W2]::GetDlgItem($h, 2081)) -eq 1 -and
+  [W2]::GetCheck([W2]::GetDlgItem($h, 2080)) -eq 0) ("1=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2080)) + " 2=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2081)))
+
+Pick "ch2 Partenza FADE IN"  2120 "FADE IN"
+Pick "ch2 Arresto FINE LOOP" 2121 "FINE LOOP"
+[W2]::Click([W2]::GetDlgItem($h, 2122))      # Reverse
+Start-Sleep -Milliseconds 250
+[W2]::Click([W2]::GetDlgItem($h, 2123))      # One shot
+Start-Sleep -Milliseconds 250
+Check "ch2 reverse" ([W2]::GetCheck([W2]::GetDlgItem($h, 2122)) -eq 1) ([W2]::Txt([W2]::GetDlgItem($h, 2122)))
+Check "ch2 one shot" ([W2]::GetCheck([W2]::GetDlgItem($h, 2123)) -eq 1) ([W2]::Txt([W2]::GetDlgItem($h, 2123)))
+
+[W2]::Click([W2]::GetDlgItem($h, 2080))      # back to channel 1
+Start-Sleep -Milliseconds 300
+Check "ch1 Partenza intatta" ((SelText1 $h 2120) -eq 'IMMEDIATA') (SelText1 $h 2120)
+Check "ch1 Arresto intatto" ((SelText1 $h 2121) -eq 'IMMEDIATO') (SelText1 $h 2121)
+Check "ch1 Reverse intatto" ([W2]::GetCheck([W2]::GetDlgItem($h, 2122)) -eq 0) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2122)))
+Check "ch1 One shot intatto" ([W2]::GetCheck([W2]::GetDlgItem($h, 2123)) -eq 0) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2123)))
 [W2]::Click([W2]::GetDlgItem($h, 2061))      # ch2 fuori da TUTTI
 Start-Sleep -Milliseconds 300
-Check "ch1 passa a FADE" (([W2]::Txt([W2]::GetDlgItem($h, 2080))) -eq '1:FADE') ([W2]::Txt([W2]::GetDlgItem($h, 2080)))
 Check "ch2 esclusa da TUTTI" ([W2]::GetCheck([W2]::GetDlgItem($h, 2061)) -eq 0) ([W2]::Txt([W2]::GetDlgItem($h, 2061)))
-Check "ch3 ancora IMM" (([W2]::Txt([W2]::GetDlgItem($h, 2082))) -eq '3:IMM') ([W2]::Txt([W2]::GetDlgItem($h, 2082)))
+Check "ch3 ancora dentro TUTTI" ([W2]::GetCheck([W2]::GetDlgItem($h, 2062)) -eq 1) ([W2]::Txt([W2]::GetDlgItem($h, 2062)))
 
 # Fade Time lives in its own combo but is picked the same way.
 function PickFade([string]$name, [string]$label) { Pick $name 2100 $label }
@@ -181,9 +225,22 @@ function IniKey([string]$re) {
   $l = (Get-Content $ini | Select-String $re | Select-Object -First 1).Line
   if ($l) { $l } else { '<assente>' }
 }
-Check "ini StartMode ch1"     ((IniKey '^Channel1StartMode=') -eq 'Channel1StartMode=1') (IniKey '^Channel1StartMode=')
-Check "ini All Start ch2"     ((IniKey '^Channel2AllStart=') -eq 'Channel2AllStart=0')   (IniKey '^Channel2AllStart=')
-Check "ini FadeMeasures"      ((IniKey '^FadeMeasures=') -eq 'FadeMeasures=2')           (IniKey '^FadeMeasures=')
+Check "ini StartMode ch2"     ((IniKey '^Channel2StartMode=') -eq 'Channel2StartMode=1') (IniKey '^Channel2StartMode=')
+Check "ini StartMode ch1"     ((IniKey '^Channel1StartMode=') -eq 'Channel1StartMode=0') (IniKey '^Channel1StartMode=')
+Check "ini StopMode ch2"      ((IniKey '^Channel2StopMode=') -eq 'Channel2StopMode=2')   (IniKey '^Channel2StopMode=')
+Check "ini Reverse ch2"       ((IniKey '^Channel2Reverse=') -eq 'Channel2Reverse=1')      (IniKey '^Channel2Reverse=')
+Check "ini OneShot ch2"       ((IniKey '^Channel2OneShot=') -eq 'Channel2OneShot=1')      (IniKey '^Channel2OneShot=')
+Check "ini OneShot ch1"       ((IniKey '^Channel1OneShot=') -eq 'Channel1OneShot=0')      (IniKey '^Channel1OneShot=')
+Check "ini All Start ch2"     ((IniKey '^Channel2AllStart=') -eq 'Channel2AllStart=0')    (IniKey '^Channel2AllStart=')
+Check "ini FadeMeasures"      ((IniKey '^FadeMeasures=') -eq 'FadeMeasures=2')            (IniKey '^FadeMeasures=')
+
+# The display: the parameters are written out in words, not in cells.
+$disp = [W2]::Txt([W2]::GetDlgItem($h, 1010))
+Write-Output ("display: " + ($disp -replace "`r`n", " || "))
+Check "display multiriga" ($disp -match "`r`n") ($disp.Split("`n").Count.ToString() + " righe")
+Check "display reverse in parole" ($disp -match 'reverse su(l|i) canal(e|i) 2') $disp
+Check "display one shot in parole" ($disp -match 'one shot su(l|i) canal(e|i) 2') $disp
+Check "display partenza in parole" ($disp -match 'partenza in dissolvenza su(l|i) canal(e|i) 2') $disp
 
 # The options dialog must be audio-only now.
 [W2]::Cmd($h, 1001)
@@ -204,13 +261,22 @@ else {
   Check "driver kept by Chiudi" ((Get-Content $ini -Raw) -eq $iniBefore) ((Get-Content $ini | Select-String 'Asio|Driver|Input|Output|Rate|Buffer' | ForEach-Object { $_.Line }) -join ' | ')
 }
 
-Stop-Process -Id $p.Id -Force
+Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 500
 
 # Restart: the timing must come back from the ini and repopulate the panel.
 $p2 = Start-Process -FilePath $exe -PassThru
-Start-Sleep -Milliseconds 1700
-$h2 = [W2]::Find([uint32]$p2.Id, "CindyLooperMain")
+# The window can take a moment, and a silent crash used to show up here as a
+# row of "<assente>", so say which of the two happened before checking anything.
+$h2 = [IntPtr]::Zero
+for ($try = 0; $try -lt 20 -and $h2 -eq [IntPtr]::Zero; $try++) {
+  Start-Sleep -Milliseconds 250
+  if (-not (Get-Process -Id $p2.Id -ErrorAction SilentlyContinue)) { break }
+  $h2 = [W2]::Find([uint32]$p2.Id, "CindyLooperMain")
+}
+$alive = $null -ne (Get-Process -Id $p2.Id -ErrorAction SilentlyContinue)
+Write-Output ("riavvio: pid=$($p2.Id) vivo=$alive window=$h2")
+if (-not $alive) { $fail++; Write-Output '  FAIL istanza riavviata morta: controlli ripristino saltati' }
 Write-Output ("loop line after restart: " + [W2]::Txt([W2]::GetDlgItem($h2, 1004)))
 function SelText([int]$id) {
   $c = [W2]::GetDlgItem($h2, $id)
@@ -226,12 +292,25 @@ Check "count-in restored"  ((SelText 2018) -eq "1 MISURA") ("'" + (SelText 2018)
 Check "ch1 restored"       ((SelText 2020) -eq "4")        ("'" + (SelText 2020) + "'")
 Check "Fade Time restored" ((SelText 2100) -eq "2 misure")  ("'" + (SelText 2100) + "'")
 
-# The two per-track group settings are a control caption and a checkbox, not a
-# combo, so read them directly.
-$btn1 = [W2]::GetDlgItem($h2, 2080)
+# The number of strips is not saved, so a fresh instance starts from one and the
+# per-track settings of channel 2 only show up once that strip exists again.
+[W2]::Cmd($h2, 1005)
+Start-Sleep -Milliseconds 400
+[W2]::Cmd($h2, 1005)
+Start-Sleep -Milliseconds 400
+
+# The per-track settings are not a combo each: check the selector comes back on
+# channel 1 and that channel 2 still carries what was set for it.
 $chk2 = [W2]::GetDlgItem($h2, 2061)
-Check "Start Mode restored" ([W2]::Txt($btn1) -eq '1:FADE') ("'" + [W2]::Txt($btn1) + "'")
-Check "All Start restored" ([W2]::GetCheck($chk2) -eq 0) ("check=" + [W2]::GetCheck($chk2))
+Check "All Start ripristinato" ([W2]::GetCheck($chk2) -eq 0) ("check=" + [W2]::GetCheck($chk2))
+Check "il selettore riparte da 1" ([W2]::GetCheck([W2]::GetDlgItem($h2, 2080)) -eq 1) ("check1=" + [W2]::GetCheck([W2]::GetDlgItem($h2, 2080)))
+[W2]::Click([W2]::GetDlgItem($h2, 2081))
+Start-Sleep -Milliseconds 300
+Check "Partenza ripristinata" ((SelText1 $h2 2120) -eq 'FADE IN') (SelText1 $h2 2120)
+Check "Arresto ripristinato" ((SelText1 $h2 2121) -eq 'FINE LOOP') (SelText1 $h2 2121)
+Check "Reverse ripristinato" ([W2]::GetCheck([W2]::GetDlgItem($h2, 2122)) -eq 1) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h2, 2122)))
+Check "One shot ripristinato" ([W2]::GetCheck([W2]::GetDlgItem($h2, 2123)) -eq 1) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h2, 2123)))
+Check "display ripristinato" (([W2]::Txt([W2]::GetDlgItem($h2, 1010))) -match 'one shot su(l|i) canal(e|i) 2') (([W2]::Txt([W2]::GetDlgItem($h2, 1010))) -replace "`r`n", " || ")
 Write-Output ("readout dopo il riavvio: " + [W2]::Txt([W2]::GetDlgItem($h2, 1010)))
 
 # Audio settings survive the restart too, and the options dialog still opens
@@ -248,7 +327,7 @@ if ($o2) {
   [W2]::Cmd($o2, 2007)
   Start-Sleep -Milliseconds 300
 }
-Stop-Process -Id $p2.Id -Force
+Stop-Process -Id $p2.Id -Force -ErrorAction SilentlyContinue
 
 Restore-Ini
 Dump-State "ini after restore"

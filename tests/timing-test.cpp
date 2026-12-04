@@ -142,6 +142,11 @@ static void ResetSession()
     MixerChannel& ch = g_mixer.ch[i];
     ch.allStart.store(1);
     ch.startMode.store(kStartImmediate);
+    ch.stopMode.store(kStopImmediate);
+    ch.reverse.store(0);
+    ch.oneShot.store(0);
+    ch.stopAt.store(0);
+    ch.fadingOut.store(0);
     ch.playFade.store(kUnity);
     ch.fadeStep.store(0);
   }
@@ -692,6 +697,143 @@ int main()
   ChannelPlay(1);
   left = TimeLeftSeconds(g_mixer.ch[1], ModeOf(1), SessionRate(), Clock());
   Check(left < 0.0, "una pista ferma non ha tempo rimanente");
+
+  // ----------------------------- 32: Track:Reverse plays the loop backwards
+  ResetSession();
+  Record(0, mf, 0.1f, 0.00009f);     // data[i] = 0.1 + i*0.00009, still under 1.0
+  Check(IsPlay(0) && LenOf(0) == mf, "ch1: loop base di una misura");
+  const float last = Data(0)[mf - 1];
+  g_mixer.ch[0].reverse.store(1);
+  float o1 = Block(0.0f);
+  Check(std::fabs(o1 - last) < 1e-5f, "reverse: il primo campione suonato e l'ultimo del loop");
+  float o2 = Block(0.0f);
+  Check(std::fabs(o2 - Data(0)[mf - 2]) < 1e-5f, "reverse: il secondo e il penultimo");
+  RunSilence(static_cast<int>(mf) - 3);
+  Check(std::fabs(Block(0.0f) - Data(0)[0]) < 1e-5f,
+        "reverse: l'ultimo campione del giro a ritroso e il primo del loop");
+  const int dubWas = EndModeOf(0);
+  ChannelOverdub(0);
+  Check(!IsDub(0), "reverse: l'overdub di un loop gia registrato non e possibile");
+  Check(dubWas == 0, "reverse: il canale resta in PLAY");
+
+  // A take that ends while reverse is on plays instead of chaining an overdub.
+  ResetSession();
+  ChannelEndMode(0);
+  Check(EndModeOf(0) == 1, "ch1: fine loop = OVERDUB");
+  g_mixer.ch[0].reverse.store(1);
+  Record(0, mf, 0.2f);
+  Check(IsPlay(0) && !IsDub(0), "reverse: la ripresa chiusa va in PLAY, non in OVERDUB");
+
+  // ------------------------- 33: Track:One-Shot plays one pass and then stops
+  ResetSession();
+  g_mixer.ch[0].oneShot.store(1);
+  Record(0, mf, 0.5f);
+  Check(IsPlay(0), "one shot: il loop appena registrato suona");
+  Check(g_mixer.ch[0].stopAt.load() == Clock() + mf,
+        "one shot: la fine e gia parcheggiata sulla clock a fine misura");
+  RunSilence(static_cast<int>(mf) - 1);
+  Check(IsPlay(0), "one shot: la pista suona ancora un frame prima della fine");
+  RunSilence(1);
+  Check(ModeOf(0) == static_cast<int>(LooperMode::STOPPED),
+        "one shot: finita la misura la pista si ferma da sola");
+  Check(g_mixer.ch[0].stopAt.load() == 0, "one shot: la fine parcheggiata si cancella");
+  Check(g_mixer.ch[0].playPos.load() == 0, "one shot: la posizione torna all'inizio");
+
+  // From the play button the single pass is measured from the grid it starts on.
+  ResetSession();
+  Record(0, mf, 0.5f);
+  ChannelStop(0);
+  g_mixer.ch[0].oneShot.store(1);
+  AlignBar();
+  ChannelPlay(0);
+  Check(IsPlay(0) && g_mixer.ch[0].stopAt.load() == Clock() + mf,
+        "one shot: PLAY arma una sola passata");
+  RunSilence(static_cast<int>(mf));
+  Check(ModeOf(0) == static_cast<int>(LooperMode::STOPPED), "one shot: si ferma dopo un giro");
+
+  // Retrigger Playback: pressing play again restarts the phrase from the start.
+  ResetSession();
+  g_mixer.ch[0].oneShot.store(1);
+  Record(0, mf, 0.1f, 0.00009f);
+  RunSilence(static_cast<int>(mf) / 2);
+  const float midValue = Block(0.0f);
+  Check(std::fabs(midValue - Data(0)[mf / 2]) < 2e-4f,
+        "one shot: a meta misura la testa e a meta del loop");
+  ChannelPlay(0);
+  Check(std::fabs(g_mixer.ch[0].stopAt.load() - (Clock() + mf)) <= 1,
+        "one shot: il riasso gioca una misura piena dal nuovo inizio");
+  const float afterRetrigger = Block(0.0f);
+  Check(std::fabs(afterRetrigger - Data(0)[0]) < 1e-5f,
+        "one shot: PLAY durante l'esecuzione riporta al primo campione");
+
+  // ------------------------ 34: Stop Mode IMMEDIATE stops on the button press
+  ResetSession();
+  Record(0, mf, 0.5f);
+  ChannelStop(0);
+  Check(ModeOf(0) == static_cast<int>(LooperMode::STOPPED),
+        "arresto IMMEDIATO: la pista si ferma sul pulsante");
+  Check(g_mixer.ch[0].stopAt.load() == 0, "arresto IMMEDIATO: nulla resta in attesa");
+
+  // ----------------- 35: Stop Mode LOOP END waits for the end of the measure
+  ResetSession();
+  Record(0, mf, 0.5f);
+  RunSilence(static_cast<int>(mf) / 2);
+  g_mixer.ch[0].stopMode.store(kStopLoopEnd);
+  ChannelStop(0);
+  Check(IsPlay(0), "arresto FINE LOOP: la pista continua fino a fine misura");
+  Check(g_mixer.ch[0].stopAt.load() == Clock() + mf / 2,
+        "arresto FINE LOOP: attende i frame che mancano alla fine del giro");
+  ChannelOverdub(0);
+  Check(!IsDub(0), "arresto FINE LOOP: l'overdub non e possibile mentre aspetta");
+  RunSilence(static_cast<int>(mf) / 2 - 1);
+  Check(IsPlay(0), "arresto FINE LOOP: manca ancora un frame");
+  RunSilence(1);
+  Check(ModeOf(0) == static_cast<int>(LooperMode::STOPPED),
+        "arresto FINE LOOP: a fine misura la pista si ferma");
+
+  // A second press during the wait ends the loop right away.
+  ResetSession();
+  Record(0, mf, 0.5f);
+  g_mixer.ch[0].stopMode.store(kStopLoopEnd);
+  ChannelStop(0);
+  const unsigned long long waited = Clock();
+  RunSilence(100);
+  ChannelStop(0);
+  Check(ModeOf(0) == static_cast<int>(LooperMode::STOPPED),
+        "arresto FINE LOOP: una seconda pressione ferma subito");
+  Check(g_mixer.ch[0].stopAt.load() == 0, "arresto FINE LOOP: l'attesa si cancella");
+  Check(Clock() - waited < mf, "arresto FINE LOOP: la pista non ha finito il giro");
+
+  // ---------------------- 36: Stop Mode FADE OUT lowers the level over Fade Time
+  ResetSession();
+  g_fadeMeasures.store(1);           // 9600 frames of fade
+  Record(0, mf, 0.5f);
+  AlignBar();
+  g_mixer.ch[0].stopMode.store(kStopFadeOut);
+  ChannelStop(0);
+  Check(IsPlay(0), "arresto FADE OUT: la pista continua mentre cala");
+  Check(g_mixer.ch[0].fadingOut.load() == 1, "arresto FADE OUT: la rampa e armata");
+  RunSilence(static_cast<int>(mf) / 2);
+  float mid = Block(0.0f);
+  Check(mid > 0.10f && mid < 0.40f, "arresto FADE OUT: a meta dissolvenza il livello e a meta");
+  RunSilence(static_cast<int>(mf) / 2 - 2);
+  float tail = Block(0.0f);
+  Check(std::fabs(tail) < 0.02f, "arresto FADE OUT: la coda e quasi silenziosa");
+  RunSilence(2);
+  Check(ModeOf(0) == static_cast<int>(LooperMode::STOPPED) &&
+        g_mixer.ch[0].fadingOut.load() == 0,
+        "arresto FADE OUT: finita la dissolvenza la pista si ferma");
+  Check(g_mixer.ch[0].playFade.load() == kUnity,
+        "arresto FADE OUT: la rampa torna a unity per la partenza successiva");
+
+  // Stop Mode belongs to the track: another channel still stops immediately.
+  ResetSession();
+  Record(0, mf, 0.4f);
+  Record(1, mf, 0.3f);
+  g_mixer.ch[0].stopMode.store(kStopFadeOut);
+  ChannelStop(1);
+  Check(ModeOf(1) == static_cast<int>(LooperMode::STOPPED) && IsPlay(0),
+        "arresto: il modo e per pista, ch2 si ferma e ch1 continua");
 
   std::printf("\n");
   if (g_failures == 0) std::printf("TUTTI I TEST PASSATI\n");
