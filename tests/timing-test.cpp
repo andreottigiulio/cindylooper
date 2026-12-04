@@ -1,0 +1,608 @@
+// Headless harness for the mixer timing rules: it drives the real ASIO
+// callback with synthetic buffers, so no driver is needed. WinMain is renamed
+// so this file can own the entry point.
+//
+// The session runs on a synthetic 4800 Hz clock: 120 BPM in 4/4 gives one
+// measure of 9600 frames and one beat of 2400, small enough to walk frame by
+// frame but real enough for the click envelope to behave. Every number below is
+// frames, never seconds.
+#define WinMain cindylooper_unused_winmain
+#include "../src/main.cpp"
+
+#include <cstdio>
+#include <vector>
+
+static int g_failures = 0;
+
+static void Check(bool ok, const char* what)
+{
+  std::printf("%s  %s\n", ok ? "PASS" : "FAIL", what);
+  if (!ok) ++g_failures;
+}
+
+static StreamParams* g_stream = nullptr;
+
+static void MakeStream(long frames)
+{
+  g_stream = new StreamParams();
+  g_stream->frames = frames;
+  g_stream->inType = ASIOSTFloat32LSB;
+  g_stream->outType = ASIOSTFloat32LSB;
+  g_stream->input.resize(frames);
+  g_stream->mix.resize(frames);
+  for (int b = 0; b < 2; ++b) {
+    g_stream->buffers[0].buffers[b] = new float[frames]();
+    g_stream->buffers[1].buffers[b] = new float[frames]();
+  }
+  g_active.store(g_stream, std::memory_order_release);
+}
+
+// One callback: the input is `value` on every frame, the output is read back.
+static float Block(float value)
+{
+  static int flip = 0;
+  const int index = flip & 1;
+  ++flip;
+  float* in = static_cast<float*>(g_stream->buffers[0].buffers[index]);
+  float* out = static_cast<float*>(g_stream->buffers[1].buffers[index]);
+  for (long i = 0; i < g_stream->frames; ++i) in[i] = value;
+  OnBufferSwitch(index, ASIOTrue);
+  return out[0];
+}
+
+static void RunSilence(int count)
+{
+  for (int i = 0; i < count; ++i) Block(0.0f);
+}
+
+// The clock of the audio thread, in frames since the stream started.
+static unsigned long long Clock() { return g_streamFrames.load(); }
+static unsigned MF() { return static_cast<unsigned>(SessionMeasureFrames(SessionRate()) + 0.5); }
+static unsigned BF() { return static_cast<unsigned>(SessionBeatFrames(SessionRate()) + 0.5); }
+
+static int ModeOf(int idx) { return g_mixer.ch[idx].mode.load(); }
+static unsigned LenOf(int idx) { return g_mixer.ch[idx].length.load(); }
+static int PendingOf(int idx) { return g_mixer.ch[idx].pendingMode.load(); }
+static bool IsPlay(int idx) { return ModeOf(idx) == static_cast<int>(LooperMode::PLAY); }
+static bool IsRec(int idx) { return ModeOf(idx) == static_cast<int>(LooperMode::REC); }
+static bool IsDub(int idx) { return ModeOf(idx) == static_cast<int>(LooperMode::OVERDUB); }
+static bool UndoReady(int idx) { return !g_mixer.ch[idx].undoStack.empty(); }
+static bool RedoReady(int idx) { return !g_mixer.ch[idx].redoStack.empty(); }
+static int TakeOf(int idx) { return g_mixer.ch[idx].takeVersion.load(); }
+static int UndoDepth(int idx) { return static_cast<int>(g_mixer.ch[idx].undoStack.size()); }
+static int EndModeOf(int idx) { return g_mixer.ch[idx].endMode.load(); }
+static float* Data(int idx) { return g_mixer.ch[idx].data.load(); }
+
+// Runs until the audio clock reaches `target`. A take parked on a boundary
+// fires in the callback that starts on it, so reaching it takes target+1.
+static void RunUntil(unsigned long long target)
+{
+  while (Clock() < target) RunSilence(1);
+}
+
+// Runs the count-in/quantize wait out so the take actually begins.
+static void LetTakeStart(int idx, int cap = 200000)
+{
+  int guard = 0;
+  while (PendingOf(idx) >= 0 && ++guard < cap) RunSilence(1);
+}
+
+// Presses REC, captures `frames` frames then presses FINE REC, the way a player
+// does. A take the grid closes by itself needs no second press.
+static void Record(int idx, unsigned frames, float base = 0.0f, float step = 0.0f)
+{
+  ChannelRec(idx);
+  LetTakeStart(idx);
+  for (unsigned i = 0; i < frames && IsRec(idx); ++i)
+    Block(base + static_cast<float>(i) * step);
+  if (IsRec(idx)) ChannelRec(idx);
+}
+
+// One bar of overdub with a steady input.
+static void Overdub(int idx, float value)
+{
+  ChannelOverdub(idx);
+  LetTakeStart(idx);
+  const unsigned mf = MF();
+  for (unsigned i = 0; i < mf && IsDub(idx); ++i) Block(value);
+  if (IsDub(idx)) ChannelOverdub(idx);
+}
+
+// Runs until the audio clock sits on a bar boundary.
+static void AlignBar()
+{
+  const unsigned mf = MF();
+  int guard = 0;
+  while (mf > 0 && (Clock() % mf) != 0 && ++guard < 200000) RunSilence(1);
+}
+
+// Base state every section starts from: no loops, no grid, REC END quantize (a
+// press takes effect on the spot) and no count-in.
+static void ResetSession()
+{
+  ChannelClear(0);
+  ChannelClear(1);
+  g_mixer.ch[0].measure.store(kMeasureAuto, std::memory_order_relaxed);
+  g_mixer.ch[1].measure.store(kMeasureAuto, std::memory_order_relaxed);
+  g_measurePref[0] = kMeasureAuto;
+  g_measurePref[1] = kMeasureAuto;
+  g_quantize.store(0);
+  g_countInRec.store(0);
+  g_countInPlay.store(0);
+  g_tempo.store(120.0);
+  g_beatNum.store(4);
+  g_beatDen.store(4);
+  g_drv.srCurrent.store(4800.0);
+  g_drv.srWanted = 4800.0;
+  g_loopLenPref = 0;
+  ClearSessionGrid();
+}
+
+int main()
+{
+  g_drv.loaded = true;
+  g_drv.started = true;
+  g_mixer.count.store(2);
+  g_masterGain.store(1.0f);
+  g_mixer.ch[0].gain.store(1.0f);
+  g_mixer.ch[1].gain.store(1.0f);
+  MakeStream(1);
+  ResetSession();
+
+  const unsigned mf = MF();
+  const unsigned bf = BF();
+  Check(mf == 9600, "120 BPM 4/4 a 4800 Hz: una misura = 9600 frame");
+  Check(bf == 2400, "una battuta = 2400 frame");
+
+  // ------------------------------------------- 1: the first take sets the grid
+  ChannelRec(0);
+  LetTakeStart(0);
+  Check(IsRec(0), "ch1 in REC");
+  Check(g_loopFrames.load() == 0, "nessuna griglia prima del primo loop");
+
+  const unsigned short_take = 4000;
+  for (unsigned i = 0; i < short_take; ++i) Block(0.0f);
+  Check(LenOf(0) == short_take, "ch1 registra i suoi 4000 campioni");
+  ChannelRec(0);   // FINE REC
+  Check(IsPlay(0), "ch1 va in PLAY");
+  Check(LenOf(0) == mf, "un take da 4000 viene allungato alla battuta (9600)");
+  Check(g_gridMeasures.load() == 1, "la griglia AUTO si arrotonda a misura intera");
+  Check(g_loopFrames.load() == mf, "la griglia vale 9600 frame");
+  Check(g_loopRate.load() == 4800.0, "la griglia ricorda il sample rate");
+
+  bool padded = true;
+  for (unsigned i = short_take; i < mf; ++i)
+    if (std::fabs(Data(0)[i]) > 1e-6f) padded = false;
+  Check(padded, "la coda quantizzata e silenzio, non spazzatura del buffer");
+  bool kept = true;
+  for (unsigned i = 0; i < short_take; ++i)
+    if (std::fabs(Data(0)[i]) > 1e-6f) kept = false;   // recorded silence on silence
+  Check(kept, "la parte registrata resta intatta");
+
+  // ------------------------------------------- 2: the grid caps the other loops
+  AlignBar();
+  const float base = 0.1f, step = 0.5f / static_cast<float>(mf);
+  Record(1, 2 * mf, base, step);   // pressed well past the grid
+  Check(LenOf(1) == mf, "ch2 si ferma alla griglia, non uno di piu");
+  Check(IsPlay(1), "ch2 passa a PLAY da sola");
+  Check(g_gridMeasures.load() == 1, "la griglia resta 1 misura");
+
+  bool contentOk = true;
+  for (unsigned i = 0; i < mf; ++i)
+    if (std::fabs(Data(1)[i] - (base + static_cast<float>(i) * step)) > 1e-5f) contentOk = false;
+  Check(contentOk, "ch2 tiene tutti i suoi 9600 campioni, nessuno tagliato");
+
+  // ---------------------------------------- 3: a short take still fills a bar
+  AlignBar();
+  Record(0, 200);
+  Check(LenOf(0) == mf, "un take da 200 frame viene quantizzato alla battuta");
+  Check(g_gridMeasures.load() == 1, "un loop corto non cambia la griglia");
+
+  // -------------------------------------- 4: the loop plays in full and wraps
+  ChannelStop(0);
+  ChannelStop(1);
+  ChannelPlay(1);
+  LetTakeStart(1);
+  bool order = true;
+  for (unsigned i = 0; i < mf; ++i) {
+    const float o = Block(0.0f);
+    if (std::fabs(o - (base + static_cast<float>(i) * step)) > 1e-4f) order = false;
+  }
+  Check(order, "ch2 suona tutti i 9600 campioni nell'ordine giusto");
+  const float wrapped = Block(0.0f);
+  Check(std::fabs(wrapped - base) < 1e-4f, "ch2 riparte dal primo campione");
+
+  // ------------------------------------------------------ 5: play restarts
+  g_mixer.ch[1].playPos.store(17);
+  ChannelStop(1);
+  Check(g_mixer.ch[1].playPos.load() == 0, "STOP azzera la posizione");
+  Check(ModeOf(1) == static_cast<int>(LooperMode::STOPPED), "ch2 e STOPPED");
+  g_mixer.ch[1].playPos.store(17);      // posizione sporca: PLAY deve azzerarla
+  ChannelPlay(1);
+  LetTakeStart(1);
+  Check(g_mixer.ch[1].playPos.load() == 0, "PLAY riparte dal primo campione");
+  const float firstOut = Block(0.0f);
+  Check(std::fabs(firstOut - base) < 1e-4f, "uscita = primo campione del loop");
+
+  // ------------------------------------------------------------ 6: mute
+  ChannelStop(1); ChannelPlay(1); LetTakeStart(1); ChannelMute(1);
+  Check(g_mixer.ch[1].mute.load() == 1, "MUTE accende il mute");
+  float out = Block(0.25f);
+  Check(std::fabs(out - 0.25f) < 1e-4f, "mutato: in uscita solo l'ingresso");
+  Check(IsPlay(1), "mutato: il loop continua a girare");
+  ChannelMute(1);
+  Check(g_mixer.ch[1].mute.load() == 0, "MUTE di nuovo smutato");
+  ChannelStop(1); ChannelPlay(1); LetTakeStart(1);
+  out = Block(0.25f);
+  Check(std::fabs(out - (0.25f + base)) < 1e-4f, "smutato: ingresso + loop");
+
+  // --------------------------------------------- 7: re-record hits the cap
+  ChannelStop(1);
+  Record(1, 3 * mf, 0.0f, 0.0f);
+  Check(LenOf(1) == mf && IsPlay(1), "re-record di ch2 si ferma alla griglia");
+
+  // ------------------------------------------------ 8: clear releases the grid
+  ChannelClear(0);
+  Check(g_loopFrames.load() == mf, "griglia resta finche un loop e in piedi");
+  ChannelClear(1);
+  Check(g_loopFrames.load() == 0, "griglia liberata quando non resta nessun loop");
+  Check(g_gridMeasures.load() == 0, "misura azzerata insieme alla griglia");
+
+  AlignBar();
+  Record(1, 2 * mf);   // exactly two bars, closed by the grid itself
+  Check(LenOf(1) == 2 * mf, "il nuovo primo loop dura 2 misure");
+  Check(g_gridMeasures.load() == 2, "il nuovo primo loop ridefinisce la griglia");
+  Check(g_loopFrames.load() == 2 * mf, "la griglia vale 19200 frame");
+
+  // ------------------------------------------ 9: rate change drops the grid
+  g_drv.srCurrent.store(9600.0);
+  ChannelRec(0);
+  Check(g_gridMeasures.load() == 0 && g_loopFrames.load() == 0,
+        "cambio di rate: griglia azzerata al REC");
+
+  // ------------------------------------ 10: one take at a time (exclusion)
+  ResetSession();
+  AlignBar();
+  Record(0, mf);
+  Check(g_gridMeasures.load() == 1, "il take chiuso fissa la griglia a 1 misura");
+  ChannelRec(1);
+  Check(IsPlay(0), "REC su ch2 chiude il take di ch1");
+  Check(ModeOf(1) == static_cast<int>(LooperMode::REC), "ch2 entra in REC");
+  RunSilence(300);
+  ChannelRec(1);
+  Check(LenOf(1) == mf && IsPlay(1), "ch2 chiude quantizzato alla battuta");
+
+  // ------------------------------ 11: overdub is closed by a take elsewhere
+  AlignBar();
+  ChannelOverdub(0);
+  LetTakeStart(0);
+  Check(IsDub(0), "ch1 in OVERDUB");
+  ChannelRec(1);
+  Check(IsPlay(0), "REC su ch2 chiude l'overdub di ch1");
+  Check(ModeOf(1) == static_cast<int>(LooperMode::REC), "ch2 riparte in REC");
+  ChannelRec(1);
+
+  // ------------------------------------- 12: per-channel end of loop mode
+  ResetSession();
+  AlignBar();
+  ChannelEndMode(0);
+  Check(EndModeOf(0) == 1, "ch1: fine loop = OVERDUB");
+  g_mixer.ch[0].measure.store(1, std::memory_order_relaxed);   // one bar, auto-close
+  ChannelRec(0);
+  LetTakeStart(0);
+  RunSilence(static_cast<int>(mf) - 1);
+  Check(IsRec(0), "un frame prima della fine ch1 registra ancora");
+  RunSilence(1);
+  Check(IsDub(0), "a fine misura ch1 passa a OVERDUB (non PLAY)");
+  Check(LenOf(0) == mf, "il loop resta di una misura");
+  const float before = Data(0)[0];
+  Block(0.5f);
+  Check(std::fabs(Data(0)[0] - (before + 0.5f)) < 1e-5f,
+        "in OVERDUB il campione corrente riceve l'ingresso");
+  ChannelOverdub(0);   // back to PLAY
+  ChannelEndMode(0);
+  Check(EndModeOf(0) == 0, "ch1 di nuovo: fine loop = PLAY");
+
+  // ----------------------------------------------- 13: undo/redo semantics
+  ResetSession();
+  AlignBar();
+  Record(0, mf);
+  Check(LenOf(0) == mf && IsPlay(0), "ch1: loop base di 1 misura");
+  Check(TakeOf(0) == 1, "il loop base e il take 1");
+
+  Overdub(0, 0.10f);
+  Check(TakeOf(0) == 2 && std::fabs(Data(0)[0] - 0.10f) < 1e-5f, "take 2 = base + 0.1");
+  Overdub(0, 0.20f);
+  Check(TakeOf(0) == 3 && std::fabs(Data(0)[0] - 0.30f) < 1e-4f, "take 3 = base + 0.3");
+  Check(UndoDepth(0) == 3, "tre livelli di storia");
+
+  ChannelUndo(0);
+  Check(TakeOf(0) == 2 && std::fabs(Data(0)[0] - 0.10f) < 1e-5f, "UNDO scende al take 2");
+  Check(RedoReady(0), "REDO disponibile dopo UNDO");
+  ChannelRedo(0);
+  Check(TakeOf(0) == 3 && std::fabs(Data(0)[0] - 0.30f) < 1e-4f, "REDO riapplica l'overdub");
+  Check(!RedoReady(0) && UndoReady(0), "dopo REDO resta solo UNDO");
+
+  ChannelUndo(0);
+  ChannelUndo(0);
+  Check(TakeOf(0) == 1 && std::fabs(Data(0)[0]) < 1e-6f, "due UNDO riportano al loop base");
+
+  // ---------------------------------- 14: a take shorter than the loop history
+  ResetSession();
+  AlignBar();
+  Record(0, 2 * mf);   // two bars while no grid exists: the take keeps running
+  Check(LenOf(0) == 2 * mf && g_gridMeasures.load() == 2, "due misure = griglia da 2");
+  ChannelClear(0);
+  ChannelClear(1);
+
+  // --------------------------------- 15: undoing the only loop releases grid
+  ResetSession();
+  AlignBar();
+  Record(0, mf);
+  Check(g_loopFrames.load() == mf, "griglia da 1 misura dopo il loop base");
+  Record(1, mf);
+  ChannelClear(0);
+  Check(g_loopFrames.load() == mf, "griglia resta finche il loop di ch2 esiste");
+  ChannelUndo(1);   // that take started from nothing: undo means no loop at all
+  Check(LenOf(1) == 0, "UNDO riporta ch2 al vuoto");
+  Check(g_loopFrames.load() == 0, "senza loop la griglia si libera");
+  Check(ModeOf(1) == static_cast<int>(LooperMode::STOPPED), "senza loop: STOPPED");
+
+  // ----------------------------------- 16: multi-level history and counter
+  ResetSession();
+  AlignBar();
+  Check(TakeOf(0) == 0 && !UndoReady(0) && !RedoReady(0),
+        "AZZERA azzera la storia e il contatore");
+  Record(0, mf);
+  Check(TakeOf(0) == 1 && LenOf(0) == mf && UndoDepth(0) == 1, "take 1 in storia");
+  for (int i = 0; i < 20; ++i) Overdub(0, 0.01f);
+  Check(TakeOf(0) == 21, "contatore oltre i 3 livelli");
+  for (int i = 0; i < 20; ++i) ChannelUndo(0);
+  Check(TakeOf(0) == 1, "UNDO percorre tutti i livelli");
+  Check(std::fabs(Data(0)[0]) < 1e-6f, "ritorna al loop base pulito");
+  for (int i = 0; i < 20; ++i) ChannelRedo(0);
+  Check(TakeOf(0) == 21, "REDO percorre tutti i livelli in salita");
+  Check(std::fabs(Data(0)[0] - 0.20f) < 1e-3f, "take finale = base + 20 x 0.01");
+
+  // ------------------------------------- 17: a fixed Measure closes the take
+  ResetSession();
+  AlignBar();
+  g_mixer.ch[0].measure.store(2, std::memory_order_relaxed);
+  Check(TakeFrameLimit(g_mixer.ch[0], 4800.0) == 2 * mf, "Measure 2 = 2 battute di limite");
+  ChannelRec(0);
+  LetTakeStart(0);
+  RunSilence(static_cast<int>(2 * mf) + 500);   // nobody presses FINE REC
+  Check(LenOf(0) == 2 * mf && IsPlay(0), "Measure 2 chiude il take da solo");
+  Check(g_gridMeasures.load() == 2, "la griglia del giro prende 2 misure");
+
+  // --------------------------------- 18: FREE keeps exactly what was played
+  ResetSession();
+  AlignBar();
+  g_mixer.ch[0].measure.store(kMeasureFree, std::memory_order_relaxed);
+  ChannelRec(0);
+  LetTakeStart(0);
+  RunSilence(50);
+  ChannelRec(0);
+  Check(LenOf(0) == 50, "FREE: il loop dura 50 frame, non viene quantizzato");
+  Check(g_gridMeasures.load() == 1 && g_loopFrames.load() == mf,
+        "la griglia del giro nasce comunque a misura intera");
+  g_mixer.ch[1].measure.store(kMeasureFree, std::memory_order_relaxed);
+  ChannelRec(1);
+  LetTakeStart(1);
+  RunSilence(static_cast<int>(mf) + 44);
+  Check(IsRec(1), "FREE: la griglia non ferma la registrazione");
+  ChannelRec(1);
+  Check(LenOf(1) == mf + 44, "FREE: anche la chiusura manuale lascia 9644");
+
+  // ------------------------------ 19: the grid still caps the AUTO channels
+  AlignBar();
+  g_mixer.ch[0].measure.store(kMeasureAuto, std::memory_order_relaxed);
+  ChannelStop(0);
+  ChannelStop(1);
+  Record(0, 3 * mf);
+  Check(LenOf(0) == mf && IsPlay(0), "AUTO torna a fermarsi alla griglia");
+
+  // ------------------------------------- 20: Quantize MEASURE waits for a bar
+  ResetSession();
+  AlignBar();
+  Record(1, mf);            // a loop, so the grid exists
+  ChannelStop(1);
+  RunSilence(10);           // now the clock is 10 frames past a bar
+  const unsigned long long pressClock = Clock();
+  const unsigned long long nextBar = (pressClock / mf + 1) * mf;
+  g_quantize.store(1);      // MEASURE
+  ChannelRec(0);
+  Check(PendingOf(0) == static_cast<int>(LooperMode::REC),
+        "Quantize MISURA: il REC resta in attesa della battuta");
+  Check(g_mixer.ch[0].pendingAt.load() == nextBar, "atteso = prossima battuta");
+  Check(!IsRec(0), "REC non ancora iniziato");
+  RunSilence(static_cast<int>(nextBar - pressClock) - 1);
+  Check(!IsRec(0), "un frame prima della battuta il REC non e partito");
+  RunUntil(nextBar);
+  Check(!IsRec(0), "il clock e sulla battuta: il take parte nel callback successivo");
+  RunSilence(1);
+  Check(IsRec(0) && PendingOf(0) < 0, "Quantize MISURA: il REC parte sulla battuta");
+  ChannelRec(0);
+
+  // STOP while waiting cancels the take
+  ResetSession();
+  g_quantize.store(1);
+  RunSilence(5);
+  ChannelRec(0);
+  Check(PendingOf(0) >= 0, "REC in attesa dopo un press");
+  ChannelStop(0);
+  Check(PendingOf(0) < 0 && !IsRec(0), "STOP annulla il take in attesa");
+  Check(g_countInUntil.load() == 0, "l'annullamento spegne anche il click");
+
+  // A second press on the same pad cancels the pending take
+  ResetSession();
+  g_quantize.store(1);
+  RunSilence(5);
+  ChannelRec(0);
+  Check(PendingOf(0) == static_cast<int>(LooperMode::REC), "REC in attesa");
+  ChannelRec(0);
+  Check(PendingOf(0) < 0 && !IsRec(0), "REC di nuovo: il take in attesa si annulla");
+
+  // ---------------------------------------- 21: Quantize BEAT waits a beat
+  ResetSession();
+  AlignBar();
+  Record(1, mf);
+  g_quantize.store(2);      // BEAT
+  RunSilence(static_cast<int>(bf / 2));   // halfway into a beat
+  const unsigned long long dubClock = Clock();
+  const unsigned long long nextBeat = (dubClock / bf + 1) * bf;
+  const unsigned long long nextBarAfter = (dubClock / mf + 1) * mf;
+  ChannelOverdub(1);
+  const unsigned long long dubAt = g_mixer.ch[1].pendingAt.load();
+  Check(PendingOf(1) == static_cast<int>(LooperMode::OVERDUB),
+        "Quantize BATTUTA: l'overdub attende il confine");
+  Check(dubAt == nextBeat, "l'attesa cade sul beat, non sulla misura");
+  Check(dubAt < nextBarAfter, "il beat arriva prima della battuta");
+  RunUntil(nextBeat);
+  Check(!IsDub(1), "sul beat il take deve ancora partire");
+  RunSilence(1);
+  Check(IsDub(1) && PendingOf(1) < 0, "Quantize BATTUTA: l'overdub parte sul beat");
+  ChannelOverdub(1);
+
+  // With BEAT a recording still waits for the bar, not the beat
+  ResetSession();
+  AlignBar();
+  Record(1, mf);
+  ChannelStop(1);
+  RunSilence(static_cast<int>(bf / 2));   // mid-beat, mid-bar
+  g_quantize.store(2);
+  const unsigned long long recClock = Clock();
+  ChannelRec(0);
+  const unsigned long long recAt = g_mixer.ch[0].pendingAt.load();
+  Check(recAt == (recClock / mf + 1) * mf, "Quantize BATTUTA: il REC aspetta la battuta");
+  RunUntil(recAt);
+  Check(!IsRec(0), "il REC non e ancora partito");
+  RunSilence(1);
+  Check(IsRec(0), "il REC parte sulla battuta");
+  ChannelRec(0);
+
+  // ---------------------------------------- 22: count-in before a recording
+  ResetSession();
+  AlignBar();
+  g_countInRec.store(1);
+  const unsigned long long cinStart = Clock();
+  ChannelRec(0);
+  Check(PendingOf(0) == static_cast<int>(LooperMode::REC), "count-in: il take e atteso");
+  Check(g_countInUntil.load() == cinStart + mf, "count-in: una misura di click");
+  Check(!IsRec(0), "count-in: la registrazione non e ancora iniziata");
+
+  float loudest = 0.0f;
+  int clicked = 0;
+  int bursts = 0;
+  bool inClick = false;
+  int silentRun = 0;
+  for (unsigned long long f = Clock(); f < cinStart + mf; ++f) {
+    const float o = Block(0.0f);
+    const bool loud = std::fabs(o) > 1e-4f;
+    if (loud) {
+      ++clicked;
+      if (!inClick) ++bursts;
+      inClick = true;
+      silentRun = 0;
+    } else if (++silentRun > static_cast<int>(bf / 2)) {
+      inClick = false;   // a new burst needs half a beat of silence first
+    }
+    if (std::fabs(o) > std::fabs(loudest)) loudest = o;
+  }
+  Check(std::fabs(loudest) > 0.05f, "count-in: l'uscita porta il click");
+  Check(bursts == static_cast<int>(g_beatNum.load()),
+        "count-in: un click per ogni battuta della misura");
+  Check(clicked > 0 && clicked < static_cast<int>(mf / 2),
+        "count-in: il click e un burst corto, non un tono continuo");
+  Check(LenOf(0) == 0, "count-in: niente finisce nel loop");
+  RunSilence(1);
+  Check(IsRec(0) && g_countInUntil.load() == 0, "finito il count-in parte il REC");
+  Check(LenOf(0) == 1, "il callback che avvia il REC scrive gia il primo frame");
+  RunSilence(static_cast<int>(mf) - 1);
+  Check(LenOf(0) == mf, "dopo il count-in il take riempie la misura");
+  ChannelRec(0);
+  Check(g_gridMeasures.load() == 1, "il take chiuso dopo il count-in fissa la griglia");
+
+  // A count-in is skipped while something is already playing
+  ResetSession();
+  AlignBar();
+  g_countInRec.store(1);
+  Record(1, mf);
+  Check(IsPlay(1), "ch2 suona");
+  g_mixer.ch[0].measure.store(kMeasureAuto, std::memory_order_relaxed);
+  ChannelRec(0);
+  Check(g_countInUntil.load() == 0, "count-in saltato: qualcosa gira gia");
+  Check(IsRec(0), "ch1 registra subito");
+  ChannelRec(0);
+
+  // Count-in for PLAY as well
+  ResetSession();
+  AlignBar();
+  Record(0, mf);
+  ChannelStop(0);
+  g_countInPlay.store(1);
+  const unsigned long long playPress = Clock();
+  ChannelPlay(0);
+  Check(PendingOf(0) == static_cast<int>(LooperMode::PLAY), "count-in anche per PLAY");
+  Check(g_countInUntil.load() == playPress + mf, "una misura di click prima del PLAY");
+  RunUntil(playPress + mf);
+  Check(!IsPlay(0), "il click finisce sulla battuta: il loop deve ancora partire");
+  RunSilence(1);
+  Check(IsPlay(0) && PendingOf(0) < 0, "dopo il count-in il loop parte");
+  Check(!IsDub(0), "il count-in non registra nulla");
+
+  // --------------------------------- 23: tempo moves the grid, not the loops
+  ResetSession();
+  AlignBar();
+  Record(0, mf);
+  Check(g_gridMeasures.load() == 1 && g_loopFrames.load() == mf, "griglia a 120 BPM");
+  g_tempo.store(240.0);
+  RecomputeSessionGrid();
+  Check(g_loopFrames.load() == mf / 2, "a 240 BPM la misura vale 4800 frame");
+  Check(g_gridMeasures.load() == 1, "il numero di misure non cambia");
+  Check(LenOf(0) == mf, "i loop registrati restano come sono");
+  g_tempo.store(60.0);
+  RecomputeSessionGrid();
+  Check(g_loopFrames.load() == 2 * mf, "a 60 BPM la misura vale 19200 frame");
+
+  // ------------------------------------- 24: the time signature moves the grid
+  ResetSession();
+  AlignBar();
+  Record(0, mf);
+  g_beatNum.store(2);
+  g_beatDen.store(4);   // 2/4: half a bar at the same tempo
+  RecomputeSessionGrid();
+  Check(MF() == mf / 2, "in 2/4 una misura vale meta");
+  Check(g_loopFrames.load() == mf / 2, "la griglia segue il nuovo Beat");
+  Check(LenOf(0) == mf, "il loop resta della sua lunghezza reale");
+
+  // ------------------------ 25: an eighth-note meter uses the same beat math
+  ResetSession();
+  g_beatNum.store(6);
+  g_beatDen.store(8);   // 6/8 = three quarters of a 4/4 bar
+  Check(MF() == static_cast<unsigned>(mf * 0.75), "6/8 a 120 BPM = 7200 frame");
+  Check(BF() == static_cast<unsigned>(mf * 0.75) / 6, "6/8: un beat = 1200 frame");
+
+  // ------------- 26: a fixed loop length is a setting, not a captured grid
+  ResetSession();
+  g_loopLenPref = 2;  // what "Misure del loop = 2" stores in the ini
+  ClearSessionGrid();
+  Check(g_gridMeasures.load() == 2, "la lunghezza fissa sopravvive a un clear");
+  Check(g_loopFrames.load() == 2 * MF(), "la griglia fissa resta espressa in frame");
+
+  AlignBar();
+  Record(0, 2 * MF());
+  Check(LenOf(0) == 2 * MF(), "il take si chiude alla lunghezza fissa");
+  ChannelClear(0);
+  Check(g_gridMeasures.load() == 2 && g_loopFrames.load() == 2 * MF(),
+        "cancellato l'ultimo loop la lunghezza fissa rimane");
+
+  ResetSession();
+  Check(g_gridMeasures.load() == 0 && g_loopFrames.load() == 0,
+        "AUTO resta senza griglia finche un take non la definisce");
+
+  std::printf("\n");
+  if (g_failures == 0) std::printf("TUTTI I TEST PASSATI\n");
+  else std::printf("%d FALLIMENTI\n", g_failures);
+  return g_failures == 0 ? 0 : 1;
+}

@@ -32,3 +32,6 @@ cindylooper.ini
 *.ncb
 *.sdf
 *.opensdf
+
+# Test outputs (screenshots, compiled harness)
+/tests/out/

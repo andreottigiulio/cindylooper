@@ -43,6 +43,11 @@
 
 #include "json.h"          // minimal project.json reader (import)
 
+// The SDK dereferences this global inside ASIOExit() to close the current
+// driver. It stays null unless the host publishes its driver-list object,
+// which made every driver reload fault with a null 'this'.
+extern AsioDrivers* asioDrivers;
+
 namespace {
 
 // ---------------------------------------------------------------- constants
@@ -51,6 +56,7 @@ constexpr const char* kOptClass = "CindyLooperOptions";
 constexpr const char* kMeterClass = "CindyLooperMeter";
 constexpr const char* kAppTitle = "CindyLooper";
 constexpr const char* kIniSectionAudio = "Audio";
+constexpr const char* kIniSectionTiming = "Timing";
 constexpr UINT kMsgUnloadSelectedDriver = WM_APP + 121;
 constexpr UINT kMsgUnloadDriverFromOk = WM_APP + 122;
 
@@ -74,6 +80,14 @@ enum : int {
   IDC_BTN_OK      = 2010,
   IDC_CMB_REFRESH = 2011,
   IDC_BTN_ASIO4ALL = 2012,
+  IDC_CMB_TEMPO    = 2013,
+  IDC_BTN_TAP      = 2014,
+  IDC_CMB_BEAT     = 2015,
+  IDC_CMB_LOOPLEN  = 2016,
+  IDC_CMB_QUANTIZE = 2017,
+  IDC_CMB_CIN_REC  = 2018,
+  IDC_CMB_CIN_PLAY = 2019,
+  IDC_CMB_MEASURE_BASE = 2020,   // one per mixer channel: base + channel
 
   // One control block per mixer channel index (base + channel).
   IDC_CH_REC_BASE    = 3000,
@@ -96,6 +110,19 @@ enum class LooperMode { STOPPED, REC, PLAY, OVERDUB };
 
 constexpr double kRates[] = { 44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0 };
 constexpr int    kNumRates    = static_cast<int>(sizeof(kRates) / sizeof(kRates[0]));
+// The time signatures the RC-505 offers as Beat: beats per measure, and the
+// note that carries the beat (4 = quarter, 8 = eighth).
+constexpr int kBeats[][2] = { {2,4}, {3,4}, {4,4}, {5,4}, {6,4}, {7,4},
+                              {5,8}, {6,8}, {7,8}, {8,8}, {9,8}, {10,8},
+                              {11,8}, {12,8}, {13,8}, {14,8}, {15,8} };
+constexpr int kNumBeats = static_cast<int>(sizeof(kBeats) / sizeof(kBeats[0]));
+constexpr double kTempoMin = 40.0;
+constexpr double kTempoMax = 250.0;
+// The RC-505 "Measure" of a track: AUTO follows the session grid, FREE records
+// as long as the player wants, 1..32 closes the take after that many measures.
+constexpr int kMeasureAuto = -2;
+constexpr int kMeasureFree = -1;
+constexpr int kMaxGridMeasures = 32;
 constexpr int    kMaxDrivers  = 64;
 constexpr int    kAsioNameLen = 32;   // asiolist stores driver names in char[32]
 
@@ -242,6 +269,18 @@ struct MixerChannel {
   std::atomic<int>      peakMilli{0};     // peak since the last UI meter poll
   std::atomic<int>      endMode{0};       // at grid end: 0 = PLAY, 1 = OVERDUB
   std::atomic<int>      takeVersion{0};   // 1 after the first take, +1 per take
+  // RC-505 "Measure" of the track: kMeasureAuto follows the session, kMeasureFree
+  // records as long as the player wants, 1..32 closes the take by itself after
+  // that many measures. UI writes it between takes.
+  std::atomic<int>      measure{kMeasureAuto};
+  // Frames the take in course must not pass: 0 = session grid or buffer.
+  // Written by the UI thread when the take starts, read by the callback.
+  std::atomic<unsigned> recLimitFrames{0};
+  // Quantized start: the mode to switch to and the clock frame it happens on.
+  // The callback owns the transition because only it knows when the boundary
+  // arrives; -1 means nothing is pending.
+  std::atomic<int>                  pendingMode{-1};
+  std::atomic<unsigned long long>   pendingAt{0};
 
   // UI thread only: undo/redo history. undoStack holds the states before the
   // live one (newest last), redoStack the states undone away (nearest last).
@@ -351,22 +390,112 @@ std::atomic<int>   g_masterPeakMilli{0};
 HWND g_masterSlider = nullptr;
 HWND g_masterMeter  = nullptr;
 
-// Session timing: the first loop that finishes recording fixes the maximum
-// length in frames for every later one, which then stops on it and goes to
-// play. Frames are only meaningful with the rate they were captured at, so a
-// rate change drops the grid.
-std::atomic<unsigned> g_loopFrames{0};
+// Session timing, the way the RC-505 describes it: one master tempo and one
+// time signature for the whole session, and every loop length expressed in
+// measures of that tempo. The frame cap the audio thread works with is derived
+// from the measure count, so changing tempo or meter moves the cap without
+// touching a single recorded loop. Frames are only meaningful with the rate
+// they were captured at, so a rate change drops the grid.
+std::atomic<double> g_tempo{120.0};      // 40.0..250.0 BPM, one decimal
+std::atomic<int>    g_beatNum{4};        // beats per measure, 2..15
+std::atomic<int>    g_beatDen{4};        // 4 = quarter beat, 8 = eighth beat
+std::atomic<int>    g_gridMeasures{0};   // session length in measures, 0 = none
+std::atomic<unsigned> g_loopFrames{0};   // derived: g_gridMeasures * measure frames
 std::atomic<double>   g_loopRate{0.0};
+// "Misure del loop" as the user chose it: 0 = AUTO, the first finished take
+// claims the grid; N > 0 = a fixed length that stays across clears and restarts.
+int g_loopLenPref = 0;
+// Play:Quantize (0 = REC END, 1 = MEASURE, 2 = BEAT) and the two count-ins
+// (0 = OFF, 1 = one measure). Rhythm:Rec/Play Count on the RC-505.
+std::atomic<int> g_quantize{1};
+std::atomic<int> g_countInRec{0};
+std::atomic<int> g_countInPlay{0};
+// Frames of the audio clock; the callback owns it and the UI only reads it to
+// schedule a quantized start or a count-in.
+std::atomic<unsigned long long> g_streamFrames{0};
+std::atomic<unsigned long long> g_countInUntil{0};
 
-// The first finished loop claims the session timing; later loops keep it.
+// Count-in click generator state. The ASIO thread is the only one that touches
+// it, so no atomics and no locks are needed; `seen` notices a new count-in.
+struct ClickState {
+  unsigned long long seen = 0;        // g_countInUntil the state was built for
+  unsigned long long nextBeat = 0;    // clock frame the next click starts on
+  int                beatIndex = 0;   // beats since the count-in began
+  float              env = 0.0f;      // click amplitude still to render
+  double             phase = 0.0;     // oscillator phase of the click in progress
+};
+ClickState g_click;
+
+// Measure setting of each channel slot, kept even while the strip does not
+// exist yet, so a channel added after a restart recovers its own value.
+// 0 means "never set" and behaves as AUTO.
+int g_measurePref[kMaxMixerChannels] = {};
+
+// Frames of one measure: beats per measure, each one worth 4/denominator of a
+// minute at the given tempo. Zero when any input is unusable.
+double MeasureFrames(double rate, double tempo, int num, int den)
+{
+  if (rate <= 0.0 || tempo <= 0.0 || num <= 0 || den <= 0) return 0.0;
+  return (60.0 / tempo) * num * (4.0 / den) * rate;
+}
+
+double SessionMeasureFrames(double rate)
+{
+  return MeasureFrames(rate, g_tempo.load(std::memory_order_relaxed),
+                       g_beatNum.load(std::memory_order_relaxed),
+                       g_beatDen.load(std::memory_order_relaxed));
+}
+
+// One beat: the count-in click lands on these.
+double SessionBeatFrames(double rate)
+{
+  const double mf = SessionMeasureFrames(rate);
+  const int num = g_beatNum.load(std::memory_order_relaxed);
+  return (mf > 0.0 && num > 0) ? mf / num : 0.0;
+}
+
+// Rebuilds the frame cap from the measure count; call after anything the grid
+// depends on changed (measures, tempo, meter, rate).
+void RecomputeSessionGrid()
+{
+  const int measures = g_gridMeasures.load(std::memory_order_relaxed);
+  const double rate = g_loopRate.load(std::memory_order_relaxed);
+  if (measures <= 0 || rate <= 0.0) {
+    g_loopFrames.store(0, std::memory_order_relaxed);
+    return;
+  }
+  const double mf = SessionMeasureFrames(rate);
+  g_loopFrames.store(mf > 0.0 ? static_cast<unsigned>(std::llround(measures * mf)) : 0u,
+                     std::memory_order_relaxed);
+}
+
+double SessionRate();
+
+void ClearSessionGrid()
+{
+  // A fixed loop length is a setting, not a captured grid: it comes back.
+  const int fixed = g_loopLenPref;
+  g_gridMeasures.store(fixed, std::memory_order_relaxed);
+  g_loopRate.store(fixed > 0 ? SessionRate() : 0.0, std::memory_order_relaxed);
+  RecomputeSessionGrid();
+}
+
+// The first finished loop claims the session timing, rounded up to a whole
+// number of measures (Loop Length AUTO); later loops keep it.
 void ClaimLoopGrid(unsigned frames, double rate)
 {
   if (frames == 0 || rate <= 0.0) return;
-  if (g_loopFrames.load(std::memory_order_relaxed) != 0) return;
-  g_loopFrames.store(frames, std::memory_order_relaxed);
+  if (g_gridMeasures.load(std::memory_order_relaxed) != 0) return;
+  const double mf = SessionMeasureFrames(rate);
+  int measures = mf > 0.0 ? static_cast<int>(std::ceil(frames / mf)) : 0;
+  if (measures < 1) measures = 1;
+  if (measures > kMaxGridMeasures) measures = kMaxGridMeasures;
+  g_gridMeasures.store(measures, std::memory_order_relaxed);
   g_loopRate.store(rate, std::memory_order_relaxed);
+  RecomputeSessionGrid();
 }
-AsioDrivers* g_drivers = nullptr;   // our own instance; no SDK global needed
+AsioDrivers* g_drivers = nullptr;   // created on demand, published as asioDrivers
+
 std::atomic<bool>          g_resetRequested{false};
 std::atomic<StreamParams*> g_active{nullptr};
 ASIOCallbacks g_callbacks{};
@@ -401,7 +530,10 @@ struct SavedSettings {
 // Lazily creates and returns the ASIO driver-list helper object.
 AsioDrivers* EnsureAsioDrivers()
 {
-  if (!g_drivers) g_drivers = new AsioDrivers();
+  if (!g_drivers) {
+    g_drivers = new AsioDrivers();
+    asioDrivers = g_drivers;  // ASIOExit() unloads the driver through this
+  }
   return g_drivers;
 }
 
@@ -420,6 +552,19 @@ void OpenOptions();
 void SaveSettings();
 void OfferAsio4AllInstall(HWND parent);
 void StartAsio4AllInstall(HWND parent);
+
+// Session timing helpers: the grid math lives with the state, the strip and
+// status refreshes are needed by both the command paths and the dialogs.
+double SessionRate();
+unsigned TakeFrameLimit(const MixerChannel& ch, double rate);
+void CancelPendingStart(MixerChannel& ch);
+void StartChannelMode(MixerChannel& ch, int mode, bool recording);
+void QuantizeTakeEnd(MixerChannel& ch);
+void UpdateChannelStrip(int idx);
+void UpdateChannelStrips();
+void UpdateLoopInfo();
+void SaveTimingSettings();
+void RecomputeSessionGrid();
 
 void InitIniPath()
 {
@@ -496,6 +641,12 @@ bool RestoreSavedSettings()
   if (!LoadDriver(saved.driverName, g_main)) return false;
 
   ApplySavedSettingsToDriver(saved);
+  // Measures only mean frames once the sample rate is real: the timing was
+  // restored before the driver existed, so re-anchor the fixed grid here.
+  if (g_loopLenPref > 0) {
+    g_loopRate.store(SessionRate(), std::memory_order_relaxed);
+    RecomputeSessionGrid();
+  }
   UpdateToggleText();
   UpdateStatus();
   return true;
@@ -519,6 +670,89 @@ void SaveSettings()
 
   std::sprintf(value, "%ld", g_drv.bufferSize);
   WritePrivateProfileStringA(kIniSectionAudio, "BufferSize", value, g_iniPath);
+}
+
+// The timing belongs to the phrase memory, not to the audio driver, so it is
+// stored in its own section and survives a driver or sample-rate change.
+void SaveTimingSettings()
+{
+  if (!g_iniPath[0]) return;
+  char value[64];
+
+  std::sprintf(value, "%.1f", g_tempo.load(std::memory_order_relaxed));
+  WritePrivateProfileStringA(kIniSectionTiming, "Bpm", value, g_iniPath);
+  std::sprintf(value, "%d", g_beatNum.load(std::memory_order_relaxed));
+  WritePrivateProfileStringA(kIniSectionTiming, "BeatNumerator", value, g_iniPath);
+  std::sprintf(value, "%d", g_beatDen.load(std::memory_order_relaxed));
+  WritePrivateProfileStringA(kIniSectionTiming, "BeatDenominator", value, g_iniPath);
+  std::sprintf(value, "%d", g_loopLenPref);
+  WritePrivateProfileStringA(kIniSectionTiming, "LoopMeasures", value, g_iniPath);
+  std::sprintf(value, "%d", g_quantize.load(std::memory_order_relaxed));
+  WritePrivateProfileStringA(kIniSectionTiming, "Quantize", value, g_iniPath);
+  std::sprintf(value, "%d", g_countInRec.load(std::memory_order_relaxed));
+  WritePrivateProfileStringA(kIniSectionTiming, "CountInRec", value, g_iniPath);
+  std::sprintf(value, "%d", g_countInPlay.load(std::memory_order_relaxed));
+  WritePrivateProfileStringA(kIniSectionTiming, "CountInPlay", value, g_iniPath);
+
+  const int channels = g_mixer.count.load(std::memory_order_acquire);
+  for (int i = 0; i < channels && i < kMaxMixerChannels; ++i)
+    g_measurePref[i] = g_mixer.ch[i].measure.load(std::memory_order_relaxed);
+  for (int i = 0; i < kMaxMixerChannels; ++i) {
+    char key[24];
+    std::sprintf(key, "Channel%dMeasures", i + 1);
+    std::sprintf(value, "%d", g_measurePref[i] ? g_measurePref[i] : kMeasureAuto);
+    WritePrivateProfileStringA(kIniSectionTiming, key, value, g_iniPath);
+  }
+}
+
+// Restores the timing, dropping anything out of range back to the defaults.
+void LoadTimingSettings()
+{
+  if (!g_iniPath[0]) return;
+
+  char text[32];
+  GetPrivateProfileStringA(kIniSectionTiming, "Bpm", "120.0", text, sizeof(text), g_iniPath);
+  const double bpm = std::strtod(text, nullptr);
+  if (bpm >= kTempoMin && bpm <= kTempoMax)
+    g_tempo.store(std::round(bpm * 10.0) / 10.0);
+
+  GetPrivateProfileStringA(kIniSectionTiming, "BeatNumerator", "4", text, sizeof(text), g_iniPath);
+  const int num = std::atoi(text);
+  GetPrivateProfileStringA(kIniSectionTiming, "BeatDenominator", "4", text, sizeof(text), g_iniPath);
+  const int den = std::atoi(text);
+  for (int i = 0; i < kNumBeats; ++i) {
+    if (kBeats[i][0] == num && kBeats[i][1] == den) {
+      g_beatNum.store(num);
+      g_beatDen.store(den);
+      break;
+    }
+  }
+
+  const int measures = GetPrivateProfileIntA(kIniSectionTiming, "LoopMeasures", 0, g_iniPath);
+  if (measures >= 0 && measures <= kMaxGridMeasures) {
+    g_loopLenPref = measures;
+    g_gridMeasures.store(measures);
+    g_loopRate.store(measures > 0 ? SessionRate() : 0.0, std::memory_order_relaxed);
+  }
+
+  g_quantize.store(GetPrivateProfileIntA(kIniSectionTiming, "Quantize", 1, g_iniPath));
+  if (g_quantize.load(std::memory_order_relaxed) < 0 || g_quantize.load(std::memory_order_relaxed) > 2)
+    g_quantize.store(1);
+  g_countInRec.store(GetPrivateProfileIntA(kIniSectionTiming, "CountInRec", 0, g_iniPath) ? 1 : 0);
+  g_countInPlay.store(GetPrivateProfileIntA(kIniSectionTiming, "CountInPlay", 0, g_iniPath) ? 1 : 0);
+
+  const int channels = g_mixer.count.load(std::memory_order_acquire);
+  for (int i = 0; i < kMaxMixerChannels; ++i) {
+    char key[24];
+    std::sprintf(key, "Channel%dMeasures", i + 1);
+    char value[16];
+    GetPrivateProfileStringA(kIniSectionTiming, key, "-2", value, sizeof(value), g_iniPath);
+    const int m = std::atoi(value);
+    if (m != kMeasureAuto && m != kMeasureFree && !(m >= 1 && m <= kMaxGridMeasures)) continue;
+    g_measurePref[i] = m;
+    if (i < channels) g_mixer.ch[i].measure.store(m, std::memory_order_relaxed);
+  }
+  RecomputeSessionGrid();
 }
 
 // Reads the saved indicator refresh; values outside the offered set fall back.
@@ -698,6 +932,22 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
   int n = g_mixer.count.load(std::memory_order_acquire);
   if (n > kMaxMixerChannels) n = kMaxMixerChannels;
 
+  // The audio clock is what knows when a measure or beat boundary arrives, so
+  // a quantized start or a count-in is parked by the UI and fired here.
+  const unsigned long long clock = g_streamFrames.load(std::memory_order_relaxed);
+  for (int c = 0; c < n; ++c) {
+    MixerChannel& ch = g_mixer.ch[c];
+    const int pending = ch.pendingMode.load(std::memory_order_acquire);
+    if (pending < 0) continue;
+    if (clock < ch.pendingAt.load(std::memory_order_relaxed)) continue;
+    ch.pendingMode.store(-1, std::memory_order_release);
+    ch.mode.store(pending, std::memory_order_release);
+    // The take it was waiting for has started: the count-in is over.
+    if (g_countInUntil.load(std::memory_order_relaxed) <=
+        ch.pendingAt.load(std::memory_order_relaxed))
+      g_countInUntil.store(0, std::memory_order_relaxed);
+  }
+
   // Snapshot the modes once so a UI transition cannot split a callback.
   int modes[kMaxMixerChannels];
   for (int c = 0; c < n; ++c)
@@ -713,7 +963,11 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
     if (!data) continue;
     const unsigned maxFrames = ch.maxFrames.load(std::memory_order_relaxed);
     const unsigned grid = g_loopFrames.load(std::memory_order_relaxed);
-    unsigned limit = (grid && grid < maxFrames) ? grid : maxFrames;
+    // A channel with a fixed Measure stops on its own length; AUTO stops on the
+    // session grid, FREE only on the buffer.
+    const unsigned cap = ch.recLimitFrames.load(std::memory_order_relaxed);
+    unsigned limit = cap ? (cap < maxFrames ? cap : maxFrames)
+                         : ((grid && grid < maxFrames) ? grid : maxFrames);
     unsigned pos = ch.recordPos.load(std::memory_order_relaxed);
     if (pos < limit) {
       int milli = ch.peakMilli.load(std::memory_order_relaxed);
@@ -781,6 +1035,47 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
     ch.playPos.store(pos, std::memory_order_relaxed);
   }
 
+  // Count-in: one measure of click before the take starts. The RC-505 counts
+  // in with the rhythm sound; until the rhythm engine exists this is an
+  // internal click, a short burst on every beat with an accent on the first.
+  // It goes to the output only and is never written into a loop.
+  const unsigned long long countInEnd = g_countInUntil.load(std::memory_order_relaxed);
+  if (countInEnd > clock) {
+    const double rate = g_drv.srCurrent.load(std::memory_order_relaxed);
+    const double bf = SessionBeatFrames(rate);
+    if (g_click.seen != countInEnd) {
+      g_click.seen = countInEnd;
+      g_click.nextBeat = clock;
+      g_click.beatIndex = 0;
+      g_click.env = 0.0f;
+      g_click.phase = 0.0;
+    }
+    if (bf > 0.0 && rate > 0.0) {
+      const unsigned long long beatFrames = static_cast<unsigned long long>(bf);
+      const int num = g_beatNum.load(std::memory_order_relaxed);
+      // ~30 ms decay, so the click stays short at any tempo.
+      const float decay = static_cast<float>(std::exp(std::log(0.001) / (0.03 * rate)));
+      for (long i = 0; i < p->frames; ++i) {
+        const unsigned long long f = clock + static_cast<unsigned long long>(i);
+        if (beatFrames && f >= g_click.nextBeat) {
+          g_click.env = (num > 0 && g_click.beatIndex % num == 0) ? 0.5f : 0.3f;
+          g_click.phase = 0.0;
+          ++g_click.beatIndex;
+          g_click.nextBeat = f + beatFrames;
+        }
+        if (g_click.env > 0.002f) {
+          mix[i] += static_cast<double>(std::sin(g_click.phase * 2.0 * 3.14159265358979) *
+                                         g_click.env);
+          g_click.phase += 1000.0 / rate;      // 1 kHz burst
+          if (g_click.phase > 1.0) g_click.phase -= 1.0;
+          g_click.env *= decay;
+        }
+      }
+    }
+  } else {
+    g_click.env = 0.0f;
+  }
+
   // Master gain, then the output meter peak of what actually goes to the bus.
   const double master = g_masterGain.load(std::memory_order_relaxed);
   int milli = g_masterPeakMilli.load(std::memory_order_relaxed);
@@ -791,6 +1086,8 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
     WriteSample(dst + i * wOut, p->outType, out);
   }
   g_masterPeakMilli.store(milli, std::memory_order_relaxed);
+  g_streamFrames.store(clock + static_cast<unsigned long long>(p->frames),
+                       std::memory_order_relaxed);
   ASIOOutputReady();
 }
 
@@ -1064,6 +1361,122 @@ void FillRefreshCombo(HWND h)
   SelectComboItemByData(h, g_meterRefreshMs);
 }
 
+// Tempo is typed as well as picked, so the list is a set of suggestions and the
+// current value is put in the edit field verbatim.
+void FillTempoCombo(HWND h)
+{
+  const double tempo = g_tempo.load(std::memory_order_relaxed);
+  g_optionsUiSyncInProgress = true;
+  SendMessageA(h, CB_RESETCONTENT, 0, 0);
+  for (double v = 40.0; v <= 250.0; v += 10.0) {
+    char label[32];
+    std::sprintf(label, "%.1f", v);
+    SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+  }
+  char current[32];
+  std::sprintf(current, "%.1f", tempo);
+  SendMessageA(h, CB_SETCURSEL, -1, 0);
+  SetWindowTextA(h, current);
+  g_optionsUiSyncInProgress = false;
+}
+
+void FillBeatCombo(HWND h)
+{
+  SendMessageA(h, CB_RESETCONTENT, 0, 0);
+  for (int i = 0; i < kNumBeats; ++i) {
+    char label[16];
+    std::sprintf(label, "%d/%d", kBeats[i][0], kBeats[i][1]);
+    SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+  }
+  int sel = 0;
+  const int num = g_beatNum.load(std::memory_order_relaxed);
+  const int den = g_beatDen.load(std::memory_order_relaxed);
+  for (int i = 0; i < kNumBeats; ++i)
+    if (kBeats[i][0] == num && kBeats[i][1] == den) sel = i;
+  SendMessageA(h, CB_SETCURSEL, sel, 0);
+}
+
+// One entry per measure count: 0 means AUTO, the session follows the first take.
+void FillMeasureChoices(HWND h, int selected, bool withFree)
+{
+  SendMessageA(h, CB_RESETCONTENT, 0, 0);
+  LRESULT idx = SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("AUTO"));
+  SendMessageA(h, CB_SETITEMDATA, idx, 0);
+  if (withFree) {
+    idx = SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("FREE"));
+    SendMessageA(h, CB_SETITEMDATA, idx, static_cast<LPARAM>(kMeasureFree));
+  }
+  for (int m = 1; m <= kMaxGridMeasures; ++m) {
+    char label[16];
+    std::sprintf(label, "%d", m);
+    idx = SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+    SendMessageA(h, CB_SETITEMDATA, idx, static_cast<LPARAM>(m));
+  }
+  SelectComboItemByData(h, selected);
+}
+
+void FillLoopLengthCombo(HWND h)
+{
+  FillMeasureChoices(h, g_loopLenPref, false);
+}
+
+// The measure setting of one channel: AUTO follows the session, FREE records
+// without a grid, a number closes the take by itself.
+void FillChannelMeasureCombo(HWND h, int idx)
+{
+  const int m = g_mixer.ch[idx].measure.load(std::memory_order_relaxed);
+  FillMeasureChoices(h, m == kMeasureAuto ? 0 : m, true);
+}
+
+void FillQuantizeCombo(HWND h)
+{
+  static const char* kLabels[3] = { "REC END", "MISURA", "BATTUTA" };
+  SendMessageA(h, CB_RESETCONTENT, 0, 0);
+  for (int i = 0; i < 3; ++i) {
+    LRESULT idx = SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(kLabels[i]));
+    SendMessageA(h, CB_SETITEMDATA, idx, static_cast<LPARAM>(i));
+  }
+  SelectComboItemByData(h, g_quantize.load(std::memory_order_relaxed));
+}
+
+void FillCountInCombo(HWND h, int value)
+{
+  SendMessageA(h, CB_RESETCONTENT, 0, 0);
+  LRESULT idx = SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("OFF"));
+  SendMessageA(h, CB_SETITEMDATA, idx, 0);
+  idx = SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("1 MISURA"));
+  SendMessageA(h, CB_SETITEMDATA, idx, 1);
+  SelectComboItemByData(h, value);
+}
+
+// TAP TEMPO: the RC-505 takes the average of the recent taps. The last eight
+// intervals are kept, so a change of groove is picked up quickly.
+unsigned long long g_tapTimes[8] = {};
+int g_tapCount = 0;
+int g_tapIndex = 0;
+
+double TapTempo()
+{
+  const unsigned long long now = GetTickCount64();
+  if (g_tapCount > 0) {
+    const unsigned long long last = g_tapTimes[(g_tapIndex + 7) % 8];
+    // A tap after a long pause starts the sequence again: the pause is not a
+    // tempo, and the player is choosing the beat, not measuring silence.
+    if (now > last + 2500) g_tapCount = 0;
+  }
+  g_tapTimes[g_tapIndex] = now;
+  g_tapIndex = (g_tapIndex + 1) % 8;
+  if (g_tapCount < 8) ++g_tapCount;
+  if (g_tapCount < 2) return 0.0;
+
+  const int oldest = (g_tapIndex - g_tapCount + 8) % 8;
+  const double span = static_cast<double>(now - g_tapTimes[oldest]);
+  if (span <= 0.0) return 0.0;
+  const double bpm = 60000.0 * (g_tapCount - 1) / span;
+  if (bpm < kTempoMin || bpm > kTempoMax) return 0.0;
+  return std::round(bpm * 10.0) / 10.0;
+}
+
 // Refreshes the driver list combobox and auto-loads the first driver if needed.
 void FillDriverCombo(HWND h)
 {
@@ -1094,6 +1507,27 @@ void RefreshOptionsControls()
   FillRateCombo(GetDlgItem(g_opts, IDC_CMB_RATE));
   FillBufferCombo(GetDlgItem(g_opts, IDC_CMB_BUFFER));
   FillRefreshCombo(GetDlgItem(g_opts, IDC_CMB_REFRESH));
+  FillTempoCombo(GetDlgItem(g_opts, IDC_CMB_TEMPO));
+  FillBeatCombo(GetDlgItem(g_opts, IDC_CMB_BEAT));
+  FillLoopLengthCombo(GetDlgItem(g_opts, IDC_CMB_LOOPLEN));
+  FillQuantizeCombo(GetDlgItem(g_opts, IDC_CMB_QUANTIZE));
+  FillCountInCombo(GetDlgItem(g_opts, IDC_CMB_CIN_REC),
+                   g_countInRec.load(std::memory_order_relaxed));
+  FillCountInCombo(GetDlgItem(g_opts, IDC_CMB_CIN_PLAY),
+                   g_countInPlay.load(std::memory_order_relaxed));
+  // One measure combo per channel that exists; strips can be added later, so
+  // the list is rebuilt on every refresh.
+  const int channels = g_mixer.count.load(std::memory_order_acquire);
+  for (int i = 0; i < kMaxMixerChannels; ++i) {
+    HWND cmb = GetDlgItem(g_opts, IDC_CMB_MEASURE_BASE + i);
+    if (!cmb) continue;
+    if (i < channels) {
+      ShowWindow(cmb, SW_SHOW);
+      FillChannelMeasureCombo(cmb, i);
+    } else {
+      ShowWindow(cmb, SW_HIDE);
+    }
+  }
   // Only useful on a machine without any ASIO driver: advertising a second
   // driver on a system that already has one would be noise.
   if (HWND b = GetDlgItem(g_opts, IDC_BTN_ASIO4ALL))
@@ -1193,6 +1627,18 @@ void UpdateInfo()
   SetWindowTextA(GetDlgItem(g_opts, IDC_ST_INFO), s);
 }
 
+// Text an editable combo shows. GetWindowText on the combo itself only works
+// for the list part, which is empty when the value was typed instead of picked.
+std::string ComboEditText(HWND combo)
+{
+  if (!combo) return std::string();
+  HWND edit = GetDlgItem(combo, 1001);  // CMC_EDIT: the combo's own edit child
+  if (!edit) edit = combo;
+  char text[32] = {};
+  GetWindowTextA(edit, text, sizeof(text));
+  return std::string(text);
+}
+
 // Handles user parameter changes, stopping stream if live reconfigure is needed.
 void ParamChanged()
 {
@@ -1221,6 +1667,104 @@ void ApplyOptionsFromDialog(HWND hopts)
       WritePrivateProfileStringA(kIniSectionDisplay, "IndicatorRefreshMs", value, g_iniPath);
     }
     ApplyMeterRefresh(g_main);
+  }
+
+  // ---- session timing. Applied before the driver check so the groove can be
+  // tuned while no driver is loaded yet.
+  bool timingChanged = false;
+
+  const std::string tempoText = ComboEditText(GetDlgItem(hopts, IDC_CMB_TEMPO));
+  const double tempo = std::strtod(tempoText.c_str(), nullptr);
+  if (tempo >= kTempoMin && tempo <= kTempoMax) {
+    const double rounded = std::round(tempo * 10.0) / 10.0;
+    if (rounded != g_tempo.load(std::memory_order_relaxed)) {
+      g_tempo.store(rounded);
+      timingChanged = true;
+    }
+  }
+
+  const int beatSel = static_cast<int>(
+      SendMessageA(GetDlgItem(hopts, IDC_CMB_BEAT), CB_GETCURSEL, 0, 0));
+  if (beatSel >= 0 && beatSel < kNumBeats &&
+      (kBeats[beatSel][0] != g_beatNum.load(std::memory_order_relaxed) ||
+       kBeats[beatSel][1] != g_beatDen.load(std::memory_order_relaxed))) {
+    // Like the RC-505: the time signature is fixed once a track has content.
+    bool recorded = false;
+    const int chans = g_mixer.count.load(std::memory_order_acquire);
+    for (int i = 0; i < chans; ++i) {
+      if (g_mixer.ch[i].length.load(std::memory_order_relaxed) > 0) recorded = true;
+    }
+    if (recorded) {
+      MessageBoxA(hopts,
+                  "Il Beat non si puo cambiare dopo aver registrato un loop.\n"
+                  "Usa CLEAR su tutti i canali per tornare a modificarlo.",
+                  kAppTitle, MB_ICONINFORMATION);
+    } else {
+      g_beatNum.store(kBeats[beatSel][0]);
+      g_beatDen.store(kBeats[beatSel][1]);
+      timingChanged = true;
+    }
+  }
+
+  const int loopMeasures = static_cast<int>(
+      SelectedComboData(GetDlgItem(hopts, IDC_CMB_LOOPLEN), g_loopLenPref));
+  if (loopMeasures != g_loopLenPref) {
+    g_loopLenPref = loopMeasures;
+    if (loopMeasures <= 0) {
+      // AUTO releases the grid: the next take that ends defines it again.
+      ClearSessionGrid();
+    } else {
+      if (g_loopRate.load(std::memory_order_relaxed) <= 0.0)
+        g_loopRate.store(SessionRate(), std::memory_order_relaxed);
+      g_gridMeasures.store(loopMeasures, std::memory_order_relaxed);
+      RecomputeSessionGrid();
+    }
+    timingChanged = true;
+  }
+
+  const int quantize = static_cast<int>(
+      SelectedComboData(GetDlgItem(hopts, IDC_CMB_QUANTIZE),
+                        g_quantize.load(std::memory_order_relaxed)));
+  if (quantize >= 0 && quantize <= 2 && quantize != g_quantize.load(std::memory_order_relaxed)) {
+    g_quantize.store(quantize, std::memory_order_relaxed);
+    timingChanged = true;
+  }
+
+  const int cinRec = static_cast<int>(
+      SelectedComboData(GetDlgItem(hopts, IDC_CMB_CIN_REC),
+                        g_countInRec.load(std::memory_order_relaxed)));
+  const int cinPlay = static_cast<int>(
+      SelectedComboData(GetDlgItem(hopts, IDC_CMB_CIN_PLAY),
+                        g_countInPlay.load(std::memory_order_relaxed)));
+  if (cinRec != g_countInRec.load(std::memory_order_relaxed) ||
+      cinPlay != g_countInPlay.load(std::memory_order_relaxed)) {
+    g_countInRec.store(cinRec ? 1 : 0, std::memory_order_relaxed);
+    g_countInPlay.store(cinPlay ? 1 : 0, std::memory_order_relaxed);
+    timingChanged = true;
+  }
+
+  const int channelCount = g_mixer.count.load(std::memory_order_acquire);
+  const double streamRate = SessionRate();
+  for (int i = 0; i < channelCount; ++i) {
+    HWND cmb = GetDlgItem(hopts, IDC_CMB_MEASURE_BASE + i);
+    if (!cmb) continue;
+    const int wanted = static_cast<int>(
+        SelectedComboData(cmb, g_mixer.ch[i].measure.load(std::memory_order_relaxed)));
+    MixerChannel& ch = g_mixer.ch[i];
+    if (wanted == ch.measure.load(std::memory_order_relaxed)) continue;
+    ch.measure.store(wanted, std::memory_order_relaxed);
+    g_measurePref[i] = wanted;
+    // A take already recording follows the new length immediately.
+    if (ch.mode.load(std::memory_order_acquire) == static_cast<int>(LooperMode::REC))
+      ch.recLimitFrames.store(TakeFrameLimit(ch, streamRate), std::memory_order_relaxed);
+    timingChanged = true;
+  }
+
+  if (timingChanged) {
+    SaveTimingSettings();
+    UpdateLoopInfo();
+    UpdateChannelStrips();
+    UpdateStatus();
   }
 
   HWND hDrv = GetDlgItem(hopts, IDC_CMB_DRIVER);
@@ -1272,7 +1816,7 @@ void ShowAsioControlPanel()
 void OpenOptions()
 {
   if (!g_opts) {
-    RECT rc{0, 0, 300, 530};
+    RECT rc{0, 0, 400, 648};
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     AdjustWindowRect(&rc, style, FALSE);
     g_opts = CreateWindowExA(0, kOptClass, "Opzioni audio", style,
@@ -1281,34 +1825,73 @@ void OpenOptions()
                              g_main, nullptr, g_hInst, nullptr);
     if (!g_opts) return;
 
+    // Two columns of 170 px: driver and stream on the left, the timing
+    // parameters of the session below them, one measure combo per channel.
     AddControl(g_opts, "STATIC", "Driver ASIO (in e uscita stanno nello stesso driver):",
-               SS_LEFT, 20, 12, 260, 18, 0);
+               SS_LEFT, 20, 12, 360, 18, 0);
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               20, 32, 196, 240, IDC_CMB_DRIVER);
+               20, 32, 170, 240, IDC_CMB_DRIVER);
     AddControl(g_opts, "BUTTON", "Opzioni driver", BS_PUSHBUTTON | WS_TABSTOP,
-           218, 30, 80, 24, IDC_BTN_CONTROL_PANEL);
-    AddControl(g_opts, "STATIC", "Canale di ingresso:", SS_LEFT, 20, 68, 260, 18, 0);
+               210, 30, 170, 24, IDC_BTN_CONTROL_PANEL);
+
+    AddControl(g_opts, "STATIC", "Canale di ingresso:", SS_LEFT, 20, 68, 170, 18, 0);
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               20, 88, 260, 240, IDC_CMB_IN);
-    AddControl(g_opts, "STATIC", "Canale di uscita:", SS_LEFT, 20, 124, 260, 18, 0);
+               20, 88, 170, 240, IDC_CMB_IN);
+    AddControl(g_opts, "STATIC", "Canale di uscita:", SS_LEFT, 210, 68, 170, 18, 0);
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               20, 144, 260, 240, IDC_CMB_OUT);
-    AddControl(g_opts, "STATIC", "Frequenza di campionamento:", SS_LEFT, 20, 180, 260, 18, 0);
+               210, 88, 170, 240, IDC_CMB_OUT);
+
+    AddControl(g_opts, "STATIC", "Frequenza di campionamento:", SS_LEFT, 20, 124, 170, 18, 0);
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               20, 200, 260, 240, IDC_CMB_RATE);
-    AddControl(g_opts, "STATIC", "Buffer (latenza):", SS_LEFT, 20, 236, 260, 18, 0);
+               20, 144, 170, 240, IDC_CMB_RATE);
+    AddControl(g_opts, "STATIC", "Buffer (latenza):", SS_LEFT, 210, 124, 170, 18, 0);
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               20, 256, 260, 240, IDC_CMB_BUFFER);
-    AddControl(g_opts, "STATIC", "Aggiornamento indicatori:", SS_LEFT, 20, 292, 260, 18, 0);
+               210, 144, 170, 240, IDC_CMB_BUFFER);
+
+    AddControl(g_opts, "STATIC", "Aggiornamento indicatori:", SS_LEFT, 20, 180, 170, 18, 0);
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               20, 312, 120, 200, IDC_CMB_REFRESH);
+               20, 200, 170, 200, IDC_CMB_REFRESH);
     AddControl(g_opts, "BUTTON", "Installa ASIO4ALL", BS_PUSHBUTTON | WS_TABSTOP,
-               150, 312, 130, 24, IDC_BTN_ASIO4ALL);
-    AddControl(g_opts, "STATIC", "", SS_LEFT | WS_BORDER, 20, 348, 260, 130, IDC_ST_INFO);
+               210, 200, 170, 24, IDC_BTN_ASIO4ALL);
+
+    AddControl(g_opts, "STATIC", "Tempo (BPM):", SS_LEFT, 20, 236, 170, 18, 0);
+    AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP,
+               20, 256, 100, 240, IDC_CMB_TEMPO);
+    AddControl(g_opts, "BUTTON", "TAP", BS_PUSHBUTTON | WS_TABSTOP,
+               130, 255, 60, 26, IDC_BTN_TAP);
+    AddControl(g_opts, "STATIC", "Indicazione tempo (Beat):", SS_LEFT, 210, 236, 170, 18, 0);
+    AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+               210, 256, 170, 240, IDC_CMB_BEAT);
+
+    AddControl(g_opts, "STATIC", "Misure del loop:", SS_LEFT, 20, 292, 170, 18, 0);
+    AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+               20, 312, 100, 240, IDC_CMB_LOOPLEN);
+    AddControl(g_opts, "STATIC", "Quantize:", SS_LEFT, 210, 292, 170, 18, 0);
+    AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+               210, 312, 170, 200, IDC_CMB_QUANTIZE);
+
+    AddControl(g_opts, "STATIC", "Count-in REC:", SS_LEFT, 20, 348, 170, 18, 0);
+    AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+               20, 368, 100, 200, IDC_CMB_CIN_REC);
+    AddControl(g_opts, "STATIC", "Count-in PLAY:", SS_LEFT, 210, 348, 170, 18, 0);
+    AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+               210, 368, 100, 200, IDC_CMB_CIN_PLAY);
+
+    AddControl(g_opts, "STATIC", "Misure per canale (AUTO/FREE/1-32):",
+               SS_LEFT, 20, 404, 360, 18, 0);
+    for (int i = 0; i < kMaxMixerChannels; ++i) {
+      AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
+                 20 + i * 46, 424, 42, 240, IDC_CMB_MEASURE_BASE + i);
+      char num[8];
+      std::sprintf(num, "%d", i + 1);
+      AddControl(g_opts, "STATIC", num, SS_CENTER, 20 + i * 46, 450, 42, 16, 0);
+    }
+
+    AddControl(g_opts, "STATIC", "", SS_LEFT | WS_BORDER, 20, 476, 360, 112, IDC_ST_INFO);
     AddControl(g_opts, "BUTTON", "OK", BS_PUSHBUTTON | WS_TABSTOP,
-               64, 486, 84, 28, IDC_BTN_OK);
+               20, 600, 84, 28, IDC_BTN_OK);
     AddControl(g_opts, "BUTTON", "Chiudi", BS_PUSHBUTTON | WS_TABSTOP,
-               152, 486, 84, 28, IDC_BTN_CLOSE);
+               112, 600, 84, 28, IDC_BTN_CLOSE);
   }
   SafeRefreshOptions();
   ShowWindow(g_opts, SW_SHOW);
@@ -1322,24 +1905,30 @@ void UpdateChannelStrip(int idx)
   MixerChannel& ch = g_mixer.ch[idx];
   const int mode = ch.mode.load(std::memory_order_acquire);
   const unsigned len = ch.length.load(std::memory_order_relaxed);
+  // A take that is waiting on the count-in or on the quantize grid already
+  // reads as in progress, so pressing it again cancels it.
+  const int pending = ch.pendingMode.load(std::memory_order_acquire);
+  const int shown = (mode == static_cast<int>(LooperMode::STOPPED) && pending >= 0)
+                        ? pending
+                        : mode;
 
   if (ch.rec) {
-    const char* text = (mode == static_cast<int>(LooperMode::REC)) ? "FINE REC" : "REC";
+    const char* text = (shown == static_cast<int>(LooperMode::REC)) ? "FINE REC" : "REC";
     char current[32] = {};
     GetWindowTextA(ch.rec, current, sizeof(current));
     if (std::strcmp(current, text) != 0) SetWindowTextA(ch.rec, text);
   }
   if (ch.play)
-    EnableWindow(ch.play, mode == static_cast<int>(LooperMode::STOPPED) && len > 0);
+    EnableWindow(ch.play, shown == static_cast<int>(LooperMode::STOPPED) && len > 0);
   if (ch.stop)
-    EnableWindow(ch.stop, mode != static_cast<int>(LooperMode::STOPPED));
+    EnableWindow(ch.stop, shown != static_cast<int>(LooperMode::STOPPED));
   if (ch.muteBtn)
     SendMessageA(ch.muteBtn, BM_SETCHECK,
                  ch.mute.load(std::memory_order_relaxed) ? BST_CHECKED : BST_UNCHECKED, 0);
   if (ch.overdub) {
-    EnableWindow(ch.overdub, len > 0 && mode != static_cast<int>(LooperMode::REC));
+    EnableWindow(ch.overdub, len > 0 && shown != static_cast<int>(LooperMode::REC));
     SendMessageA(ch.overdub, BM_SETCHECK,
-                 mode == static_cast<int>(LooperMode::OVERDUB) ? BST_CHECKED : BST_UNCHECKED, 0);
+                 shown == static_cast<int>(LooperMode::OVERDUB) ? BST_CHECKED : BST_UNCHECKED, 0);
   }
   if (ch.clear)
     EnableWindow(ch.clear, len > 0);
@@ -1349,8 +1938,8 @@ void UpdateChannelStrip(int idx)
     GetWindowTextA(ch.endBtn, current, sizeof(current));
     if (std::strcmp(current, text) != 0) SetWindowTextA(ch.endBtn, text);
   }
-  const bool writing = mode == static_cast<int>(LooperMode::REC) ||
-                       mode == static_cast<int>(LooperMode::OVERDUB);
+  const bool writing = shown == static_cast<int>(LooperMode::REC) ||
+                       shown == static_cast<int>(LooperMode::OVERDUB);
   const int version = ch.takeVersion.load(std::memory_order_relaxed);
   const bool canUndo = !writing && !ch.undoStack.empty();
   const bool canRedo = !writing && !ch.redoStack.empty();
@@ -1386,18 +1975,26 @@ void UpdateChannelStrips()
   for (int i = 0; i < n; ++i) UpdateChannelStrip(i);
 }
 
-// Shows the session timing the first finished loop established.
+// Shows the session timing: tempo and meter always, plus the loop length in
+// measures once the first finished take has claimed it.
 void UpdateLoopInfo()
 {
   HWND st = g_main ? GetDlgItem(g_main, IDC_ST_LOOP) : nullptr;
   if (!st) return;
+  const int measures = g_gridMeasures.load(std::memory_order_relaxed);
   const unsigned frames = g_loopFrames.load(std::memory_order_relaxed);
   const double rate = g_loopRate.load(std::memory_order_relaxed);
-  char text[80];
-  if (frames > 0 && rate > 0.0)
-    std::snprintf(text, sizeof(text), "Durata max loop: %.2f s", frames / rate);
+  char text[96];
+  if (measures > 0 && frames > 0 && rate > 0.0)
+    std::snprintf(text, sizeof(text), "%.1f BPM %d/%d | %d misure %.2f s",
+                  g_tempo.load(std::memory_order_relaxed),
+                  g_beatNum.load(std::memory_order_relaxed),
+                  g_beatDen.load(std::memory_order_relaxed), measures, frames / rate);
   else
-    std::snprintf(text, sizeof(text), "Loop: il primo REC fissa la durata");
+    std::snprintf(text, sizeof(text), "%.1f BPM %d/%d | misure al primo REC",
+                  g_tempo.load(std::memory_order_relaxed),
+                  g_beatNum.load(std::memory_order_relaxed),
+                  g_beatDen.load(std::memory_order_relaxed));
   char current[96] = {};
   GetWindowTextA(st, current, sizeof(current));
   if (std::strcmp(current, text) != 0) SetWindowTextA(st, text);
@@ -1514,6 +2111,9 @@ void UpdateMeters()
 void CreateChannelControls(int idx)
 {
   const int y = kChannelsTop + idx * kRowHeight;
+  // A fresh strip recovers the measure setting saved for its slot.
+  g_mixer.ch[idx].measure.store(g_measurePref[idx] ? g_measurePref[idx] : kMeasureAuto,
+                                std::memory_order_relaxed);
 
   g_mixer.ch[idx].frame = AddControl(g_main, "STATIC", "",
                                      SS_LEFT | WS_BORDER, 10, y, kRowWidth, 86, 0);
@@ -1588,10 +2188,15 @@ void EndOtherTakes(int keep)
   for (int i = 0; i < n; ++i) {
     if (i == keep) continue;
     MixerChannel& ch = g_mixer.ch[i];
+    // One take at a time also covers a take waiting on the grid: it is dropped
+    // before it records anything.
+    if (ch.pendingMode.load(std::memory_order_acquire) >= 0) CancelPendingStart(ch);
     const int m = ch.mode.load(std::memory_order_acquire);
     if (m == static_cast<int>(LooperMode::REC)) {
+      QuantizeTakeEnd(ch);
       ClaimLoopGrid(ch.length.load(std::memory_order_relaxed),
                     ch.recordRate.load(std::memory_order_relaxed));
+      ch.recLimitFrames.store(0, std::memory_order_relaxed);
       ch.playPos.store(0, std::memory_order_relaxed);
       ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
       UpdateChannelStrip(i);
@@ -1699,8 +2304,129 @@ void ReleaseGridIfEmpty()
   const int n = g_mixer.count.load(std::memory_order_acquire);
   for (int i = 0; i < n; ++i)
     if (g_mixer.ch[i].length.load(std::memory_order_relaxed) > 0) return;
-  g_loopFrames.store(0, std::memory_order_relaxed);
-  g_loopRate.store(0.0, std::memory_order_relaxed);
+  ClearSessionGrid();
+}
+
+// Sample rate the timing grid is computed at: the driver's own, or the one the
+// user asked for before a stream exists.
+double SessionRate()
+{
+  double sr = g_drv.srCurrent.load(std::memory_order_relaxed);
+  if (sr <= 0.0) sr = g_drv.srWanted;
+  return sr;
+}
+
+// The next clock frame that starts a bar (or a beat): a press exactly on the
+// boundary is not delayed.
+unsigned long long NextBoundary(unsigned long long step)
+{
+  if (step == 0) return 0;
+  const unsigned long long now = g_streamFrames.load(std::memory_order_relaxed);
+  return (now % step == 0) ? now : (now / step + 1) * step;
+}
+
+// Where the RC-505 quantizes a start: MEASURE waits for the next bar for
+// recording, overdub and playback; BEAT waits for a bar when recording and for
+// a beat when overdubbing or playing; REC END never waits. Zero means act now.
+unsigned long long QuantizedStart(bool recording)
+{
+  const int q = g_quantize.load(std::memory_order_relaxed);
+  if (q == 0) return 0;
+  const double rate = SessionRate();
+  if (q == 1) return NextBoundary(static_cast<unsigned long long>(SessionMeasureFrames(rate)));
+  const double step = recording ? SessionMeasureFrames(rate) : SessionBeatFrames(rate);
+  return NextBoundary(static_cast<unsigned long long>(step));
+}
+
+// True when a loop is already running somewhere: the RC-505 skips the count-in
+// in that case, because the player is already being carried by the music.
+bool AnythingPlaying()
+{
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  for (int i = 0; i < n; ++i) {
+    const int m = g_mixer.ch[i].mode.load(std::memory_order_acquire);
+    if (m == static_cast<int>(LooperMode::PLAY) || m == static_cast<int>(LooperMode::OVERDUB) ||
+        m == static_cast<int>(LooperMode::REC))
+      return true;
+  }
+  return false;
+}
+
+// Drops a parked mode change (the user pressed STOP, or another channel took
+// the take) and the count-in that came with it.
+void CancelPendingStart(MixerChannel& ch)
+{
+  ch.pendingMode.store(-1, std::memory_order_release);
+  ch.pendingAt.store(0, std::memory_order_relaxed);
+  g_countInUntil.store(0, std::memory_order_relaxed);
+}
+
+// Arms the transition: immediately when the grid says so, otherwise parked on
+// the audio clock, with a measure of count-in in front when the RC-505 would
+// count in (and nothing is playing yet).
+void StartChannelMode(MixerChannel& ch, int mode, bool recording)
+{
+  unsigned long long at = QuantizedStart(recording);
+  const double rate = SessionRate();
+  const double mf = SessionMeasureFrames(rate);
+
+  const int countIn = recording ? g_countInRec.load(std::memory_order_relaxed)
+                                : g_countInPlay.load(std::memory_order_relaxed);
+  if (countIn != 0 && mf > 0.0 && !AnythingPlaying()) {
+    const unsigned long long now = g_streamFrames.load(std::memory_order_relaxed);
+    at = now + static_cast<unsigned long long>(mf);
+    g_countInUntil.store(at, std::memory_order_relaxed);
+  } else {
+    g_countInUntil.store(0, std::memory_order_relaxed);
+  }
+
+  if (at == 0) {
+    ch.mode.store(mode, std::memory_order_release);
+    return;
+  }
+  ch.pendingAt.store(at, std::memory_order_relaxed);
+  ch.pendingMode.store(mode, std::memory_order_release);
+}
+
+// REC END and its two supersets snap the end of a take to the nearest bar, so a
+// press slightly early or late still lands on the grid. Growing the take pads
+// with silence: the frames after what was recorded are stale buffer content.
+void QuantizeTakeEnd(MixerChannel& ch)
+{
+  // FREE is the channel that keeps exactly what was played, grid aside.
+  if (ch.measure.load(std::memory_order_relaxed) == kMeasureFree) return;
+  const double mf = SessionMeasureFrames(SessionRate());
+  if (mf <= 0.0) return;
+  const unsigned len = ch.length.load(std::memory_order_relaxed);
+  if (len == 0) return;
+  const unsigned maxFrames = ch.maxFrames.load(std::memory_order_relaxed);
+  unsigned snapped = static_cast<unsigned>(std::llround(len / mf) * mf);
+  if (snapped == 0) snapped = static_cast<unsigned>(mf > maxFrames ? maxFrames : mf);
+  if (snapped > maxFrames) snapped = maxFrames;
+  if (snapped == len) { ch.recordPos.store(len, std::memory_order_relaxed); return; }
+  float* data = ch.data.load(std::memory_order_acquire);
+  if (!data) return;
+  if (snapped > len)
+    std::memset(data + len, 0, static_cast<size_t>(snapped - len) * sizeof(float));
+  ch.length.store(snapped, std::memory_order_relaxed);
+  ch.recordPos.store(snapped, std::memory_order_relaxed);
+}
+
+// The frame cap a take of this channel stops on: AUTO follows the session grid
+// (0 tells the callback to use it), FREE ignores the grid and stops only on the
+// buffer, and a fixed Measure closes the take after that many bars.
+unsigned TakeFrameLimit(const MixerChannel& ch, double rate)
+{
+  const int m = ch.measure.load(std::memory_order_relaxed);
+  const unsigned cap = ch.maxFrames.load(std::memory_order_relaxed);
+  if (m == kMeasureAuto) return 0;
+  if (m == kMeasureFree) return cap;
+  const double mf = MeasureFrames(rate, g_tempo.load(std::memory_order_relaxed),
+                                  g_beatNum.load(std::memory_order_relaxed),
+                                  g_beatDen.load(std::memory_order_relaxed));
+  if (mf <= 0.0 || cap == 0) return cap;
+  const unsigned long long want = std::llround(m * mf);
+  return want >= cap ? cap : static_cast<unsigned>(want);
 }
 
 // Starts a fresh recording, or finishes the current one and starts the loop.
@@ -1714,10 +2440,21 @@ void ChannelRec(int idx)
   if (mode == static_cast<int>(LooperMode::REC)) {
     // Closing a take early is always allowed: a loop may be shorter than the
     // session timing, never longer. The first finished take defines it.
+    QuantizeTakeEnd(ch);
     ClaimLoopGrid(ch.length.load(std::memory_order_relaxed),
                   ch.recordRate.load(std::memory_order_relaxed));
+    ch.recLimitFrames.store(0, std::memory_order_relaxed);
     ch.playPos.store(0, std::memory_order_relaxed);
     ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+    UpdateChannelStrip(idx);
+    return;
+  }
+
+  // A press during the count-in or the quantize wait cancels the take before
+  // anything is recorded.
+  if (ch.pendingMode.load(std::memory_order_acquire) == static_cast<int>(LooperMode::REC)) {
+    CancelPendingStart(ch);
+    ch.recLimitFrames.store(0, std::memory_order_relaxed);
     UpdateChannelStrip(idx);
     return;
   }
@@ -1737,13 +2474,11 @@ void ChannelRec(int idx)
   }
   double sr = g_drv.srCurrent.load();
   if (sr <= 0.0) sr = g_drv.srWanted;
-  // A grid captured at another sample rate is not comparable in frames: drop it
-  // so this recording establishes a new timing.
-  if (g_loopFrames.load(std::memory_order_relaxed) != 0 &&
-      g_loopRate.load(std::memory_order_relaxed) != sr) {
-    g_loopFrames.store(0, std::memory_order_relaxed);
-    g_loopRate.store(0.0, std::memory_order_relaxed);
-  }
+  // A grid captured at another sample rate is not comparable in measures: drop
+  // it so this recording establishes a new timing.
+  if (g_gridMeasures.load(std::memory_order_relaxed) != 0 &&
+      g_loopRate.load(std::memory_order_relaxed) != sr)
+    ClearSessionGrid();
   if (!EnsureChannelBuffer(ch, sr)) {
     MessageBoxA(g_main, "Memoria insufficiente per il buffer del canale.",
                 kAppTitle, MB_ICONERROR);
@@ -1755,7 +2490,8 @@ void ChannelRec(int idx)
   ch.recordPos.store(0, std::memory_order_relaxed);
   ch.playPos.store(0, std::memory_order_relaxed);
   ch.recordRate.store(sr, std::memory_order_relaxed);
-  ch.mode.store(static_cast<int>(LooperMode::REC), std::memory_order_release);
+  ch.recLimitFrames.store(TakeFrameLimit(ch, sr), std::memory_order_relaxed);
+  StartChannelMode(ch, static_cast<int>(LooperMode::REC), true);
   UpdateChannelStrip(idx);
 }
 
@@ -1768,7 +2504,7 @@ void ChannelPlay(int idx)
   if (ch.length.load(std::memory_order_relaxed) == 0) return;
   // Play always restarts the loop from its first sample.
   ch.playPos.store(0, std::memory_order_relaxed);
-  ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+  StartChannelMode(ch, static_cast<int>(LooperMode::PLAY), false);
   UpdateChannelStrip(idx);
 }
 
@@ -1777,10 +2513,20 @@ void ChannelStop(int idx)
   const int n = g_mixer.count.load(std::memory_order_acquire);
   if (idx < 0 || idx >= n) return;
   MixerChannel& ch = g_mixer.ch[idx];
-  if (ch.mode.load(std::memory_order_acquire) == static_cast<int>(LooperMode::STOPPED)) return;
-  // Stopping mid-record keeps what was captured and lets it define the timing.
-  ClaimLoopGrid(ch.length.load(std::memory_order_relaxed),
-                ch.recordRate.load(std::memory_order_relaxed));
+  const bool pending = ch.pendingMode.load(std::memory_order_acquire) >= 0;
+  if (ch.mode.load(std::memory_order_acquire) == static_cast<int>(LooperMode::STOPPED) &&
+      !pending)
+    return;
+  // A stop during the count-in or the quantize wait just drops the pending take:
+  // nothing was recorded yet.
+  if (pending) CancelPendingStart(ch);
+  else if (ch.mode.load(std::memory_order_acquire) == static_cast<int>(LooperMode::REC)) {
+    // Stopping mid-record keeps what was captured and lets it define the timing.
+    QuantizeTakeEnd(ch);
+    ClaimLoopGrid(ch.length.load(std::memory_order_relaxed),
+                  ch.recordRate.load(std::memory_order_relaxed));
+  }
+  ch.recLimitFrames.store(0, std::memory_order_relaxed);
   ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_release);
   ch.playPos.store(0, std::memory_order_relaxed);
   UpdateChannelStrip(idx);
@@ -1797,13 +2543,17 @@ void ChannelOverdub(int idx)
 
   if (mode == static_cast<int>(LooperMode::OVERDUB)) {
     ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+  } else if (mode == static_cast<int>(LooperMode::REC)) {
+    return;
+  } else if (ch.pendingMode.load(std::memory_order_acquire) ==
+             static_cast<int>(LooperMode::OVERDUB)) {
+    CancelPendingStart(ch);
   } else {
-    if (mode == static_cast<int>(LooperMode::REC)) return;
     if (ch.length.load(std::memory_order_relaxed) == 0) return;
     if (!ch.data.load(std::memory_order_acquire)) return;
     EndOtherTakes(idx);
     BeginTakeHistory(ch);
-    ch.mode.store(static_cast<int>(LooperMode::OVERDUB), std::memory_order_release);
+    StartChannelMode(ch, static_cast<int>(LooperMode::OVERDUB), false);
   }
   UpdateChannelStrip(idx);
 }
@@ -1814,6 +2564,8 @@ void ChannelClear(int idx)
   const int n = g_mixer.count.load(std::memory_order_acquire);
   if (idx < 0 || idx >= n) return;
   MixerChannel& ch = g_mixer.ch[idx];
+  CancelPendingStart(ch);
+  ch.recLimitFrames.store(0, std::memory_order_relaxed);
   ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_release);
   ch.length.store(0, std::memory_order_relaxed);
   ch.recordPos.store(0, std::memory_order_relaxed);
@@ -1829,10 +2581,7 @@ void ChannelClear(int idx)
   bool anyLoop = false;
   for (int i = 0; i < n; ++i)
     if (g_mixer.ch[i].length.load(std::memory_order_relaxed) > 0) anyLoop = true;
-  if (!anyLoop) {
-    g_loopFrames.store(0, std::memory_order_relaxed);
-    g_loopRate.store(0.0, std::memory_order_relaxed);
-  }
+  if (!anyLoop) ClearSessionGrid();
   UpdateChannelStrip(idx);
 }
 
@@ -1855,7 +2604,8 @@ void ChannelUndo(int idx)
   MixerChannel& ch = g_mixer.ch[idx];
   const int mode = ch.mode.load(std::memory_order_acquire);
   if (mode == static_cast<int>(LooperMode::REC) ||
-      mode == static_cast<int>(LooperMode::OVERDUB)) return;
+      mode == static_cast<int>(LooperMode::OVERDUB) ||
+      ch.pendingMode.load(std::memory_order_acquire) >= 0) return;
   if (ch.undoStack.empty()) return;
 
   StepHistory(ch, ch.undoStack, ch.redoStack);
@@ -1878,7 +2628,8 @@ void ChannelRedo(int idx)
   MixerChannel& ch = g_mixer.ch[idx];
   const int mode = ch.mode.load(std::memory_order_acquire);
   if (mode == static_cast<int>(LooperMode::REC) ||
-      mode == static_cast<int>(LooperMode::OVERDUB)) return;
+      mode == static_cast<int>(LooperMode::OVERDUB) ||
+      ch.pendingMode.load(std::memory_order_acquire) >= 0) return;
   if (ch.redoStack.empty()) return;
 
   StepHistory(ch, ch.redoStack, ch.undoStack);
@@ -2171,11 +2922,16 @@ void ExportProject(HWND parent)
     }
 
     char entry[640];
+    const int measure = ch.measure.load(std::memory_order_relaxed);
+    char measureText[16];
+    if (measure == kMeasureAuto) std::strcpy(measureText, "AUTO");
+    else if (measure == kMeasureFree) std::strcpy(measureText, "FREE");
+    else std::sprintf(measureText, "%d", measure);
     std::sprintf(entry,
                  "%s    {\"index\": %d, \"name\": \"Ch %d\", \"gain\": %.3f, "
                  "\"mute\": %d, \"mode\": \"%s\", \"loopFrames\": %u, "
                  "\"loopSeconds\": %.3f, \"sampleRate\": %.0f, "
-                 "\"endOfLoop\": \"%s\", \"file\": %s}",
+                 "\"endOfLoop\": \"%s\", \"measures\": \"%s\", \"file\": %s}",
                  channelsJson.empty() ? "" : ",\n",
                  c + 1, c + 1,
                  ch.gain.load(std::memory_order_relaxed),
@@ -2185,6 +2941,7 @@ void ExportProject(HWND parent)
                  hasLoop ? frames / rate : 0.0,
                  rate,
                  ch.endMode.load(std::memory_order_relaxed) ? "overdub" : "play",
+                 measureText,
                  fileJson);
     channelsJson += entry;
   }
@@ -2221,6 +2978,16 @@ void ExportProject(HWND parent)
                JsonEscape(FormatTypeName(g_drv.outType)).c_str()); json += line;
   std::sprintf(line, "    \"streaming\": %s\n", wasStreaming ? "true" : "false");
   json += line;
+  json += "  },\n";
+  json += "  \"timing\": {\n";
+  std::sprintf(line, "    \"bpm\": %.1f,\n", g_tempo.load(std::memory_order_relaxed)); json += line;
+  std::sprintf(line, "    \"beat\": \"%d/%d\",\n",
+               g_beatNum.load(std::memory_order_relaxed),
+               g_beatDen.load(std::memory_order_relaxed)); json += line;
+  std::sprintf(line, "    \"loopMeasures\": %d,\n", g_loopLenPref); json += line;
+  std::sprintf(line, "    \"quantize\": %d,\n", g_quantize.load(std::memory_order_relaxed)); json += line;
+  std::sprintf(line, "    \"countInRec\": %d,\n", g_countInRec.load(std::memory_order_relaxed)); json += line;
+  std::sprintf(line, "    \"countInPlay\": %d\n", g_countInPlay.load(std::memory_order_relaxed)); json += line;
   json += "  },\n";
   json += "  \"channels\": [\n";
   json += channelsJson;
@@ -2363,10 +3130,15 @@ void ResetMixer()
     ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_relaxed);
     ch.gain.store(0.8f, std::memory_order_relaxed);
     ch.mute.store(0, std::memory_order_relaxed);
+    ch.measure.store(kMeasureAuto, std::memory_order_relaxed);
+    ch.recLimitFrames.store(0, std::memory_order_relaxed);
+    ch.pendingMode.store(-1, std::memory_order_release);
+    ch.pendingAt.store(0, std::memory_order_relaxed);
   }
   g_masterPeakMilli.store(0, std::memory_order_relaxed);
-  g_loopFrames.store(0, std::memory_order_relaxed);
-  g_loopRate.store(0.0, std::memory_order_relaxed);
+  ClearSessionGrid();
+  g_countInUntil.store(0, std::memory_order_relaxed);
+  g_streamFrames.store(0, std::memory_order_relaxed);
   g_meterVal[kMasterMeterSlot] = 0.0f;
 }
 
@@ -2654,6 +3426,54 @@ void ImportProject(HWND parent)
   ResetMixer();
   LayoutMainWindow(0);
 
+  // The groove belongs to the project too: tempo, meter, grid, quantize and
+  // the count-ins are restored before the strips are rebuilt.
+  if (const json::Value* timing = root.Find("timing")) {
+    if (timing->type == json::Value::Type::Object) {
+      const double bpm = timing->Find("bpm") ? timing->Find("bpm")->Num() : 0.0;
+      if (bpm >= kTempoMin && bpm <= kTempoMax)
+        g_tempo.store(std::round(bpm * 10.0) / 10.0, std::memory_order_relaxed);
+
+      if (const json::Value* v = timing->Find("beat")) {
+        const std::string beat = v->Str();
+        const size_t slash = beat.find('/');
+        if (slash != std::string::npos) {
+          const int num = std::atoi(beat.c_str());
+          const int den = std::atoi(beat.c_str() + slash + 1);
+          for (int i = 0; i < kNumBeats; ++i) {
+            if (kBeats[i][0] == num && kBeats[i][1] == den) {
+              g_beatNum.store(num, std::memory_order_relaxed);
+              g_beatDen.store(den, std::memory_order_relaxed);
+              break;
+            }
+          }
+        }
+      }
+
+      const int measures =
+          timing->Find("loopMeasures") ? static_cast<int>(timing->Find("loopMeasures")->Num()) : 0;
+      if (measures >= 0 && measures <= kMaxGridMeasures) {
+        g_loopLenPref = measures;
+        g_gridMeasures.store(measures, std::memory_order_relaxed);
+      }
+
+      const int quantize =
+          timing->Find("quantize") ? static_cast<int>(timing->Find("quantize")->Num()) : -1;
+      if (quantize >= 0 && quantize <= 2) g_quantize.store(quantize, std::memory_order_relaxed);
+      g_countInRec.store(timing->Find("countInRec") &&
+                             timing->Find("countInRec")->Num() != 0.0
+                         ? 1 : 0, std::memory_order_relaxed);
+      g_countInPlay.store(timing->Find("countInPlay") &&
+                              timing->Find("countInPlay")->Num() != 0.0
+                          ? 1 : 0, std::memory_order_relaxed);
+
+      if (g_gridMeasures.load(std::memory_order_relaxed) > 0)
+        g_loopRate.store(targetRate, std::memory_order_relaxed);
+      RecomputeSessionGrid();
+      SaveTimingSettings();
+    }
+  }
+
   const float mg = static_cast<float>(Clamp(masterGain, 0.0, 1.0));
   g_masterGain.store(mg, std::memory_order_relaxed);
   if (g_masterSlider)
@@ -2680,6 +3500,20 @@ void ImportProject(HWND parent)
       if (const json::Value* v = entry->Find("file")) relPath = v->Str();
       if (const json::Value* v = entry->Find("endOfLoop"))
         ch.endMode.store(v->Str() == "overdub" ? 1 : 0, std::memory_order_relaxed);
+      if (const json::Value* v = entry->Find("measures")) {
+        int m = kMeasureAuto;
+        if (v->type == json::Value::Type::Number) {
+          const int n = static_cast<int>(v->Num());
+          if (n >= 1 && n <= kMaxGridMeasures) m = n;
+        } else if (v->Str() == "FREE") {
+          m = kMeasureFree;
+        } else {
+          const int n = std::atoi(v->Str().c_str());
+          if (n >= 1 && n <= kMaxGridMeasures) m = n;
+        }
+        ch.measure.store(m, std::memory_order_relaxed);
+        g_measurePref[i] = m;
+      }
     }
 
     const float g = static_cast<float>(Clamp(gain, 0.0, 1.0));
@@ -2780,7 +3614,20 @@ LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
           ApplyOptionsFromDialog(h);
         }
         else if (id == IDC_BTN_CONTROL_PANEL) ShowAsioControlPanel();
-        else if (id == IDC_BTN_ASIO4ALL) OfferAsio4AllInstall(h);
+        else if (id == IDC_BTN_TAP) {
+          // TAP acts on the spot, like the pedal on the real unit: no OK needed.
+          const double bpm = TapTempo();
+          if (bpm > 0.0) {
+            g_tempo.store(bpm, std::memory_order_relaxed);
+            RecomputeSessionGrid();
+            SaveTimingSettings();
+            char label[32];
+            std::sprintf(label, "%.1f", bpm);
+            SetWindowTextA(GetDlgItem(h, IDC_CMB_TEMPO), label);
+            UpdateLoopInfo();
+            UpdateStatus();
+          }
+        } else if (id == IDC_BTN_ASIO4ALL) OfferAsio4AllInstall(h);
         else if (id == IDC_BTN_CLOSE) ShowWindow(h, SW_HIDE);
         break;
       }
@@ -3520,6 +4367,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
   g_hInst = hInst;
   InitIniPath();
   LoadMeterRefresh();
+  LoadTimingSettings();
 
   // Self-healing after an update whose helper could not clean up (for example
   // a build older than this feature): drop the leftover previous image.
@@ -3580,6 +4428,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
   }
   delete g_drivers;   // release the driver-list object before COM teardown
   g_drivers = nullptr;
+  asioDrivers = nullptr;
   if (g_mfReady) MFShutdown();
   CoUninitialize();
   return static_cast<int>(msg.wParam);
