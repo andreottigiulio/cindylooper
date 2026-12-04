@@ -4,7 +4,7 @@
 
   Usage:  .\scripts\make-zip.ps1        (version below)
 #>
-param([string]$Version = '0.3.2')
+param([string]$Version = '0.3.3')
 
 $ErrorActionPreference = 'Stop'
 $root  = Split-Path -Parent $PSScriptRoot

@@ -26,6 +26,23 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
   la manopola compariva solo dopo un clic. Ora il cursore si vede da subito, su
   tutte le piste. Corretto anche l'alone dei pixel lasciati dagli slot della
   griglia quando una pista in più ne nasconde uno.
+- **AVVIA/STOP DI GRUPPO (TUTTI)**: il pulsante `TUTTI AVVIA/STOP` accanto ad
+  `AVVIA` riproduce tutte le piste marciate nella griglia `Avvio di gruppo` e,
+  alla pressione successiva, ferma tutto, la ripresa in corso compresa. Ogni
+  pista parte sullo stesso confine del `Quantize`, quindi arrivano insieme.
+- **`All Start` per pista**: le caselle `1`…`8` della griglia dicono quali
+  canali entrano nel gruppo; una pista spenta continua a partire da sola con il
+  suo `PLAY`.
+- **`Start Mode` per pista**: i pulsanti `N:IMM` / `N:FADE` scelgono se il loop
+  parte subito o in dissolvenza, come `Track:StartMode` dell'RC-505. La rampa
+  dura quanto il nuovo `Fade` (1, 2, 4 o 8 misure) e lavora sul livello del
+  callback, senza atomiche lette campione per campione.
+- **Posizione e tempo rimanente**: sotto la riga `Mixer` una nuova scritta mostra
+  `Misura 3 di 4  battuta 2  |  finisce tra 2.45 s`; a riposo dice quanto dura
+  una take nuova, e prima dell'avvio del driver lo dice apertamente.
+- Il pannello `Tempo sessione` è più alto (302 px invece di 216) e la riga
+  `Mixer` è scesa di conseguenza: le prove visive usano ora la posizione reale
+  dei controlli, non una coordinata fissa.
 
 ## Novità 0.3.2
 

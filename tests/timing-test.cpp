@@ -136,6 +136,15 @@ static void ResetSession()
   g_drv.srWanted = 4800.0;
   g_loopLenPref = 0;
   ClearSessionGrid();
+  g_fadeMeasures.store(1);
+  g_posOrigin.store(0);
+  for (int i = 0; i < 2; ++i) {
+    MixerChannel& ch = g_mixer.ch[i];
+    ch.allStart.store(1);
+    ch.startMode.store(kStartImmediate);
+    ch.playFade.store(kUnity);
+    ch.fadeStep.store(0);
+  }
 }
 
 int main()
@@ -600,6 +609,89 @@ int main()
   ResetSession();
   Check(g_gridMeasures.load() == 0 && g_loopFrames.load() == 0,
         "AUTO resta senza griglia finche un take non la definisce");
+
+  // --------------------- 27: ALL START plays only the tracks marked All Start
+  ResetSession();
+  g_quantize.store(1);              // MEASURE: a start waits for the next bar
+  Record(0, mf);
+  Record(1, mf);
+  ChannelStop(0);
+  ChannelStop(1);
+  Check(!IsPlay(0) && !IsPlay(1), "le due piste sono ferme prima del gruppo");
+  g_mixer.ch[0].allStart.store(1);
+  g_mixer.ch[1].allStart.store(0);
+  while (Clock() % mf != mf / 2) RunSilence(1);   // mid bar: the wait is visible
+  AllStartStop();
+  Check(PendingOf(0) >= 0, "la pista con All Start attende la battuta");
+  Check(PendingOf(1) < 0 && !IsPlay(1), "la pista esclusa da All Start non parte");
+  const unsigned long long bar = (Clock() / mf + 1) * mf;
+  RunUntil(bar);
+  Check(!IsPlay(0), "la pista non anticipa la battuta");
+  RunUntil(bar + 1);
+  Check(IsPlay(0), "la pista con All Start parte sulla battuta");
+  Check(!IsPlay(1) && PendingOf(1) < 0, "la pista esclusa resta ferma");
+  Check(g_posOrigin.load() == bar, "il conteggio parte dalla battuta del gruppo");
+  AllStartStop();
+  Check(!IsPlay(0) && !IsPlay(1), "la seconda pressione ferma tutto");
+
+  // ------------------------------ 28: ALL STOP stops a take that is recording
+  ResetSession();
+  ChannelRec(0);
+  LetTakeStart(0);
+  RunSilence(500);
+  Check(IsRec(0), "ch1 sta registrando");
+  ChannelRec(1);
+  LetTakeStart(1);
+  RunSilence(300);
+  Check(IsRec(1) && ModeOf(0) == static_cast<int>(LooperMode::PLAY),
+        "la seconda REC chiude la prima");
+  AllStartStop();
+  Check(!IsRec(1) && PendingOf(1) < 0, "TUTTI ferma la ripresa in corso");
+  Check(LenOf(1) == mf, "quel che era gia stato preso resta nel loop, allungato alla battuta");
+  Check(!IsPlay(0), "TUTTI ferma anche le piste che suonano");
+
+  // --------------------------- 29: Start Mode FADE IN ramps the loop level up
+  ResetSession();
+  g_fadeMeasures.store(1);          // one bar of fade at 4800 Hz = 9600 frames
+  Record(0, mf, 0.5f);
+  ChannelStop(0);
+  g_mixer.ch[0].startMode.store(kStartFadeIn);
+  AlignBar();
+  ChannelPlay(0);
+  Check(IsPlay(0), "la pista con FADE IN parte");
+  float first = Block(0.0f);
+  Check(std::fabs(first) < 0.01f, "la dissolvenza comincia dal silenzio");
+  RunSilence(mf / 2 - 1);
+  float half = Block(0.0f);
+  Check(half > 0.20f && half < 0.30f, "a meta misura il livello e a meta");
+  RunSilence(mf / 2);
+  float full = Block(0.0f);
+  Check(std::fabs(full - 0.5f) < 0.01f, "finita la dissolvenza il loop e' a pieno");
+  Check(g_mixer.ch[0].fadeStep.load() == 0, "la rampa si spegne quando e' a unity");
+
+  // --------------------- 30: Start Mode IMMEDIATE plays at full level at once
+  ResetSession();
+  Record(0, mf, 0.5f);
+  ChannelStop(0);
+  AlignBar();
+  ChannelPlay(0);
+  Check(std::fabs(Block(0.0f) - 0.5f) < 0.01f, "senza FADE IN il loop parte subito");
+
+  // ----------------------- 31: the remaining time follows the take that is on
+  ResetSession();
+  g_mixer.ch[0].measure.store(2, std::memory_order_relaxed);   // two bars = 19200
+  ChannelRec(0);
+  LetTakeStart(0);
+  RunSilence(4800);
+  double left = TimeLeftSeconds(g_mixer.ch[0], ModeOf(0), SessionRate(), Clock());
+  Check(std::fabs(left - 3.0) < 0.01, "mancano 3 s alla fine del take (2 misure)");
+  RunSilence(2400);
+  left = TimeLeftSeconds(g_mixer.ch[0], ModeOf(0), SessionRate(), Clock());
+  Check(std::fabs(left - 2.5) < 0.01, "il tempo rimanente scende con la ripresa");
+  ChannelStop(0);
+  ChannelPlay(1);
+  left = TimeLeftSeconds(g_mixer.ch[1], ModeOf(1), SessionRate(), Clock());
+  Check(left < 0.0, "una pista ferma non ha tempo rimanente");
 
   std::printf("\n");
   if (g_failures == 0) std::printf("TUTTI I TEST PASSATI\n");

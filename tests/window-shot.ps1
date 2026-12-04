@@ -61,6 +61,15 @@ public class Shot {
     DeleteObject(bmp); DeleteDC(mem); ReleaseDC(IntPtr.Zero, screen);
     return outBmp;
   }
+  // Window-space y of a child control, so a crop can follow the layout instead
+  // of hard-coding a pixel that breaks the next time the panel grows.
+  public static int TopOf(IntPtr parent, int id) {
+    IntPtr c = GetDlgItem(parent, id);
+    if (c == IntPtr.Zero) return -1;
+    RECT cr; GetWindowRect(c, out cr);
+    RECT pr; GetWindowRect(parent, out pr);
+    return cr.T - pr.T;
+  }
   // Crops and enlarges so a 13 px thumb is actually readable in the picture.
   public static Bitmap Zoom(Bitmap src, int x, int y, int w, int hh, int scale) {
     Bitmap dst = new Bitmap(w * scale, hh * scale);

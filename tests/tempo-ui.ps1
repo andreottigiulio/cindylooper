@@ -16,6 +16,7 @@ public class W2 {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
@@ -27,6 +28,10 @@ public class W2 {
       var sb=new StringBuilder(256); GetClassNameW(h,sb,256); if(sb.ToString()==cls){f=h;return false;} return true;},IntPtr.Zero); return f;}
   public static string Txt(IntPtr h){ if(h==IntPtr.Zero) return "<null>"; var sb=new StringBuilder(1024); GetWindowTextW(h,sb,sb.Capacity); return sb.ToString();}
   public static void Cmd(IntPtr h,int id){ SendMessageW(h,0x111,(IntPtr)id,IntPtr.Zero); }   // WM_COMMAND BN_CLICKED
+  // A real mouse click on a checkbox: BM_CLICK also raises BN_CLICKED, which
+  // WM_COMMAND alone does not for a control the user never touched.
+  public static void Click(IntPtr c){ if(c!=IntPtr.Zero) SendMessageW(c,0xF5,IntPtr.Zero,IntPtr.Zero); } // BM_CLICK
+  public static bool Enabled(IntPtr h){ return h!=IntPtr.Zero && IsWindowEnabled(h); }
   // CB_SETCURSEL alone is silent, so a picker test has to raise the notification
   // the real mouse pick would send (code 1 = CBN_SELCHANGE).
   public static void Sel(IntPtr parent,IntPtr cmb,int id,int i){
@@ -35,6 +40,7 @@ public class W2 {
   public static int Items(IntPtr cmb){ return (int)SendMessageW(cmb,0x146,IntPtr.Zero,IntPtr.Zero); } // CB_GETCOUNT
   public static string Item(IntPtr cmb,int i){ var sb=new StringBuilder(64); SendA(cmb,0x148,(IntPtr)i,sb); return sb.ToString(); } // CB_GETLBTEXT
   public static int CurSel(IntPtr cmb){ return (int)SendMessageW(cmb,0x147,IntPtr.Zero,IntPtr.Zero); }
+  public static int GetCheck(IntPtr c){ return c==IntPtr.Zero ? -1 : (int)SendMessageW(c,0xF0,IntPtr.Zero,IntPtr.Zero); } // BM_GETCHECK
   public static Bitmap Grab(IntPtr h){ RECT r; GetWindowRect(h,out r); int w=r.R-r.L, hh=r.B-r.T;
     var bmp=new Bitmap(w,hh,PixelFormat.Format32bppArgb); using(Graphics g=Graphics.FromImage(bmp)){ IntPtr dc=g.GetHdc(); PrintWindow(h,dc,2); g.ReleaseHdc(dc);} return bmp; }
 }
@@ -48,7 +54,7 @@ if (-not (Test-Path $work)) { New-Item -ItemType Directory -Path $work | Out-Nul
 function Dump-State([string]$label) {
   Write-Output "=== $label"
   if (Test-Path $ini) {
-    Get-Content $ini | Select-String -Pattern '^\[|Bpm|Beat|Loop|Quantize|CountIn|Channel' | ForEach-Object { Write-Output ("  " + $_.Line) }
+    Get-Content $ini | Select-String -Pattern '^\[|Bpm|Beat|Loop|Quantize|CountIn|Fade|Channel' | ForEach-Object { Write-Output ("  " + $_.Line) }
   } else { Write-Output "  (no ini)" }
 }
 
@@ -118,6 +124,43 @@ Start-Sleep -Milliseconds 400
 1..5 | ForEach-Object { [W2]::Cmd($h, 2014); Start-Sleep -Milliseconds 500 }
 Start-Sleep -Milliseconds 400
 
+# --- Avvio di gruppo: TUTTI + All Start + Start Mode -----------------------
+$allBtn = [W2]::GetDlgItem($h, 1009)
+$allOn = [W2]::Enabled($allBtn)
+$posTxt = [W2]::Txt([W2]::GetDlgItem($h, 1010))
+Check "pulsante TUTTI presente" ($allBtn -ne [IntPtr]::Zero) ("attivo=" + $allOn)
+Check "readout misura/tempo" ($posTxt -ne '') $posTxt
+# The button is only useful with a running stream, and the readout says when it
+# is not running: the two must agree or one of them lies.
+Check "TUTTI e readout coerenti" ($allOn -eq ($posTxt -notmatch 'lo streaming')) ("attivo=" + $allOn + " readout='" + $posTxt + "'")
+
+for ($i = 0; $i -lt 8; $i++) {
+  $chk = [W2]::GetDlgItem($h, 2060 + $i)
+  $btn = [W2]::GetDlgItem($h, 2080 + $i)
+  $want = $i -lt 3   # three strips: slots 4..8 stay hidden, like the measure grid
+  Check ("slot " + ($i + 1) + " griglia gruppo") ($chk -ne [IntPtr]::Zero -and $btn -ne [IntPtr]::Zero -and
+    ([W2]::IsWindowVisible($chk) -eq $want) -and ([W2]::IsWindowVisible($btn) -eq $want))
+    ("all=" + [W2]::IsWindowVisible($chk) + " start=" + [W2]::IsWindowVisible($btn) + " etichetta='" + [W2]::Txt($btn) + "'")
+}
+
+# Factory defaults: every channel joins TUTTI and starts IMM.
+Check "All Start attivo di default" ([W2]::GetCheck([W2]::GetDlgItem($h, 2061)) -eq 1) ([W2]::Txt([W2]::GetDlgItem($h, 2081)))
+Check "Start Mode IMM di default" (([W2]::Txt([W2]::GetDlgItem($h, 2081))) -match 'IMM') ([W2]::Txt([W2]::GetDlgItem($h, 2081)))
+
+[W2]::Click([W2]::GetDlgItem($h, 2080))      # ch1 -> FADE IN
+Start-Sleep -Milliseconds 300
+[W2]::Click([W2]::GetDlgItem($h, 2061))      # ch2 fuori da TUTTI
+Start-Sleep -Milliseconds 300
+Check "ch1 passa a FADE" (([W2]::Txt([W2]::GetDlgItem($h, 2080))) -eq '1:FADE') ([W2]::Txt([W2]::GetDlgItem($h, 2080)))
+Check "ch2 esclusa da TUTTI" ([W2]::GetCheck([W2]::GetDlgItem($h, 2061)) -eq 0) ([W2]::Txt([W2]::GetDlgItem($h, 2061)))
+Check "ch3 ancora IMM" (([W2]::Txt([W2]::GetDlgItem($h, 2082))) -eq '3:IMM') ([W2]::Txt([W2]::GetDlgItem($h, 2082)))
+
+# Fade Time lives in its own combo but is picked the same way.
+function PickFade([string]$name, [string]$label) { Pick $name 2100 $label }
+
+PickFade "fade 2 misure" "2 misure"
+Start-Sleep -Milliseconds 300
+
 $bmp = [W2]::Grab($h)
 $png = Join-Path $work 'timing-panel.png'
 $bmp.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
@@ -133,6 +176,14 @@ if ($loop -match '(\d+\.\d)\s*BPM') {
 Check "beat nel readout"  ($loop -match '3/4')       $loop
 Check "misure nel readout" ($loop -match '2 misure') $loop
 Dump-State "after panel edits + tap"
+
+function IniKey([string]$re) {
+  $l = (Get-Content $ini | Select-String $re | Select-Object -First 1).Line
+  if ($l) { $l } else { '<assente>' }
+}
+Check "ini StartMode ch1"     ((IniKey '^Channel1StartMode=') -eq 'Channel1StartMode=1') (IniKey '^Channel1StartMode=')
+Check "ini All Start ch2"     ((IniKey '^Channel2AllStart=') -eq 'Channel2AllStart=0')   (IniKey '^Channel2AllStart=')
+Check "ini FadeMeasures"      ((IniKey '^FadeMeasures=') -eq 'FadeMeasures=2')           (IniKey '^FadeMeasures=')
 
 # The options dialog must be audio-only now.
 [W2]::Cmd($h, 1001)
@@ -173,6 +224,15 @@ Check "loop len restored"  ((SelText 2016) -eq "2")        ("'" + (SelText 2016)
 Check "quantize restored"  ((SelText 2017) -eq "MISURA")   ("'" + (SelText 2017) + "'")
 Check "count-in restored"  ((SelText 2018) -eq "1 MISURA") ("'" + (SelText 2018) + "'")
 Check "ch1 restored"       ((SelText 2020) -eq "4")        ("'" + (SelText 2020) + "'")
+Check "Fade Time restored" ((SelText 2100) -eq "2 misure")  ("'" + (SelText 2100) + "'")
+
+# The two per-track group settings are a control caption and a checkbox, not a
+# combo, so read them directly.
+$btn1 = [W2]::GetDlgItem($h2, 2080)
+$chk2 = [W2]::GetDlgItem($h2, 2061)
+Check "Start Mode restored" ([W2]::Txt($btn1) -eq '1:FADE') ("'" + [W2]::Txt($btn1) + "'")
+Check "All Start restored" ([W2]::GetCheck($chk2) -eq 0) ("check=" + [W2]::GetCheck($chk2))
+Write-Output ("readout dopo il riavvio: " + [W2]::Txt([W2]::GetDlgItem($h2, 1010)))
 
 # Audio settings survive the restart too, and the options dialog still opens
 # (the crash that killed 0.3.1 came from opening it).

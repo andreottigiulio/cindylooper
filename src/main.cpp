@@ -70,6 +70,8 @@ enum : int {
   IDC_BTN_EXPORT  = 1006,
   IDC_BTN_IMPORT  = 1007,
   IDC_BTN_HELP    = 1008,   // reopens the first-run guide
+  IDC_BTN_ALL     = 1009,   // the RC-505 [ALL START/STOP] button
+  IDC_ST_POSITION = 1010,   // measure/beat + remaining time readout
   IDC_BTN_SPLASH_OK = 2101,
   IDC_CMB_DRIVER  = 2001,
   IDC_CMB_IN      = 2002,
@@ -92,6 +94,9 @@ enum : int {
   IDC_CMB_CIN_PLAY = 2019,
   IDC_CMB_MEASURE_BASE = 2020,   // one per mixer channel: base + channel
   IDC_ST_MEASURE_BASE  = 2040,   // the channel number under each of them
+  IDC_CHK_ALL_BASE     = 2060,   // "All Start": does TUTTI play this channel?
+  IDC_BTN_START_BASE   = 2080,   // "Start Mode": IMMEDIATA / FADE IN toggle
+  IDC_CMB_FADE         = 2100,   // Play:Fade Time, in measures
 
   // One control block per mixer channel index (base + channel).
   IDC_CH_REC_BASE    = 3000,
@@ -126,7 +131,15 @@ constexpr double kTempoMax = 250.0;
 // as long as the player wants, 1..32 closes the take after that many measures.
 constexpr int kMeasureAuto = -2;
 constexpr int kMeasureFree = -1;
-constexpr int kMaxGridMeasures = 32;
+constexpr int    kMaxGridMeasures = 32;
+// RC-505 Track:StartMode / Play:Fade Time. A fade always spans whole measures,
+// so the list is in measures; 1 is what the unit ships with.
+constexpr int kStartImmediate = 0;
+constexpr int kStartFadeIn    = 1;
+constexpr int kFadeMeasures[] = { 1, 2, 4, 8 };
+constexpr int kNumFadeMeasures = static_cast<int>(sizeof(kFadeMeasures) / sizeof(kFadeMeasures[0]));
+// Fixed point used by the level ramps: 2^24 keeps a whole gain step in an int.
+constexpr unsigned kUnity = 1u << 24;
 constexpr int    kMaxDrivers  = 64;
 constexpr int    kAsioNameLen = 32;   // asiolist stores driver names in char[32]
 
@@ -141,11 +154,14 @@ constexpr int    kWinWidth         = 418;   // fits the nine buttons per strip
 // The session tempo belongs to the looper, not to the audio driver, so its
 // panel lives on the main window between the status line and the mixer.
 constexpr int    kTimingTop        = 150;
-constexpr int    kTimingHeight     = 216;
+constexpr int    kTimingHeight     = 302;
 constexpr int    kTimingLeft       = 18;    // first column of the panel
 constexpr int    kTimingPitch      = 96;    // four channel slots per grid row
 constexpr int    kTimingSlotWidth  = 88;    // wide enough for AUTO/FREE/32
-constexpr int    kMasterTop        = kTimingTop + kTimingHeight + 32;
+constexpr int    kGroupPitch       = 48;    // eight slots: all-start / start mode
+constexpr int    kGroupWidth       = 44;
+// The master row leaves room for the measure/beat readout above it.
+constexpr int    kMasterTop        = kTimingTop + kTimingHeight + 58;
 constexpr int    kMasterHeight     = 44;
 constexpr int    kChannelsTop      = kMasterTop + kMasterHeight;
 constexpr int    kRowHeight        = 92;   // two button rows per strip
@@ -325,6 +341,16 @@ struct MixerChannel {
   // records as long as the player wants, 1..32 closes the take by itself after
   // that many measures. UI writes it between takes.
   std::atomic<int>      measure{kMeasureAuto};
+  // RC-505 Track:StartMode (0 = IMMEDIATE, 1 = FADE IN) and Play:All Start
+  // (1 = the [ALL START/STOP] button plays this track). Both are per track and
+  // live in the phrase memory on the unit; here they are saved in [Timing].
+  std::atomic<int>      startMode{kStartImmediate};
+  std::atomic<int>      allStart{1};
+  // Level ramp used by Track:StartMode "FADE IN", in 16.16 (kUnity = 1.0). The
+  // callback owns them: playFade scales a playing loop and fadeStep moves it up
+  // to kUnity over Play:Fade Time, then stops.
+  std::atomic<unsigned> playFade{kUnity};
+  std::atomic<unsigned> fadeStep{0};
   // Frames the take in course must not pass: 0 = session grid or buffer.
   // Written by the UI thread when the take starts, read by the callback.
   std::atomic<unsigned> recLimitFrames{0};
@@ -484,6 +510,17 @@ ClickState g_click;
 // exist yet, so a channel added after a restart recovers its own value.
 // 0 means "never set" and behaves as AUTO.
 int g_measurePref[kMaxMixerChannels] = {};
+
+// Same for the two group-start settings, so a strip added after a restart
+// recovers the values saved for its slot.
+int g_startPref[kMaxMixerChannels] = {};
+int g_allStartPref[kMaxMixerChannels] = {};
+// Play:Fade Time, in measures (the unit offers 1..64; the useful range for a
+// loop station fit in these four steps).
+std::atomic<int> g_fadeMeasures{1};
+// Stream-clock frame the measure/beat display counts from: the moment the
+// first take of the session starts, so "misura 1" is where the playing began.
+std::atomic<unsigned long long> g_posOrigin{0};
 
 // Frames of one measure: beats per measure, each one worth 4/denominator of a
 // minute at the given tempo. Zero when any input is unusable.
@@ -760,6 +797,22 @@ void SaveTimingSettings()
     std::sprintf(value, "%d", g_measurePref[i] ? g_measurePref[i] : kMeasureAuto);
     WritePrivateProfileStringA(kIniSectionTiming, key, value, g_iniPath);
   }
+
+  std::sprintf(value, "%d", g_fadeMeasures.load(std::memory_order_relaxed));
+  WritePrivateProfileStringA(kIniSectionTiming, "FadeMeasures", value, g_iniPath);
+  for (int i = 0; i < channels && i < kMaxMixerChannels; ++i) {
+    g_allStartPref[i] = g_mixer.ch[i].allStart.load(std::memory_order_relaxed);
+    g_startPref[i] = g_mixer.ch[i].startMode.load(std::memory_order_relaxed);
+  }
+  for (int i = 0; i < kMaxMixerChannels; ++i) {
+    char key[24];
+    std::sprintf(key, "Channel%dAllStart", i + 1);
+    std::sprintf(value, "%d", g_allStartPref[i]);
+    WritePrivateProfileStringA(kIniSectionTiming, key, value, g_iniPath);
+    std::sprintf(key, "Channel%dStartMode", i + 1);
+    std::sprintf(value, "%d", g_startPref[i]);
+    WritePrivateProfileStringA(kIniSectionTiming, key, value, g_iniPath);
+  }
 }
 
 // Restores the timing, dropping anything out of range back to the defaults.
@@ -808,6 +861,27 @@ void LoadTimingSettings()
     if (m != kMeasureAuto && m != kMeasureFree && !(m >= 1 && m <= kMaxGridMeasures)) continue;
     g_measurePref[i] = m;
     if (i < channels) g_mixer.ch[i].measure.store(m, std::memory_order_relaxed);
+  }
+
+  const int fade = GetPrivateProfileIntA(kIniSectionTiming, "FadeMeasures", 1, g_iniPath);
+  bool knownFade = false;
+  for (int i = 0; i < kNumFadeMeasures; ++i)
+    if (kFadeMeasures[i] == fade) knownFade = true;
+  g_fadeMeasures.store(knownFade ? fade : 1, std::memory_order_relaxed);
+
+  for (int i = 0; i < kMaxMixerChannels; ++i) {
+    char key[24], value[16];
+    std::sprintf(key, "Channel%dAllStart", i + 1);
+    GetPrivateProfileStringA(kIniSectionTiming, key, "1", value, sizeof(value), g_iniPath);
+    const int all = std::atoi(value) ? 1 : 0;
+    g_allStartPref[i] = all;
+    if (i < channels) g_mixer.ch[i].allStart.store(all, std::memory_order_relaxed);
+
+    std::sprintf(key, "Channel%dStartMode", i + 1);
+    GetPrivateProfileStringA(kIniSectionTiming, key, "0", value, sizeof(value), g_iniPath);
+    const int start = std::atoi(value) ? kStartFadeIn : kStartImmediate;
+    g_startPref[i] = start;
+    if (i < channels) g_mixer.ch[i].startMode.store(start, std::memory_order_relaxed);
   }
   RecomputeSessionGrid();
 }
@@ -1068,13 +1142,25 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
 
     if (m == static_cast<int>(LooperMode::PLAY)) {
       int milli = ch.peakMilli.load(std::memory_order_relaxed);
+      // Start Mode "FADE IN" brings the level up over Fade Time; the ramp is
+      // fixed point so no floating state has to be shared with the UI thread.
+      unsigned fade = ch.playFade.load(std::memory_order_relaxed);
+      unsigned step = ch.fadeStep.load(std::memory_order_relaxed);
       for (long i = 0; i < p->frames; ++i) {
-        const double contrib = static_cast<double>(data[pos]) * gain;
+        const double contrib = static_cast<double>(data[pos]) *
+                               gain * (static_cast<double>(fade) / kUnity);
         mix[i] += contrib;
         const int a = PeakMilli(static_cast<float>(contrib));
         if (a > milli) milli = a;
+        if (step && fade < kUnity) {
+          fade += step;
+          if (fade >= kUnity) { fade = kUnity; step = 0; }
+        }
         if (++pos >= len) pos = 0;
       }
+      if (step != ch.fadeStep.load(std::memory_order_relaxed))
+        ch.fadeStep.store(step, std::memory_order_relaxed);
+      ch.playFade.store(fade, std::memory_order_relaxed);
       ch.peakMilli.store(milli, std::memory_order_relaxed);
     } else {
       int milli = ch.peakMilli.load(std::memory_order_relaxed);
@@ -1497,6 +1583,20 @@ void FillQuantizeCombo(HWND h)
   SelectComboItemByData(h, g_quantize.load(std::memory_order_relaxed));
 }
 
+// Play:Fade Time, the length of the fade a Start Mode "FADE" (or the group
+// fade-out) takes, in whole measures.
+void FillFadeTimeCombo(HWND h)
+{
+  SendMessageA(h, CB_RESETCONTENT, 0, 0);
+  for (int i = 0; i < kNumFadeMeasures; ++i) {
+    char text[16];
+    std::snprintf(text, sizeof(text), i == 0 ? "%d misura" : "%d misure", kFadeMeasures[i]);
+    LRESULT idx = SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
+    SendMessageA(h, CB_SETITEMDATA, idx, kFadeMeasures[i]);
+  }
+  SelectComboItemByData(h, g_fadeMeasures.load(std::memory_order_relaxed));
+}
+
 void FillCountInCombo(HWND h, int value)
 {
   SendMessageA(h, CB_RESETCONTENT, 0, 0);
@@ -1557,6 +1657,26 @@ void CreateTimingPanel(HWND h)
     AddControl(h, "STATIC", num, SS_CENTER, x, numY, kTimingSlotWidth, 14,
                IDC_ST_MEASURE_BASE + i);
   }
+
+  // Play:All Start and Track:StartMode for every channel: the number says which
+  // channel a control belongs to, so the two rows stay readable side by side.
+  const int labelD = kTimingTop + 214, ctlD = kTimingTop + 234;
+  const int labelE = kTimingTop + 262, ctlE = kTimingTop + 280;
+  AddControl(h, "STATIC", "Avvio di gruppo:", SS_LEFT, col1, labelD, 138, 14, 0);
+  AddControl(h, "STATIC", "Fade:", SS_LEFT, 162, labelD, 32, 14, 0);
+  AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
+             198, labelD - 3, 68, 200, IDC_CMB_FADE);
+  AddControl(h, "STATIC", "Partenza del canale: IMM = subito, FADE = dissolvenza",
+             SS_LEFT, col1, labelE, 384, 14, 0);
+  for (int i = 0; i < kMaxMixerChannels; ++i) {
+    const int x = col1 + i * kGroupPitch;
+    char text[8];
+    std::sprintf(text, "%d", i + 1);
+    AddControl(h, "BUTTON", text, BS_AUTOCHECKBOX | WS_TABSTOP,
+               x, ctlD, kGroupWidth, 20, IDC_CHK_ALL_BASE + i);
+    AddControl(h, "BUTTON", text, BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
+               x, ctlE, kGroupWidth, 22, IDC_BTN_START_BASE + i);
+  }
 }
 
 // WS_CLIPCHILDREN keeps the parent from wiping the controls, but hiding a slot
@@ -1587,15 +1707,37 @@ void RefreshTimingControls()
 
   // Strips can be added later, so the measure grid follows the channel count.
   const int channels = g_mixer.count.load(std::memory_order_acquire);
+  FillFadeTimeCombo(GetDlgItem(g_main, IDC_CMB_FADE));
   for (int i = 0; i < kMaxMixerChannels; ++i) {
     HWND cmb = GetDlgItem(g_main, IDC_CMB_MEASURE_BASE + i);
     if (!cmb) continue;
     HWND num = GetDlgItem(g_main, IDC_ST_MEASURE_BASE + i);
+    HWND chk = GetDlgItem(g_main, IDC_CHK_ALL_BASE + i);
+    HWND btn = GetDlgItem(g_main, IDC_BTN_START_BASE + i);
     const int show = (i < channels) ? SW_SHOW : SW_HIDE;
     ShowWindow(cmb, show);
     if (num) ShowWindow(num, show);
-    if (i >= channels) { InvalidateFreed(cmb); InvalidateFreed(num); }
-    if (i < channels) FillChannelMeasureCombo(cmb, i);
+    if (chk) ShowWindow(chk, show);
+    if (btn) ShowWindow(btn, show);
+    if (i >= channels) {
+      InvalidateFreed(cmb);
+      InvalidateFreed(num);
+      InvalidateFreed(chk);
+      InvalidateFreed(btn);
+    }
+    if (i >= channels) continue;
+    FillChannelMeasureCombo(cmb, i);
+    // "All Start" of the track and its "Start Mode", shown the way the strip
+    // shows FINE: PLAY / FINE: DUB: the button text carries the value.
+    SendMessageA(chk, BM_SETCHECK,
+                 g_mixer.ch[i].allStart.load(std::memory_order_relaxed)
+                     ? BST_CHECKED : BST_UNCHECKED, 0);
+    const bool fade = g_mixer.ch[i].startMode.load(std::memory_order_relaxed) !=
+                       kStartImmediate;
+    char text[16];
+    std::snprintf(text, sizeof(text), "%d:%s", i + 1, fade ? "FADE" : "IMM");
+    SetWindowTextA(btn, text);
+    SendMessageA(btn, BM_SETCHECK, fade ? BST_CHECKED : BST_UNCHECKED, 0);
   }
   g_timingUiSyncInProgress = false;
 }
@@ -1708,6 +1850,7 @@ void UpdateToggleText()
 {
   SetWindowTextA(GetDlgItem(g_main, IDC_BTN_TOGGLE),
                  g_drv.started ? "FERMA" : "AVVIA");
+  EnableWindow(GetDlgItem(g_main, IDC_BTN_ALL), g_drv.started);
 }
 
 // Updates main window status text with stream and latency information.
@@ -1873,6 +2016,41 @@ void ApplyTimingFromMain(HWND h)
     if (ch.mode.load(std::memory_order_acquire) == static_cast<int>(LooperMode::REC))
       ch.recLimitFrames.store(TakeFrameLimit(ch, streamRate), std::memory_order_relaxed);
     timingChanged = true;
+  }
+
+  // Play:Fade Time drives the ramp of a "FADE" start and of the group stop.
+  const int fade = static_cast<int>(
+      SelectedComboData(GetDlgItem(h, IDC_CMB_FADE),
+                        g_fadeMeasures.load(std::memory_order_relaxed)));
+  if (fade >= 1 && fade <= kMaxGridMeasures &&
+      fade != g_fadeMeasures.load(std::memory_order_relaxed)) {
+    g_fadeMeasures.store(fade, std::memory_order_relaxed);
+    timingChanged = true;
+  }
+
+  // Track:All Start and Track:StartMode, one control pair per channel.
+  for (int i = 0; i < channelCount; ++i) {
+    HWND chk = GetDlgItem(h, IDC_CHK_ALL_BASE + i);
+    HWND btn = GetDlgItem(h, IDC_BTN_START_BASE + i);
+    if (!chk || !btn) continue;
+    MixerChannel& ch = g_mixer.ch[i];
+    const int all = SendMessageA(chk, BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0;
+    if (all != ch.allStart.load(std::memory_order_relaxed)) {
+      ch.allStart.store(all, std::memory_order_relaxed);
+      g_allStartPref[i] = all;
+      timingChanged = true;
+    }
+    const int start = SendMessageA(btn, BM_GETCHECK, 0, 0) == BST_CHECKED
+                          ? kStartFadeIn : kStartImmediate;
+    if (start != ch.startMode.load(std::memory_order_relaxed)) {
+      ch.startMode.store(start, std::memory_order_relaxed);
+      g_startPref[i] = start;
+      char text[16];
+      std::snprintf(text, sizeof(text), "%d:%s", i + 1,
+                    start == kStartFadeIn ? "FADE" : "IMM");
+      SetWindowTextA(btn, text);
+      timingChanged = true;
+    }
   }
 
   if (timingChanged) {
@@ -2103,6 +2281,100 @@ void UpdateLoopInfo()
   if (std::strcmp(current, text) != 0) SetWindowTextA(st, text);
 }
 
+// Seconds before the take or loop that is running ends, or before a start
+// waiting on the grid fires. Negative when this channel is idle.
+double TimeLeftSeconds(const MixerChannel& ch, int mode, double rate,
+                       unsigned long long clock)
+{
+  const unsigned maxFrames = ch.maxFrames.load(std::memory_order_relaxed);
+  const unsigned grid = g_loopFrames.load(std::memory_order_relaxed);
+  const unsigned cap = ch.recLimitFrames.load(std::memory_order_relaxed);
+  if (mode == static_cast<int>(LooperMode::REC)) {
+    const unsigned limit = cap ? (cap < maxFrames ? cap : maxFrames)
+                               : ((grid && grid < maxFrames) ? grid : maxFrames);
+    const unsigned pos = ch.recordPos.load(std::memory_order_relaxed);
+    return limit > pos ? (limit - pos) / rate : 0.0;
+  }
+  if (mode == static_cast<int>(LooperMode::PLAY) ||
+      mode == static_cast<int>(LooperMode::OVERDUB)) {
+    const unsigned len = ch.length.load(std::memory_order_relaxed);
+    unsigned pos = ch.playPos.load(std::memory_order_relaxed);
+    if (pos >= len) pos = 0;
+    return len > pos ? (len - pos) / rate : 0.0;
+  }
+  if (ch.pendingMode.load(std::memory_order_acquire) >= 0) {
+    const unsigned long long at = ch.pendingAt.load(std::memory_order_relaxed);
+    return at > clock ? static_cast<double>(at - clock) / rate : 0.0;
+  }
+  return -1.0;
+}
+
+// Position of the groove (measure of the loop, beat of the measure) and the
+// time still available, the way the play screen of the unit shows them.
+void UpdatePosition()
+{
+  HWND st = g_main ? GetDlgItem(g_main, IDC_ST_POSITION) : nullptr;
+  if (!st) return;
+  const double rate = SessionRate();
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  const unsigned long long clock = g_streamFrames.load(std::memory_order_relaxed);
+  const int grid = g_gridMeasures.load(std::memory_order_relaxed);
+
+  int active = 0;
+  double left = -1.0;
+  for (int i = 0; i < n && i < kMaxMixerChannels; ++i) {
+    MixerChannel& ch = g_mixer.ch[i];
+    const int mode = ch.mode.load(std::memory_order_acquire);
+    const double s = TimeLeftSeconds(ch, mode, rate, clock);
+    if (s < 0.0) continue;
+    ++active;
+    if (left < 0.0 || s < left) left = s;
+  }
+
+  char text[128];
+  if (!g_drv.started || rate <= 0.0) {
+    std::snprintf(text, sizeof(text), "Misura -- | il conteggio parte con lo streaming");
+  } else if (!active) {
+    // Nothing runs: say how long a new take would be, exactly what the channel
+    // will close on (Measure, session grid, or the free buffer length).
+    double best = -1.0;
+    for (int i = 0; i < n && i < kMaxMixerChannels; ++i) {
+      MixerChannel& ch = g_mixer.ch[i];
+      const unsigned cap = TakeFrameLimit(ch, rate);
+      const unsigned maxFrames = ch.maxFrames.load(std::memory_order_relaxed);
+      const unsigned gridFrames = g_loopFrames.load(std::memory_order_relaxed);
+      unsigned frames = cap ? cap : (gridFrames ? gridFrames : maxFrames);
+      if (!frames) continue;
+      const double s = frames / rate;
+      if (best < 0.0 || s < best) best = s;
+    }
+    if (best > 0.0)
+      std::snprintf(text, sizeof(text), "A riposo | una nuova ripresa dura %.2f s", best);
+    else
+      std::snprintf(text, sizeof(text), "A riposo | premi REC per iniziare il conteggio");
+  } else {
+    const double mf = SessionMeasureFrames(rate);
+    const double bf = SessionBeatFrames(rate);
+    const unsigned long long origin = g_posOrigin.load(std::memory_order_relaxed);
+    const unsigned long long pos = clock > origin ? clock - origin : 0;
+    const int num = g_beatNum.load(std::memory_order_relaxed);
+    int measure = 1, beat = 1;
+    if (mf > 0.0 && bf > 0.0 && num > 0) {
+      measure = static_cast<int>(pos / static_cast<unsigned long long>(mf)) + 1;
+      beat = static_cast<int>((pos / static_cast<unsigned long long>(bf)) % num) + 1;
+    }
+    if (grid > 0)
+      std::snprintf(text, sizeof(text), "Misura %d di %d  battuta %d  |  finisce tra %.2f s",
+                    ((measure - 1) % grid) + 1, grid, beat, left);
+    else
+      std::snprintf(text, sizeof(text), "Misura %d  battuta %d  |  finisce tra %.2f s",
+                    measure, beat, left);
+  }
+  char current[128] = {};
+  GetWindowTextA(st, current, sizeof(current));
+  if (std::strcmp(current, text) != 0) SetWindowTextA(st, text);
+}
+
 // Repositions the "Aggiungi canale" button and resizes the window for n rows.
 void LayoutMainWindow(int n)
 {
@@ -2217,6 +2489,11 @@ void CreateChannelControls(int idx)
   // A fresh strip recovers the measure setting saved for its slot.
   g_mixer.ch[idx].measure.store(g_measurePref[idx] ? g_measurePref[idx] : kMeasureAuto,
                                 std::memory_order_relaxed);
+  g_mixer.ch[idx].startMode.store(g_startPref[idx] ? kStartFadeIn : kStartImmediate,
+                                  std::memory_order_relaxed);
+  g_mixer.ch[idx].allStart.store(g_allStartPref[idx] ? 1 : 0, std::memory_order_relaxed);
+  g_mixer.ch[idx].playFade.store(kUnity, std::memory_order_relaxed);
+  g_mixer.ch[idx].fadeStep.store(0, std::memory_order_relaxed);
 
   g_mixer.ch[idx].frame = AddControl(g_main, "STATIC", "",
                                      SS_LEFT | WS_BORDER, 10, y, kRowWidth, 86, 0);
@@ -2467,7 +2744,19 @@ void CancelPendingStart(MixerChannel& ch)
 {
   ch.pendingMode.store(-1, std::memory_order_release);
   ch.pendingAt.store(0, std::memory_order_relaxed);
+  ch.playFade.store(kUnity, std::memory_order_relaxed);
+  ch.fadeStep.store(0, std::memory_order_relaxed);
   g_countInUntil.store(0, std::memory_order_relaxed);
+}
+
+// Play:Fade Time expressed in frames of the running rate; 0 when unusable.
+unsigned FadeFrames()
+{
+  const int measures = g_fadeMeasures.load(std::memory_order_relaxed);
+  const double mf = SessionMeasureFrames(SessionRate());
+  if (measures <= 0 || mf <= 0.0) return 0;
+  const unsigned long long frames = static_cast<unsigned long long>(measures * mf);
+  return frames > 0 ? static_cast<unsigned>(frames) : 0;
 }
 
 // Arms the transition: immediately when the grid says so, otherwise parked on
@@ -2478,15 +2767,34 @@ void StartChannelMode(MixerChannel& ch, int mode, bool recording)
   unsigned long long at = QuantizedStart(recording);
   const double rate = SessionRate();
   const double mf = SessionMeasureFrames(rate);
+  const bool first = !AnythingPlaying();
 
   const int countIn = recording ? g_countInRec.load(std::memory_order_relaxed)
                                 : g_countInPlay.load(std::memory_order_relaxed);
-  if (countIn != 0 && mf > 0.0 && !AnythingPlaying()) {
+  if (countIn != 0 && mf > 0.0 && first) {
     const unsigned long long now = g_streamFrames.load(std::memory_order_relaxed);
     at = now + static_cast<unsigned long long>(mf);
     g_countInUntil.store(at, std::memory_order_relaxed);
   } else {
     g_countInUntil.store(0, std::memory_order_relaxed);
+  }
+
+  // The measure/beat read counts the groove from this first start, which the
+  // quantize has just placed on a boundary of the audio clock.
+  if (first)
+    g_posOrigin.store(at ? at : g_streamFrames.load(std::memory_order_relaxed),
+                      std::memory_order_relaxed);
+
+  ch.playFade.store(kUnity, std::memory_order_relaxed);
+  ch.fadeStep.store(0, std::memory_order_relaxed);
+  // Track:StartMode "FADE IN": the loop comes in over Play:Fade Time.
+  if (mode == static_cast<int>(LooperMode::PLAY) &&
+      ch.startMode.load(std::memory_order_relaxed) == kStartFadeIn) {
+    const unsigned frames = FadeFrames();
+    if (frames) {
+      ch.playFade.store(0, std::memory_order_relaxed);
+      ch.fadeStep.store(kUnity / frames + 1, std::memory_order_relaxed);
+    }
   }
 
   if (at == 0) {
@@ -2636,9 +2944,38 @@ void ChannelStop(int idx)
                   ch.recordRate.load(std::memory_order_relaxed));
   }
   ch.recLimitFrames.store(0, std::memory_order_relaxed);
+  ch.playFade.store(kUnity, std::memory_order_relaxed);
+  ch.fadeStep.store(0, std::memory_order_relaxed);
   ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_release);
   ch.playPos.store(0, std::memory_order_relaxed);
   UpdateChannelStrip(idx);
+}
+
+// The [ALL START/STOP] button of the unit: one press starts every track marked
+// in "All Start" on the same grid boundary, the next one stops everything that
+// is running or waiting, tracks with no phrase included.
+void AllStartStop()
+{
+  if (!g_drv.started) {
+    MessageBoxA(g_main, "Avvia lo streaming prima di usare TUTTI.",
+                kAppTitle, MB_ICONINFORMATION);
+    return;
+  }
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  bool running = false;
+  for (int i = 0; i < n; ++i) {
+    MixerChannel& ch = g_mixer.ch[i];
+    if (ch.mode.load(std::memory_order_acquire) != static_cast<int>(LooperMode::STOPPED) ||
+        ch.pendingMode.load(std::memory_order_acquire) >= 0)
+      running = true;
+  }
+  if (running) {
+    for (int i = 0; i < n; ++i) ChannelStop(i);
+    return;
+  }
+  for (int i = 0; i < n; ++i) {
+    if (g_mixer.ch[i].allStart.load(std::memory_order_relaxed)) ChannelPlay(i);
+  }
 }
 
 // Toggles overdub on the existing loop: playback continues while the input is
@@ -2675,6 +3012,8 @@ void ChannelClear(int idx)
   MixerChannel& ch = g_mixer.ch[idx];
   CancelPendingStart(ch);
   ch.recLimitFrames.store(0, std::memory_order_relaxed);
+  ch.playFade.store(kUnity, std::memory_order_relaxed);
+  ch.fadeStep.store(0, std::memory_order_relaxed);
   ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_release);
   ch.length.store(0, std::memory_order_relaxed);
   ch.recordPos.store(0, std::memory_order_relaxed);
@@ -3040,7 +3379,8 @@ void ExportProject(HWND parent)
                  "%s    {\"index\": %d, \"name\": \"Ch %d\", \"gain\": %.3f, "
                  "\"mute\": %d, \"mode\": \"%s\", \"loopFrames\": %u, "
                  "\"loopSeconds\": %.3f, \"sampleRate\": %.0f, "
-                 "\"endOfLoop\": \"%s\", \"measures\": \"%s\", \"file\": %s}",
+                 "\"endOfLoop\": \"%s\", \"measures\": \"%s\", "
+                 "\"startMode\": \"%s\", \"allStart\": %d, \"file\": %s}",
                  channelsJson.empty() ? "" : ",\n",
                  c + 1, c + 1,
                  ch.gain.load(std::memory_order_relaxed),
@@ -3051,6 +3391,9 @@ void ExportProject(HWND parent)
                  rate,
                  ch.endMode.load(std::memory_order_relaxed) ? "overdub" : "play",
                  measureText,
+                 ch.startMode.load(std::memory_order_relaxed) == kStartFadeIn
+                     ? "fade-in" : "immediate",
+                 ch.allStart.load(std::memory_order_relaxed) ? 1 : 0,
                  fileJson);
     channelsJson += entry;
   }
@@ -3096,7 +3439,8 @@ void ExportProject(HWND parent)
   std::sprintf(line, "    \"loopMeasures\": %d,\n", g_loopLenPref); json += line;
   std::sprintf(line, "    \"quantize\": %d,\n", g_quantize.load(std::memory_order_relaxed)); json += line;
   std::sprintf(line, "    \"countInRec\": %d,\n", g_countInRec.load(std::memory_order_relaxed)); json += line;
-  std::sprintf(line, "    \"countInPlay\": %d\n", g_countInPlay.load(std::memory_order_relaxed)); json += line;
+  std::sprintf(line, "    \"countInPlay\": %d,\n", g_countInPlay.load(std::memory_order_relaxed)); json += line;
+  std::sprintf(line, "    \"fadeMeasures\": %d\n", g_fadeMeasures.load(std::memory_order_relaxed)); json += line;
   json += "  },\n";
   json += "  \"channels\": [\n";
   json += channelsJson;
@@ -3241,6 +3585,8 @@ void ResetMixer()
     ch.mute.store(0, std::memory_order_relaxed);
     ch.measure.store(kMeasureAuto, std::memory_order_relaxed);
     ch.recLimitFrames.store(0, std::memory_order_relaxed);
+    ch.playFade.store(kUnity, std::memory_order_relaxed);
+    ch.fadeStep.store(0, std::memory_order_relaxed);
     ch.pendingMode.store(-1, std::memory_order_release);
     ch.pendingAt.store(0, std::memory_order_relaxed);
   }
@@ -3248,6 +3594,7 @@ void ResetMixer()
   ClearSessionGrid();
   g_countInUntil.store(0, std::memory_order_relaxed);
   g_streamFrames.store(0, std::memory_order_relaxed);
+  g_posOrigin.store(0, std::memory_order_relaxed);
   g_meterVal[kMasterMeterSlot] = 0.0f;
 }
 
@@ -3575,6 +3922,12 @@ void ImportProject(HWND parent)
       g_countInPlay.store(timing->Find("countInPlay") &&
                               timing->Find("countInPlay")->Num() != 0.0
                           ? 1 : 0, std::memory_order_relaxed);
+      if (timing->Find("fadeMeasures")) {
+        const int f = static_cast<int>(timing->Find("fadeMeasures")->Num());
+        for (int i = 0; i < kNumFadeMeasures; ++i)
+          if (kFadeMeasures[i] == f)
+            g_fadeMeasures.store(f, std::memory_order_relaxed);
+      }
 
       if (g_gridMeasures.load(std::memory_order_relaxed) > 0)
         g_loopRate.store(targetRate, std::memory_order_relaxed);
@@ -3622,6 +3975,16 @@ void ImportProject(HWND parent)
         }
         ch.measure.store(m, std::memory_order_relaxed);
         g_measurePref[i] = m;
+      }
+      if (const json::Value* v = entry->Find("startMode")) {
+        const int sm = v->Str() == "fade-in" ? kStartFadeIn : kStartImmediate;
+        ch.startMode.store(sm, std::memory_order_relaxed);
+        g_startPref[i] = sm;
+      }
+      if (const json::Value* v = entry->Find("allStart")) {
+        const int all = v->Num() != 0.0 ? 1 : 0;
+        ch.allStart.store(all, std::memory_order_relaxed);
+        g_allStartPref[i] = all;
       }
     }
 
@@ -3779,7 +4142,7 @@ LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
 // the program. Only system DLLs are used and nothing but the exe is replaced,
 // so cindylooper.ini and exported projects always survive an update.
 
-constexpr const char* kAppVersion = "0.3.2";
+constexpr const char* kAppVersion = "0.3.3";
 constexpr const char* kIniSectionUpdate = "Update";
 constexpr const char* kReleaseUrl =
     "https://api.github.com/repos/andreottigiulio/cindylooper/releases/latest";
@@ -4464,12 +4827,20 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                  378, 10, 28, 28, IDC_BTN_HELP);
       AddControl(h, "BUTTON", "AVVIA", BS_PUSHBUTTON | WS_TABSTOP,
                  10, 44, 180, 40, IDC_BTN_TOGGLE);
+      // The [ALL START/STOP] button of the unit: one press starts the tracks
+      // marked for it, the next one stops them again.
+      AddControl(h, "BUTTON", "TUTTI AVVIA/STOP", BS_PUSHBUTTON | WS_TABSTOP,
+                 196, 44, 212, 40, IDC_BTN_ALL);
       AddControl(h, "STATIC", "", SS_LEFT, 10, 88, kWinWidth - 24, 56, IDC_ST_STATUS);
       CreateTimingPanel(h);
       AddControl(h, "STATIC", "Mixer", SS_LEFT, 10, kTimingTop + kTimingHeight + 8,
                  120, 18, 0);
       AddControl(h, "STATIC", "", SS_LEFT | SS_RIGHT, 150, kTimingTop + kTimingHeight + 8,
                  kWinWidth - 160, 18, IDC_ST_LOOP);
+      // Measure/beat of the session plus the time left, RC-505 style.
+      AddControl(h, "STATIC", "", SS_LEFT,
+                 10, kTimingTop + kTimingHeight + 34,
+                 kWinWidth - 24, 18, IDC_ST_POSITION);
 
       // Master row: one fader and one meter for the whole output bus.
       AddControl(h, "STATIC", "", SS_LEFT | WS_BORDER, 10, kMasterTop,
@@ -4498,6 +4869,7 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       UpdateStatus();
       UpdateChannelStrips();
       UpdateLoopInfo();
+      UpdatePosition();
       UpdateMeters();
       if (g_opts && IsWindowVisible(g_opts)) UpdateInfo();
       break;
@@ -4521,9 +4893,16 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         const bool timing =
             id == IDC_CMB_TEMPO || id == IDC_CMB_BEAT || id == IDC_CMB_LOOPLEN ||
             id == IDC_CMB_QUANTIZE || id == IDC_CMB_CIN_REC ||
-            id == IDC_CMB_CIN_PLAY ||
+            id == IDC_CMB_CIN_PLAY || id == IDC_CMB_FADE ||
             (id >= IDC_CMB_MEASURE_BASE && id < IDC_CMB_MEASURE_BASE + kMaxMixerChannels);
         if (timing && !g_timingUiSyncInProgress) ApplyTimingFromMain(h);
+        break;
+      }
+      // The two per-channel group-start controls toggle on the click itself.
+      if (note == BN_CLICKED &&
+          ((id >= IDC_CHK_ALL_BASE && id < IDC_CHK_ALL_BASE + kMaxMixerChannels) ||
+           (id >= IDC_BTN_START_BASE && id < IDC_BTN_START_BASE + kMaxMixerChannels))) {
+        if (!g_timingUiSyncInProgress) ApplyTimingFromMain(h);
         break;
       }
       if (id == IDC_BTN_TAP) {
@@ -4552,6 +4931,8 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         else StartStream(h);
         UpdateToggleText();
         UpdateStatus();
+      } else if (id == IDC_BTN_ALL) {
+        AllStartStop();
       } else if (id == IDC_BTN_ADD_CH) {
         AddMixerChannel();
       } else if (id == IDC_BTN_HELP) {
