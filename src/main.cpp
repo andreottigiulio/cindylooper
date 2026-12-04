@@ -12,6 +12,8 @@
 #define IEEE754_64FLOAT 1  // Ensure ASIOSampleRate is typedef'd as double, not a struct
 #include <windows.h>
 #include <commctrl.h>      // msctls_trackbar32 for the mixer volume strips
+#include <wininet.h>       // release check and update download over HTTPS
+#include <wincrypt.h>      // SHA-256 of the downloaded zip
 #include <objbase.h>       // CoInitializeEx/CoUninitialize (LEAN_AND_MEAN omits ole2)
 #include <shlobj.h>        // folder picker, shell notifications
 #include <mfapi.h>         // Media Foundation: FLAC export via sink writer
@@ -29,8 +31,10 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <memory>
 #include <new>
 #include <string>
 #include <vector>
@@ -2318,6 +2322,413 @@ LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
   return DefWindowProcA(h, m, w, l);
 }
 
+// ------------------------------------------------------------- self-update
+// At startup a worker thread asks GitHub for the newest release. When that
+// release is newer the UI asks the user; on yes another thread downloads the
+// zip, checks the SHA-256 GitHub reports, unpacks it with the tar.exe that
+// ships with Windows, renames the running image and copies the new one in its
+// place. The freshly installed exe is then started in /update-wait mode: it
+// waits for this process to die, deletes the leftover .old file and relaunches
+// the program. Only system DLLs are used and nothing but the exe is replaced,
+// so cindylooper.ini and exported projects always survive an update.
+
+constexpr const char* kAppVersion = "0.2.1";
+constexpr const char* kIniSectionUpdate = "Update";
+constexpr const char* kReleaseUrl =
+    "https://api.github.com/repos/andreottigiulio/cindylooper/releases/latest";
+constexpr UINT kMsgUpdateFound = WM_APP + 131;      // lParam: ReleaseInfo*
+constexpr UINT kMsgUpdateFailed = WM_APP + 132;     // lParam: std::wstring*
+constexpr UINT kMsgUpdateInstalled = WM_APP + 133;
+
+struct ReleaseInfo {
+  std::string version;   // "0.3.0", no leading v
+  std::string zipUrl;    // download url of the win64 zip asset
+  std::string sha256;    // lowercase hex digest, empty when the API has none
+};
+
+// Compares dotted numeric versions; a leading v and any suffix are ignored.
+int CompareVersions(const std::string& a, const std::string& b)
+{
+  long av[3] = {0, 0, 0}, bv[3] = {0, 0, 0};
+  const std::string* src[2] = {&a, &b};
+  long* dst[2] = {av, bv};
+  for (int n = 0; n < 2; ++n) {
+    const char* p = src[n]->c_str();
+    if (*p == 'v' || *p == 'V') ++p;
+    for (int i = 0; i < 3 && p && *p; ++i) {
+      char* stop = nullptr;
+      dst[n][i] = std::strtol(p, &stop, 10);
+      p = (stop && *stop == '.') ? stop + 1 : nullptr;
+    }
+  }
+  for (int i = 0; i < 3; ++i)
+    if (av[i] != bv[i]) return av[i] < bv[i] ? -1 : 1;
+  return 0;
+}
+
+// Fetches an HTTPS URL with the system WinINet stack: into memory when outBody
+// is given, into a file when outFile is given. Redirects are followed.
+bool HttpFetch(const std::string& url, std::string* outBody, const std::wstring* outFile)
+{
+  if (outBody) outBody->clear();
+  const HINTERNET session = InternetOpenA("cindylooper", INTERNET_OPEN_TYPE_PRECONFIG,
+                                          nullptr, nullptr, 0);
+  if (!session) return false;
+
+  DWORD timeout = 15000;
+  InternetSetOptionA(session, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
+  InternetSetOptionA(session, INTERNET_OPTION_SEND_TIMEOUT, &timeout, sizeof(timeout));
+  InternetSetOptionA(session, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
+
+  const std::wstring wide = Utf8ToWide(url);
+  const HINTERNET req = InternetOpenUrlW(session, wide.c_str(), nullptr, 0,
+                                          INTERNET_FLAG_RELOAD | INTERNET_FLAG_SECURE |
+                                          INTERNET_FLAG_NO_CACHE_WRITE, 0);
+  bool ok = false;
+  HANDLE file = INVALID_HANDLE_VALUE;
+  if (req) {
+    if (outFile) {
+      file = CreateFileW(outFile->c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL, nullptr);
+      ok = file != INVALID_HANDLE_VALUE;
+    } else {
+      ok = true;
+    }
+
+    std::vector<char> buf(65536);
+    DWORD read = 0;
+    while (ok && InternetReadFile(req, buf.data(), static_cast<DWORD>(buf.size()), &read) &&
+           read > 0) {
+      if (outFile) {
+        DWORD written = 0;
+        ok = WriteFile(file, buf.data(), read, &written, nullptr) && written == read;
+      } else {
+        if (outBody->size() + read > (4u << 20)) { ok = false; break; }
+        outBody->append(buf.data(), read);
+      }
+    }
+    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+    InternetCloseHandle(req);
+  }
+  InternetCloseHandle(session);
+  return ok;
+}
+
+// A release tag becomes part of a temp folder name and of the tar.exe command
+// line, so anything outside a plain version token is rejected.
+bool IsSafeVersion(const std::string& v)
+{
+  if (v.empty() || v.size() > 32) return false;
+  if (v.find("..") != std::string::npos) return false;
+  bool hasDigit = false;
+  for (const char c : v) {
+    const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                    (c >= 'A' && c <= 'Z') || c == '.' || c == '-' || c == '_';
+    if (!ok) return false;
+    if (c >= '0' && c <= '9') hasDigit = true;
+  }
+  return hasDigit;
+}
+
+// Reads the release descriptor and picks the zip asset (win64 when present).
+bool ParseRelease(const std::string& body, ReleaseInfo& info)
+{
+  json::Value root;
+  if (!json::Parse(body, root)) return false;
+  const json::Value* tag = root.Find("tag_name");
+  if (!tag) return false;
+  info.version = tag->Str();
+  if (!info.version.empty() && (info.version[0] == 'v' || info.version[0] == 'V'))
+    info.version.erase(0, 1);
+  if (!IsSafeVersion(info.version)) return false;
+
+  const json::Value* assets = root.Find("assets");
+  if (!assets || assets->type != json::Value::Type::Array) return false;
+
+  const json::Value* best = nullptr;
+  for (const json::Value& a : assets->items) {
+    const json::Value* name = a.Find("name");
+    const json::Value* url = a.Find("browser_download_url");
+    if (!name || !url || url->Str().empty()) continue;
+    const std::string n = name->Str();
+    if (n.size() < 4 || n.compare(n.size() - 4, 4, ".zip") != 0) continue;
+    if (!best || n.find("win64") != std::string::npos) best = &a;
+  }
+  if (!best) return false;
+
+  info.zipUrl = best->Find("browser_download_url")->Str();
+  std::string digest;
+  if (const json::Value* d = best->Find("digest")) digest = d->Str();
+  const std::string prefix = "sha256:";
+  if (digest.compare(0, prefix.size(), prefix) == 0)
+    digest = digest.substr(prefix.size());
+  info.sha256 = digest;
+  return true;
+}
+
+// Lowercase hex SHA-256 of a file, through the system crypto provider.
+bool FileSha256(const std::wstring& path, std::string& hexOut)
+{
+  hexOut.clear();
+  const HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return false;
+
+  bool ok = false;
+  HCRYPTPROV prov = 0;
+  HCRYPTHASH hash = 0;
+  if (CryptAcquireContextW(&prov, nullptr, nullptr, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) {
+    if (CryptCreateHash(prov, CALG_SHA_256, 0, 0, &hash)) {
+      std::vector<unsigned char> buf(65536);
+      DWORD read = 0;
+      ok = true;
+      while (ReadFile(f, buf.data(), static_cast<DWORD>(buf.size()), &read, nullptr) &&
+             read > 0) {
+        if (!CryptHashData(hash, buf.data(), read, 0)) { ok = false; break; }
+      }
+      unsigned char digest[32];
+      DWORD len = sizeof(digest);
+      if (ok && CryptGetHashParam(hash, HP_HASHVAL, digest, &len, 0)) {
+        static const char kHex[] = "0123456789abcdef";
+        for (DWORD i = 0; i < len; ++i) {
+          hexOut.push_back(kHex[digest[i] >> 4]);
+          hexOut.push_back(kHex[digest[i] & 15]);
+        }
+      } else {
+        ok = false;
+      }
+      CryptDestroyHash(hash);
+    }
+    CryptReleaseContext(prov, 0);
+  }
+  CloseHandle(f);
+  return ok;
+}
+
+// Looks for a file name anywhere below dir, up to a few levels deep.
+bool FindInTree(const std::wstring& dir, const wchar_t* name, int depth,
+                std::wstring& out)
+{
+  if (depth > 3) return false;
+  WIN32_FIND_DATAW fd{};
+  const HANDLE it = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+  if (it == INVALID_HANDLE_VALUE) return false;
+
+  bool found = false;
+  do {
+    if (fd.cFileName[0] == L'.' && !fd.cFileName[1]) continue;
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+      if (FindInTree(dir + L"\\" + fd.cFileName, name, depth + 1, out)) {
+        found = true;
+        break;
+      }
+    } else if (lstrcmpiW(fd.cFileName, name) == 0) {
+      out = dir + L"\\" + fd.cFileName;
+      found = true;
+      break;
+    }
+  } while (FindNextFileW(it, &fd));
+  FindClose(it);
+  return found;
+}
+
+// Runs a tool and waits for it, so a stalled extractor cannot hang the thread.
+bool RunAndWait(const std::wstring& cmdLine, DWORD& exitCode)
+{
+  std::vector<wchar_t> buf(cmdLine.begin(), cmdLine.end());
+  buf.push_back(0);
+
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  if (!CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                      nullptr, nullptr, &si, &pi))
+    return false;
+
+  const DWORD wait = WaitForSingleObject(pi.hProcess, 120000);
+  GetExitCodeProcess(pi.hProcess, &exitCode);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return wait == WAIT_OBJECT_0 && exitCode != STILL_ACTIVE;
+}
+
+bool StartDetached(const std::wstring& exe, const std::wstring& args)
+{
+  std::wstring line = L"\"" + exe + L"\"";
+  if (!args.empty()) line += L" " + args;
+  std::vector<wchar_t> buf(line.begin(), line.end());
+  buf.push_back(0);
+
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  if (!CreateProcessW(exe.c_str(), buf.data(), nullptr, nullptr, FALSE,
+                      DETACHED_PROCESS, nullptr, nullptr, &si, &pi))
+    return false;
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return true;
+}
+
+bool SelfModulePath(std::wstring& out)
+{
+  wchar_t self[MAX_PATH + 4] = {};
+  const DWORD n = GetModuleFileNameW(nullptr, self, MAX_PATH + 4);
+  if (n == 0 || n > MAX_PATH) return false;
+  out = self;
+  return true;
+}
+
+// Downloads, verifies and installs the new build. Empty result means success
+// and that the cleanup helper is already running.
+std::wstring InstallUpdate(const ReleaseInfo& info)
+{
+  wchar_t tmp[MAX_PATH] = {};
+  if (GetTempPathW(MAX_PATH, tmp) == 0)
+    return L"Impossibile usare la cartella temporanea di Windows.";
+
+  // No trailing backslashes: CreateDirectoryW rejects them and tar.exe would
+  // see them as an escaped quote.
+  const std::wstring dir = std::wstring(tmp) + L"cindylooper-update-" +
+                           Utf8ToWide(info.version);
+  const std::wstring files = dir + L"\\files";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  CreateDirectoryW(files.c_str(), nullptr);
+  if ((GetFileAttributesW(files.c_str()) & FILE_ATTRIBUTE_DIRECTORY) == 0)
+    return L"Impossibile creare la cartella temporanea dell'aggiornamento.";
+
+  const std::wstring zip = dir + L"\\release.zip";
+  DeleteFileW(zip.c_str());
+
+  if (!HttpFetch(info.zipUrl, nullptr, &zip))
+    return L"Download non riuscito: controlla la connessione e riprova.";
+
+  if (!info.sha256.empty()) {
+    std::string hex;
+    if (!FileSha256(zip, hex) || hex != info.sha256)
+      return L"Il file scaricato non corrisponde alla firma SHA-256 della release.";
+  }
+
+  wchar_t sysDir[MAX_PATH] = {};
+  if (GetSystemDirectoryW(sysDir, MAX_PATH) == 0)
+    return L"Impossibile individuare la cartella di sistema di Windows.";
+
+  DWORD tarCode = 1;
+  const std::wstring tarCmd = std::wstring(L"\"") + sysDir +
+      L"\\tar.exe\" -xf \"" + zip + L"\" -C \"" + files + L"\"";
+  if (!RunAndWait(tarCmd, tarCode))
+    return L"Impossibile eseguire tar.exe di Windows.";
+  if (tarCode != 0)
+    return L"Estrazione dello zip non riuscita (codice " + std::to_wstring(tarCode) + L").";
+
+  std::wstring newExe;
+  if (!FindInTree(files, L"cindylooper.exe", 0, newExe))
+    return L"Lo zip scaricato non contiene cindylooper.exe.";
+
+  WIN32_FILE_ATTRIBUTE_DATA fa{};
+  if (!GetFileAttributesExW(newExe.c_str(), GetFileExInfoStandard, &fa) ||
+      fa.nFileSizeLow < 65536)
+    return L"Il programma nello zip sembra incompleto.";
+
+  std::wstring self;
+  if (!SelfModulePath(self))
+    return L"Impossibile individuare il programma in esecuzione.";
+
+  const std::wstring old = self + L".old";
+  DeleteFileW(old.c_str());
+
+  // A loaded image cannot be overwritten but can be renamed: after this the
+  // original path is free for the new file.
+  if (!MoveFileW(self.c_str(), old.c_str()))
+    return L"Impossibile sostituire il programma in esecuzione.";
+  if (!CopyFileW(newExe.c_str(), self.c_str(), FALSE)) {
+    MoveFileW(old.c_str(), self.c_str());
+    return L"Impossibile scrivere il nuovo file: aggiornamento annullato.";
+  }
+
+  const std::wstring pidArg = L"/update-wait " + std::to_wstring(GetCurrentProcessId());
+  if (!StartDetached(self, pidArg)) {
+    return L"Nuovo programma installato: chiudi e riapri CindyLooper per usarlo.";
+  }
+  return std::wstring();
+}
+
+struct CheckArg {
+  HWND main;
+  std::string url;
+  std::string skipped;
+};
+
+DWORD WINAPI UpdateCheckThread(LPVOID raw)
+{
+  const std::unique_ptr<CheckArg> arg(static_cast<CheckArg*>(raw));
+  std::string body;
+  ReleaseInfo info;
+  if (HttpFetch(arg->url, &body, nullptr) && ParseRelease(body, info) &&
+      !info.version.empty() && !info.zipUrl.empty() &&
+      CompareVersions(info.version, kAppVersion) > 0 &&
+      (arg->skipped.empty() || CompareVersions(info.version, arg->skipped) != 0)) {
+    PostMessageW(arg->main, kMsgUpdateFound, 0,
+                 reinterpret_cast<LPARAM>(new ReleaseInfo(info)));
+  }
+  return 0;
+}
+
+struct InstallArg {
+  HWND main;
+  ReleaseInfo info;
+};
+
+DWORD WINAPI UpdateInstallThread(LPVOID raw)
+{
+  const std::unique_ptr<InstallArg> arg(static_cast<InstallArg*>(raw));
+  std::wstring error = InstallUpdate(arg->info);
+  PostMessageW(arg->main, error.empty() ? kMsgUpdateInstalled : kMsgUpdateFailed,
+               0, reinterpret_cast<LPARAM>(new std::wstring(error)));
+  return 0;
+}
+
+// Kick off the startup check unless the user turned it off in the INI.
+void StartUpdateCheck(HWND main)
+{
+  if (GetPrivateProfileIntA(kIniSectionUpdate, "AutoUpdate", 1, g_iniPath) == 0) return;
+
+  char url[512] = {};
+  GetPrivateProfileStringA(kIniSectionUpdate, "ReleaseUrl", kReleaseUrl,
+                           url, sizeof(url), g_iniPath);
+  char skipped[64] = {};
+  GetPrivateProfileStringA(kIniSectionUpdate, "Skipped", "", skipped, sizeof(skipped),
+                           g_iniPath);
+
+  auto* arg = new CheckArg{main, url, skipped};
+  const HANDLE t = CreateThread(nullptr, 0, &UpdateCheckThread, arg, 0, nullptr);
+  if (t) CloseHandle(t); else delete arg;
+}
+
+// Second instance started right after an update: waits for the old process to
+// release its image, removes it, then launches the updated program.
+void RunUpdateHelper(DWORD oldPid)
+{
+  std::wstring self;
+  if (!SelfModulePath(self)) return;
+
+  const HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, oldPid);
+  if (proc) {
+    WaitForSingleObject(proc, 60000);
+    CloseHandle(proc);
+  } else {
+    Sleep(2000);
+  }
+
+  const std::wstring old = self + L".old";
+  for (int i = 0; i < 60; ++i) {
+    if (DeleteFileW(old.c_str())) break;
+    if (GetLastError() == ERROR_FILE_NOT_FOUND) break;
+    Sleep(500);
+  }
+  StartDetached(self, std::wstring());
+}
+
 // Window procedure for the main app window and periodic status updates.
 LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -2331,6 +2742,35 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       if (g_opts && IsWindowVisible(g_opts)) SafeRefreshOptions();
       else if (g_opts) UpdateInfo();
       g_driverOpInProgress = false;
+      return 0;
+    case kMsgUpdateFound: {
+      const std::unique_ptr<ReleaseInfo> info(reinterpret_cast<ReleaseInfo*>(l));
+      if (!info) return 0;
+      const std::wstring msg =
+          std::wstring(L"\u00c8 disponibile CindyLooper ") + Utf8ToWide(info->version) +
+          L" (versione installata: " + Utf8ToWide(kAppVersion) + L").\n\n"
+          L"Vuoi scaricarla e aggiornare adesso?\n"
+          L"Il programma si chiude e riparte da solo; "
+          L"impostazioni e progetti esportati restano invariati.";
+      if (MessageBoxW(h, msg.c_str(), L"Aggiornamento disponibile",
+                      MB_YESNO | MB_ICONQUESTION) == IDYES) {
+        auto* job = new InstallArg{h, *info};
+        const HANDLE t = CreateThread(nullptr, 0, &UpdateInstallThread, job, 0, nullptr);
+        if (t) CloseHandle(t); else delete job;
+      } else {
+        WritePrivateProfileStringA(kIniSectionUpdate, "Skipped",
+                                   info->version.c_str(), g_iniPath);
+      }
+      return 0;
+    }
+    case kMsgUpdateFailed: {
+      const std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring*>(l));
+      if (text) MessageBoxW(h, text->c_str(), L"Aggiornamento", MB_OK | MB_ICONWARNING);
+      return 0;
+    }
+    case kMsgUpdateInstalled:
+      // The helper is already waiting: quitting frees the old image.
+      DestroyWindow(h);
       return 0;
     case WM_CREATE:
       AddControl(h, "BUTTON", "Opzioni audio", BS_PUSHBUTTON | WS_TABSTOP,
@@ -2359,6 +2799,7 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       AddControl(h, "BUTTON", "Aggiungi canale", BS_PUSHBUTTON | WS_TABSTOP,
                  10, kChannelsTop + 4, 160, 26, IDC_BTN_ADD_CH);
       SetTimer(h, 1, 250, nullptr);
+      StartUpdateCheck(h);
       break;
     case WM_TIMER:
       if (g_resetRequested.exchange(false) && g_drv.started) {
@@ -2427,10 +2868,23 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
 } // namespace
 
 // Win32 entry point: registers windows, initializes COM, runs message loop.
-int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
+int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
 {
+  // /update-wait <pid>: cleanup helper started by the previous version.
+  if (cmdLine && std::strstr(cmdLine, "/update-wait")) {
+    const DWORD pid = static_cast<DWORD>(
+        std::strtoul(std::strstr(cmdLine, "/update-wait") + 12, nullptr, 10));
+    RunUpdateHelper(pid);
+    return 0;
+  }
+
   g_hInst = hInst;
   InitIniPath();
+
+  // Self-healing after an update whose helper could not clean up (for example
+  // a build older than this feature): drop the leftover previous image.
+  std::wstring selfPath;
+  if (SelfModulePath(selfPath)) DeleteFileW((selfPath + L".old").c_str());
 
   WNDCLASSA wc{};
   wc.hInstance     = hInst;
@@ -2463,7 +2917,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
   RECT rc{0, 0, kWinWidth, kChannelsTop + kRowHeight + 40};
   DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
   AdjustWindowRect(&rc, style, FALSE);
-  g_main = CreateWindowExA(0, kAppClass, kAppTitle, style,
+  char title[64];
+  std::snprintf(title, sizeof(title), "%s %s", kAppTitle, kAppVersion);
+  g_main = CreateWindowExA(0, kAppClass, title, style,
                            CW_USEDEFAULT, CW_USEDEFAULT,
                            rc.right - rc.left, rc.bottom - rc.top,
                            nullptr, nullptr, hInst, nullptr);

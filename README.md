@@ -6,12 +6,13 @@ singolo driver ASIO, prende un canale di ingresso e lo somma ai loop dei canali
 attivi, mandando il mix a un canale di uscita dello stesso driver.
 
 > Stato: **in sviluppo**. Pass-through, gestione del driver, mixer multicanale,
-> esportazione e importazione del progetto sono usabili; il mixer ha ancora
-> funzioni essenziali (vedi [Limiti noti](#limiti-noti)).
+> esportazione/importazione del progetto e aggiornamento automatico sono
+> usabili; il mixer ha ancora funzioni essenziali
+> (vedi [Limiti noti](#limiti-noti)).
 
 ## Requisiti
 
-- Windows 10 / 11 a 64 bit
+- Windows 10 1803 / 11 a 64 bit (gli aggiornamenti usano `tar.exe` di sistema)
 - Un driver ASIO a 64 bit installato (scheda audio, interfaccia, driver virtuale...)
 - Solo per la build: connessione a internet al primo avvio (la toolchain viene scaricata)
 
@@ -175,6 +176,9 @@ obj/                oggetti di build MSVC (ignorata da git)
    [Esporta e importa progetti](#esporta-e-importa-progetti)).
 7. Le impostazioni audio vengono salvate in `cindylooper.ini` accanto all'eseguibile;
    canali, volumi e master si conservano solo con `Esporta progetto`.
+8. All'avvio il programma controlla le release GitHub: se ne trova una più
+   recente della versione mostrata nella barra del titolo, chiede se aggiornare
+   (vedi [Aggiornamenti automatici](#aggiornamenti-automatici)).
 
 Note d'uso: ingresso e uscita devono stare nello stesso driver; ogni canale è mono e
 registra lo stesso canale di ingresso; il loop dura al massimo 30 secondi alla
@@ -267,6 +271,42 @@ subito dopo l'esportazione.
   cartella del progetto e FLAC illeggibili vengono saltati. Il messaggio finale
   riassume canali e loop caricati, con gli eventuali avvisi.
 
+## Aggiornamenti automatici
+
+All'avvio, in un thread separato, il programma legge
+`https://api.github.com/repos/andreottigiulio/cindylooper/releases/latest` e
+confronta il tag con la versione compilata (`kAppVersion` in `src\main.cpp`,
+mostrata anche nella barra del titolo). Se la release è più recente compare una
+finestra di scelta; con `No` la versione viene annotata in `cindylooper.ini` e
+non viene più riproposta.
+
+Con `Sì`:
+
+1. lo zip della release viene scaricato nella cartella temporanea di Windows;
+2. ne viene verificato l'SHA-256 con il `digest` dichiarato da GitHub
+   (CryptoAPI, nessuna libreria esterna);
+3. lo zip viene scompattato con `tar.exe` incluso in Windows 10 1803 e 11;
+4. il file `cindylooper.exe` in esecuzione viene rinominato in
+   `cindylooper.exe.old` (Windows permette di rinominare un'immagine carica) e
+   il nuovo eseguibile viene copiato al suo posto;
+5. il nuovo eseguibile viene avviato con `/update-wait <pid>`: aspetta che la
+   vecchia istanza chiuda, cancella `cindylooper.exe.old` e riapre il programma.
+
+Se qualcosa va storto (rete, zip senza `cindylooper.exe`, cartelle in sola
+lettura) compare il motivo e il programma resta quello precedente; un `.old`
+rimasto indietro viene rimosso al successivo avvio.
+
+Chiavi in `cindylooper.ini`, sezione `[Update]`:
+
+| Chiave | Effetto |
+| --- | --- |
+| `AutoUpdate=0` | disattiva il controllo all'avvio |
+| `Skipped=0.3.0` | versione già rifiutata, non viene riproposta |
+| `ReleaseUrl=...` | punta il controllo a un'altra release (test) |
+
+Vengono sostituiti solo l'eseguibile: `cindylooper.ini`, i progetti esportati e
+le cartelle dell'app non vengono toccati.
+
 ## Limiti noti
 
 - **Mixer essenziale**: massimo 8 canali, un solo canale di ingresso condiviso,
@@ -285,6 +325,10 @@ subito dopo l'esportazione.
   aggiunge l'ingresso al loop e non è possibile annullarla (solo `AZZERA`).
 - **Riavvio**: fermando e riavviando lo streaming i canali mantengono il proprio
   stato; una registrazione interrotta da `FERMA` riprende all'avvio successivo.
+- **Aggiornamenti**: il controllo usa l'API GitHub senza token (limite 60
+  richieste/ora per IP) e sostituisce solo l'eseguibile, quindi serve un
+  permesso di scrittura nella cartella dell'app; non c'è un pulsante
+  "Controlla aggiornamenti" né il ritorno automatico alla versione precedente.
 - Con GCC non c'è la protezione SEH attorno a `ASIOExit`/`removeCurrentDriver`
   (disponibile solo nelle build MSVC).
 

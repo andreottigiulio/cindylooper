@@ -22,7 +22,7 @@ cl /nologo /W3 /O2 /EHsc /MT /D_CRT_SECURE_NO_WARNINGS /wd4267 ^
   "%ASIOSDK%\host\pc\asiolist.cpp" ^
   /Fo:obj\ /Fe:bin\cindylooper.exe ^
   /link /SUBSYSTEM:WINDOWS ole32.lib user32.lib gdi32.lib advapi32.lib ^
-  comctl32.lib shell32.lib mfplat.lib mfreadwrite.lib mfuuid.lib
+  comctl32.lib shell32.lib mfplat.lib mfreadwrite.lib mfuuid.lib wininet.lib
 
 if errorlevel 1 (echo BUILD FALLITO & exit /b 1)
 echo Build OK: bin\cindylooper.exe
