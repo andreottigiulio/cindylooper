@@ -10,6 +10,19 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 > usabili; il mixer ha ancora funzioni essenziali
 > (vedi [Limiti noti](#limiti-noti)).
 
+## Novità 0.3.1
+
+- **UNDO / REDO multilivello**: ogni canale tiene una cronologia di tutti i take
+  (registrazioni e overdub), non più solo l'ultimo. Con `UNDO` si scende take per
+  take, con `REDO` si risale; un take nuovo cancella il REDO dei livelli annullati.
+- **Contatore dei take**: la casella `Take N` sulla riga bassa della striscia
+  mostra il take corrente — il primo take è 1, il primo overdub 2, il secondo
+  overdub 3 e così via — e i pulsanti riportano il numero del take su cui agiscono
+  (`UNDO 3`, `REDO 3`).
+- **Cronologia con limite di memoria**: gli stati salvati occupano solo gli
+  audio che contengono, con un tetto di 64 MB per canale; oltre, si perdono i
+  take più vecchi. `AZZERA` azzera contatore e cronologia.
+
 ## Novità 0.3.0
 
 - **Durata di sessione**: il primo loop completato fissa la griglia (massima
@@ -198,8 +211,11 @@ obj/                oggetti di build MSVC (ignorata da git)
    - `OVERDUB` è un interruttore: mentre è attivo il loop continua a suonare e
      l'ingresso viene sommato nel buffer del loop, così si sovraincide.
    - `AZZERA` cancella il loop registrato e riporta il canale a fermo.
-   - `UNDO` annulla l'ultimo take del canale; `REDO` riapplica l'overdub
-     annullato (compare solo dopo un undo di overdub).
+   - `UNDO n` / `REDO n`: la cronologia del canale è multilivello. Il numero sul
+     pulsante è il take su cui agisce: `UNDO 3` toglie il take 3 e riporta al 2,
+     `REDO 3` riapplica il take 3 annullato. La casella a destra mostra il take
+     corrente (`Take 3`); il conteggio riparte da `AZZERA`, che cancella anche
+     tutta la cronologia del canale.
    - `FINE: PLAY` / `FINE: DUB` sceglie l'azione a fine loop: avviare la
      riproduzione oppure continuare in overdub.
    I pulsanti non applicabili sono disabilitati (es. `PLAY` e `OVERDUB` senza loop,
@@ -373,9 +389,10 @@ le cartelle dell'app non vengono toccati.
   buffer già allocati.
 - **Stato non persistito**: canali, volumi, master e loop vivono solo in memoria e si
   perdono alla chiusura; per conservarli si esporta il progetto.
-- **Undo limitato**: un solo livello per canale (snapshot in RAM grande quanto il
-  buffer del canale, quindi +30 s per canale al primo take); `AZZERA` non è
-  annullabile; `REDO` vale solo per un overdub annullato.
+- **Undo multilivello ma solo in RAM**: la cronologia di ogni canale conserva i
+  take con un tetto di 64 MB per canale (oltre si perdono i più vecchi); non
+  sopravvive a `AZZERA` (che la cancella) né alla chiusura del programma.
+  Un take in corso non è annullabile: `UNDO`/`REDO` agiscono solo a take chiuso.
 - Niente misure/BPM, metronomo o contatori; nessun mixer tra ingresso e loop oltre
   alla somma con il monitor diretto dell'ingresso. L'overdub è cumulativo: ogni
   passata aggiunge l'ingresso al loop e si annulla con `UNDO` o `AZZERA`.

@@ -1,58 +1,69 @@
-# Handoff — CindyLooper 0.3.0
+# Handoff — CindyLooper 0.3.1
 
 Stato al 2026-12-04. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
 estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
 italiano.
 
-## Fatto in questo giro (0.3.0)
+## Fatto in questo giro (0.3.1)
 
-Base già presente nel working tree e inclusa in questa release: griglia di
-sessione (`g_loopFrames`/`ClaimLoopGrid`, limite di registrazione), `MUTE` per
-canale, `PLAY` che riparte dal primo campione, meter/master con decay.
+Base 0.3.0 già rilasciata (tag `v0.3.0`): griglia di sessione, `MUTE`, `PLAY`
+che riparte dal primo campione, un take alla volta, `FINE: PLAY`/`FINE: DUB`,
+undo/redo a 1 livello, refresh indicatori da GUI.
 
-1. **Un solo take alla volta** (`EndOtherTakes`, chiamata da `ChannelRec` e
-   `ChannelOverdub`): avviare un take chiude quello in corso su un altro canale
-   (`REC` -> `PLAY` e fissa la griglia se serve; `OVERDUB` -> `PLAY`).
-   `REC` premuto mentre il canale è in `OVERDUB` chiude l'overdub e resta in
-   `PLAY` (un secondo `REC` apre il take nuovo, senza cancellare nulla).
-2. **Fine loop per canale** (`MixerChannel::endMode`, pulsante `FINE: PLAY` /
-   `FINE: DUB`): la passata di registrazione in `OnBufferSwitch`, quando
-   `recordPos` raggiunge la griglia (o il buffer), va in `PLAY` o in `OVERDUB`.
-3. **UNDO / REDO per canale** (un livello): `undoData` è uno snapshot grande
-   quanto il buffer del canale, allocato al primo take (`EnsureUndoBuffer`).
-   `SnapshotForUndo` copia prima del take; `ChannelUndo`/`ChannelRedo` fanno
-   *swap* dei puntatori con `SwapUndoSlot` (mai copie: il thread audio non vede
-   mai un buffer liberato). `undoValid` viene consumato dall'undo; `redoValid`
-   esiste solo se il take annullato era un overdub. `AZZERA` invalida entrambi.
-   Undo/redo disabilitati durante `REC`/`OVERDUB`.
-4. **Refresh indicatori scelto dalla GUI** (`Opzioni audio` ->
-   `Aggiornamento indicatori`, combo `IDC_CMB_REFRESH`, valori 16/25/50/100/250
-   ms, default 50). Salvato in `cindylooper.ini` `[Display] IndicatorRefreshMs`.
-   `ApplyMeterRefresh` riarma il timer, chiama `timeBeginPeriod(1)` sotto i 16 ms
-   e ricalcola `g_meterDecay = 0.55^(ms/250)` così la dissolvenza resta
-   identica. Link: `winmm`.
+1. **UNDO / REDO multilivello per canale**: via lo slot singolo (`undoData`,
+   `undoValid`, `redoValid`, `lastTakeDub`), ora `MixerChannel::undoStack` e
+   `redoStack` sono `std::vector<TakeState>` (solo thread UI).
+   - `TakeState{buf,len,rate,version}`: `buf` contiene **solo `len` frame**, non
+     l'intero buffer; il buffer live non cambia mai puntatore né capacità
+     (`maxFrames` resta quello allocato al primo `REC`), quindi un callback in
+     `PLAY` non può finire fuori limite.
+   - `BeginTakeHistory(ch)` (chiamata da `ChannelRec` e `ChannelOverdub` prima
+     che il take modifichi il loop): svuota `redoStack`, copia il loop live in
+     uno snapshot, lo spinge su `undoStack` e incrementa `takeVersion`. Con
+     `len == 0` spinge uno stato vuoto (`buf = nullptr`): l'undo del primo take
+     cancella il loop.
+   - `StepHistory(ch, from, to)` è lo stesso passo per undo e redo: copia lo
+     snapshot in cima a `from` dentro il buffer live e posteggia in `to` lo
+     stato che il live sostituiva.
+   - `ChannelUndo`/`ChannelRedo`: bloccati durante `REC`/`OVERDUB`, stack vuoto =
+     niente; dopo il passo `recordPos = 0`, `playPos` limitato, `mode = len > 0
+     ? PLAY : STOPPED`; l'undo chiama `ReleaseGridIfEmpty()`.
+   - `TrimHistory` + `kMaxHistoryBytes` (64 MB per canale, `HistoryBytes` somma
+     `undoStack` + `redoStack`): si buttano gli stati più vecchi, mai l'ultimo.
+   - `ChannelClear` (`AZZERA`) libera entrambi gli stack e porta `takeVersion`
+     a 0; `ResetMixer` e `WM_DESTROY` liberano gli stack insieme a `data`.
+2. **Indicatore numerico**: `takeVersion` è il contatore dei take (primo take 1,
+   primo overdub 2, ...). `UpdateChannelStrip` scrive `Take N` nella casella
+   `takeLabel` (`IDC_CH_TAKE_BASE`, statico `SS_CENTER|WS_BORDER`), `UNDO n` sul
+   pulsante undo (n = take corrente, quello che viene tolto) e `REDO n` (n =
+   `redoStack.back().version`, il take che viene riapplicato); senza storia i
+   testi restano `UNDO`/`REDO` e la casella è vuota. Righe striscia: `UNDO` 16
+   w60, `REDO` 80 w60, `FINE:` 144 w118, casella 272 w100.
+3. All'import di un progetto un loop caricato vale come take 1.
 
-Extra: `endOfLoop` esportato/importato in `project.json`; layout striscia su due
-righe (`kRowHeight` 92); bump `kAppVersion` 0.3.0; CMake project 0.3.0.
+Extra: bump `kAppVersion` 0.3.1; CMake project 0.3.1.
 
 ## Mappa del codice (`src/main.cpp`, un namespace anonimo)
 
-- Costanti/ID: `kRowHeight`, `IDC_CH_END_BASE`/`UNDO`/`REDO`, `IDC_CMB_REFRESH`.
+- Costanti/ID: `kRowHeight`, `kMaxHistoryBytes`, `IDC_CH_END_BASE`/`UNDO`/
+  `REDO`/`TAKE_BASE`, `IDC_CMB_REFRESH`.
 - `MixerChannel`: atomics `data/maxFrames/length/recordPos/playPos/mode/gain/
-  mute/recordRate/peakMilli/endMode/undoData/undoLen/undoRate/undoValid/
-  redoValid/lastTakeDub` + HWND della striscia.
+  mute/recordRate/peakMilli/endMode/takeVersion` + `undoStack`/`redoStack`
+  (thread UI) + HWND della striscia (`takeLabel` incluso).
 - `OnBufferSwitch`: passata di registrazione (limite = griglia) e passata di
   riproduzione/overdub; nessuna allocazione, nessun lock.
 - Griglia: `g_loopFrames`/`g_loopRate`, `ClaimLoopGrid`, `ReleaseGridIfEmpty`.
 - Comandi: `ChannelRec/Play/Stop/Overdub/Clear/Mute/Undo/Redo/EndMode`,
-  `EndOtherTakes`, `SnapshotForUndo`, `SwapUndoSlot`.
-- UI: `UpdateChannelStrip`, `CreateChannelControls` (9 pulsanti), `LayoutMainWindow`,
-  meter (`g_meterVal`, `MeterProc`, `UpdateMeter`), opzioni (`OpenOptions`,
-  `RefreshOptionsControls`, `ApplyOptionsFromDialog`).
+  `EndOtherTakes`, storia: `FreeHistory`, `HistoryBytes`, `TrimHistory`,
+  `BeginTakeHistory`, `StepHistory`.
+- UI: `UpdateChannelStrip` (testi numerici), `CreateChannelControls` (9 pulsanti
+  + casella take), `LayoutMainWindow`, meter (`g_meterVal`, `MeterProc`,
+  `UpdateMeter`), opzioni (`OpenOptions`, `RefreshOptionsControls`,
+  `ApplyOptionsFromDialog`).
 - Timer: `WM_CREATE` -> `ApplyMeterRefresh(h)`; `WM_TIMER` aggiorna stato,
   strisce, info griglia e meter.
-- `ResetMixer`/`WM_DESTROY`: liberano `data` **e** `undoData`.
+- `ResetMixer`/`WM_DESTROY`: liberano `data` **e** entrambi gli stack.
 
 ## Test
 
@@ -61,8 +72,10 @@ con `#define WinMain ...`, costruisce `StreamParams` finti e guida
 `OnBufferSwitch`). Copre: griglia dal primo loop, cap sui loop successivi,
 chiusura anticipata, riproduzione completa, riavvio `PLAY`, mute, re-record,
 rilascio griglia, cambio rate, esclusione dei take, fine loop in overdub,
-undo/redo (anche undo di un take nuovo e rilascio griglia). **55 controlli, tutti
-verdi.** Compilazione (dalla radice del repo):
+undo/redo su take e overdub, sezione 15 = passeggiata multilivello (take 1/2/3,
+undo fino al vuoto, redo fino in cima, redo fermo all'ultimo, nuovo take che
+cancella il redo, 20 overdub con `TakeOf`/`UndoDepth` e ritracciata completa).
+**72 controlli, tutti verdi.** Compilazione (dalla radice del repo):
 
 ```
 work/tools/mingw64/bin/g++.exe -std=c++17 -O2 -w -D_CRT_SECURE_NO_WARNINGS \
@@ -73,6 +86,13 @@ work/tools/mingw64/bin/g++.exe -std=c++17 -O2 -w -D_CRT_SECURE_NO_WARNINGS \
   -lwininet -lwinmm
 ```
 
+UI dei take: `work/take-ui.cpp` (stessa tecnica) crea la finestra vera, guida
+`ChannelRec`/`ChannelOverdub`/`ChannelUndo`/`ChannelRedo`/`ChannelClear` e
+stampa `Take N` / `UNDO n` / `REDO n` + dump BMP in `work/take-ui-*.png`
+(`take=Take 4 undo='UNDO 4'`, dopo 2 undo `take=Take 2 undo='UNDO 2'
+redo='REDO 3'`, dopo `AZZERA` tutto vuoto). Compilare come l'harness sostituendo
+`work/timing-test.cpp` con `work/take-ui.cpp`.
+
 UI: `powershell -File work/mixer-ui.ps1` (strisce) e `work/options-ui.ps1`
 (dialogo opzioni con la combo refresh), screenshot in `work/*.png`.
 
@@ -80,18 +100,28 @@ UI: `powershell -File work/mixer-ui.ps1` (strisce) e `work/options-ui.ps1`
 
 - La griglia è **solo un tetto**: niente viene mai tagliato; `FINE REC` anticipato
   è lecito; la riproduzione non deve mai tagliare (test esistenti).
-- 0.3.0 è la prima release con griglia, `MUTE`, riavvio `PLAY` e undo: nel tag
-  `v0.2.1` non c'erano, quindi non dare per verificati dall'utente quei punti
-  oltre a export/import e aggiornamento automatico.
+- `maxFrames` non cambia mai dopo la prima allocazione: gli snapshot più corti
+  del buffer sono sicuri **perché** il loop live non viene mai sostituito da un
+  buffer più piccolo (`StepHistory` copia dentro `data`, non scambia puntatori).
+- Ogni buffer `new[]` vive o in `data` o in uno stack, mai in entrambi:
+  `BeginTakeHistory` alloca e copia, `StepHistory` libera lo snapshot usato dopo
+  averlo copiato, `FreeHistory`/`ResetMixer`/`WM_DESTROY` chiudono il conto.
+- Un take in corso non si annulla: `ChannelUndo`/`ChannelRedo` escono se
+  `REC`/`OVERDUB`.
+- `AZZERA` non è annullabile e azzera `takeVersion`.
 - `recordRate` cambia con il rate: una griglia a rate diverso viene scartata al
   `REC`.
-- Lo swap undo/redo è sicuro perché entrambi i buffer sono `maxFrames`.
 
 ## Caveat onesti
 
 - Il percorso audio reale (driver ASIO vero) non è provabile su questa macchina:
   verificato solo con harness e UI senza driver.
-- Undo = 1 livello per canale; +30 s di RAM per canale al primo take.
+- `undo`/`redo` copiano dentro il buffer live mentre il canale suona: il blocco
+  in corso può contenere un mix dei due stati (un click di pochi ms). Swappare
+  i puntatori eviterebbe il problema ma imporrebbe snapshot grandi quanto il
+  buffer (64 MB di RAM per canale a 192 kHz).
+- La cronologia non è salvata in `project.json`: dopo import/export restano solo
+  i loop, il contatore riparte da 1.
 - `timeBeginPeriod` resta alzato finché l'app vive se si sceglie 16 ms.
 - `REC` durante `OVERDUB` chiude e torna `PLAY` (scelta: evitare di cancellare
   il loop per un tocco sbagliato). Sull'RC-505 il dubbio non esiste: il tasto e'

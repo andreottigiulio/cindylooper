@@ -87,6 +87,7 @@ enum : int {
   IDC_CH_END_BASE    = 3900,
   IDC_CH_UNDO_BASE   = 4000,
   IDC_CH_REDO_BASE   = 4100,
+  IDC_CH_TAKE_BASE   = 4200,
 };
 
 enum class LooperMode { STOPPED, REC, PLAY, OVERDUB };
@@ -100,6 +101,9 @@ constexpr int    kAsioNameLen = 32;   // asiolist stores driver names in char[32
 // under MixerState; strips are created on demand by the UI thread.
 constexpr int    kMaxMixerChannels = 8;
 constexpr int    kMaxLoopSeconds   = 30;   // per-channel recording length cap
+// Undo snapshots only keep the audio of one take, so 64 MB per channel holds
+// dozens of levels on a normal loop and drops the oldest when it is exceeded.
+constexpr size_t kMaxHistoryBytes  = 64u * 1024u * 1024u;
 constexpr int    kWinWidth         = 418;   // fits the nine buttons per strip
 constexpr int    kMasterTop        = 176;  // master fader + meter row
 constexpr int    kMasterHeight     = 44;
@@ -211,6 +215,15 @@ void WriteSample(unsigned char* p, long type, double s)
 }
 
 // --------------------------------------------------------------- app state
+// One undoable state of a channel: the loop audio as it was before the take
+// that replaced it. Snapshots only hold `len` frames, never the full buffer.
+struct TakeState {
+  float*   buf = nullptr;
+  unsigned len = 0;
+  double   rate = 0.0;
+  int      version = 0;   // take counter the loop was at when saved
+};
+
 // One mixer channel: a mono loop with its own gain and mute. All fields shared
 // with the audio thread are atomics; the callback never locks and never
 // allocates.
@@ -226,15 +239,12 @@ struct MixerChannel {
   std::atomic<double>   recordRate{0.0};  // sample rate of the current loop
   std::atomic<int>      peakMilli{0};     // peak since the last UI meter poll
   std::atomic<int>      endMode{0};       // at grid end: 0 = PLAY, 1 = OVERDUB
+  std::atomic<int>      takeVersion{0};   // 1 after the first take, +1 per take
 
-  // One swap slot: undo/redo exchange it with data, so no copy happens while
-  // the audio thread reads the loop. Both buffers are always maxFrames long.
-  std::atomic<float*>   undoData{nullptr};
-  std::atomic<unsigned> undoLen{0};
-  std::atomic<double>   undoRate{0.0};
-  std::atomic<int>      undoValid{0};
-  std::atomic<int>      redoValid{0};
-  std::atomic<int>      lastTakeDub{0};   // the undone take was an overdub
+  // UI thread only: undo/redo history. undoStack holds the states before the
+  // live one (newest last), redoStack the states undone away (nearest last).
+  std::vector<TakeState> undoStack;
+  std::vector<TakeState> redoStack;
 
   // UI thread only: channel strip controls.
   HWND frame = nullptr;
@@ -250,6 +260,7 @@ struct MixerChannel {
   HWND undo = nullptr;
   HWND redo = nullptr;
   HWND endBtn = nullptr;
+  HWND takeLabel = nullptr;
 };
 
 struct MixerState {
@@ -277,24 +288,6 @@ bool EnsureChannelBuffer(MixerChannel& ch, double sampleRate)
   }
   ch.maxFrames.store(static_cast<unsigned>(frames), std::memory_order_relaxed);
   ch.data.store(buf, std::memory_order_release);
-  return true;
-}
-
-// Allocates the undo/redo slot at the same capacity as the loop buffer, so a
-// pointer swap can never put the audio thread out of bounds.
-bool EnsureUndoBuffer(MixerChannel& ch)
-{
-  if (ch.undoData.load(std::memory_order_acquire)) return true;
-  const unsigned frames = ch.maxFrames.load(std::memory_order_relaxed);
-  if (frames == 0) return false;
-
-  float* buf = nullptr;
-  try {
-    buf = new float[frames]();
-  } catch (const std::bad_alloc&) {
-    return false;
-  }
-  ch.undoData.store(buf, std::memory_order_release);
   return true;
 }
 
@@ -1329,12 +1322,33 @@ void UpdateChannelStrip(int idx)
   }
   const bool writing = mode == static_cast<int>(LooperMode::REC) ||
                        mode == static_cast<int>(LooperMode::OVERDUB);
-  if (ch.undo)
-    EnableWindow(ch.undo, !writing &&
-                              ch.undoValid.load(std::memory_order_relaxed) != 0);
-  if (ch.redo)
-    EnableWindow(ch.redo, !writing &&
-                              ch.redoValid.load(std::memory_order_relaxed) != 0);
+  const int version = ch.takeVersion.load(std::memory_order_relaxed);
+  const bool canUndo = !writing && !ch.undoStack.empty();
+  const bool canRedo = !writing && !ch.redoStack.empty();
+  // The number on each button is the take it acts on: UNDO drops the current
+  // take, REDO re-applies the take that was undone.
+  char text[32];
+  if (ch.undo) {
+    EnableWindow(ch.undo, canUndo);
+    std::snprintf(text, sizeof(text), canUndo ? "UNDO %d" : "UNDO", version);
+    char current[32] = {};
+    GetWindowTextA(ch.undo, current, sizeof(current));
+    if (std::strcmp(current, text) != 0) SetWindowTextA(ch.undo, text);
+  }
+  if (ch.redo) {
+    EnableWindow(ch.redo, canRedo);
+    std::snprintf(text, sizeof(text), canRedo ? "REDO %d" : "REDO",
+                  canRedo ? ch.redoStack.back().version : 0);
+    char current[32] = {};
+    GetWindowTextA(ch.redo, current, sizeof(current));
+    if (std::strcmp(current, text) != 0) SetWindowTextA(ch.redo, text);
+  }
+  if (ch.takeLabel) {
+    std::snprintf(text, sizeof(text), version > 0 ? "Take %d" : "", version);
+    char current[32] = {};
+    GetWindowTextA(ch.takeLabel, current, sizeof(current));
+    if (std::strcmp(current, text) != 0) SetWindowTextA(ch.takeLabel, text);
+  }
 }
 
 void UpdateChannelStrips()
@@ -1513,13 +1527,16 @@ void CreateChannelControls(int idx)
 
   g_mixer.ch[idx].undo = AddControl(g_main, "BUTTON", "UNDO",
                                     BS_PUSHBUTTON | WS_TABSTOP,
-                                    16, y + 62, 52, 24, IDC_CH_UNDO_BASE + idx);
+                                    16, y + 62, 60, 24, IDC_CH_UNDO_BASE + idx);
   g_mixer.ch[idx].redo = AddControl(g_main, "BUTTON", "REDO",
                                     BS_PUSHBUTTON | WS_TABSTOP,
-                                    72, y + 62, 52, 24, IDC_CH_REDO_BASE + idx);
+                                    80, y + 62, 60, 24, IDC_CH_REDO_BASE + idx);
   g_mixer.ch[idx].endBtn = AddControl(g_main, "BUTTON", "FINE: PLAY",
                                       BS_PUSHBUTTON | WS_TABSTOP,
-                                      128, y + 62, 118, 24, IDC_CH_END_BASE + idx);
+                                      144, y + 62, 118, 24, IDC_CH_END_BASE + idx);
+  g_mixer.ch[idx].takeLabel = AddControl(g_main, "STATIC", "",
+                                         SS_CENTER | WS_BORDER,
+                                         272, y + 62, 100, 24, IDC_CH_TAKE_BASE + idx);
   UpdateChannelStrip(idx);
 }
 
@@ -1556,42 +1573,94 @@ void EndOtherTakes(int keep)
   }
 }
 
-// Copies the live take into the undo slot before a take changes it. One level
-// is kept: undo swaps the two buffers, redo swaps them back.
-void SnapshotForUndo(MixerChannel& ch, bool isOverdub)
+// Frees every snapshot of one history stack.
+void FreeHistory(std::vector<TakeState>& stack)
 {
-  float* data = ch.data.load(std::memory_order_acquire);
-  if (!data || !EnsureUndoBuffer(ch)) {
-    ch.undoValid.store(0, std::memory_order_relaxed);
-    ch.redoValid.store(0, std::memory_order_relaxed);
-    return;
-  }
-  const unsigned len = ch.length.load(std::memory_order_relaxed);
-  if (len > 0)
-    std::memcpy(ch.undoData.load(std::memory_order_relaxed), data,
-                static_cast<size_t>(len) * sizeof(float));
-  ch.undoLen.store(len, std::memory_order_relaxed);
-  ch.undoRate.store(ch.recordRate.load(std::memory_order_relaxed), std::memory_order_relaxed);
-  ch.undoValid.store(1, std::memory_order_relaxed);
-  ch.redoValid.store(0, std::memory_order_relaxed);
-  ch.lastTakeDub.store(isOverdub ? 1 : 0, std::memory_order_relaxed);
+  for (TakeState& state : stack) delete[] state.buf;
+  stack.clear();
 }
 
-// Exchanges the live loop with the undo slot (shared by undo and redo).
-void SwapUndoSlot(MixerChannel& ch)
+// Audio bytes currently kept by both stacks of a channel.
+size_t HistoryBytes(const MixerChannel& ch)
+{
+  size_t bytes = 0;
+  for (const TakeState& s : ch.undoStack) bytes += static_cast<size_t>(s.len) * sizeof(float);
+  for (const TakeState& s : ch.redoStack) bytes += static_cast<size_t>(s.len) * sizeof(float);
+  return bytes;
+}
+
+// Caps the history per channel: the oldest states are dropped first, so the
+// newest takes stay undoable even on a long loop.
+void TrimHistory(MixerChannel& ch)
+{
+  while (ch.undoStack.size() > 1 && HistoryBytes(ch) > kMaxHistoryBytes) {
+    delete[] ch.undoStack.front().buf;
+    ch.undoStack.erase(ch.undoStack.begin());
+  }
+}
+
+// Saves the live loop before a new take changes it and moves the counter on:
+// the first take is 1, every following take increments it.
+void BeginTakeHistory(MixerChannel& ch)
+{
+  FreeHistory(ch.redoStack);   // a new take supersedes the undone states
+  const unsigned len = ch.length.load(std::memory_order_relaxed);
+  float* live = ch.data.load(std::memory_order_acquire);
+  if (len == 0 || !live) {
+    // An empty channel still gets a state: undoing the first take erases it.
+    TakeState empty;
+    empty.version = ch.takeVersion.load(std::memory_order_relaxed);
+    ch.undoStack.push_back(empty);
+    ch.takeVersion.store(empty.version + 1, std::memory_order_relaxed);
+    return;
+  }
+
+  TakeState state;
+  state.buf = new (std::nothrow) float[len];
+  if (!state.buf) {              // out of memory: this take simply won't be undoable
+    ch.takeVersion.store(ch.takeVersion.load(std::memory_order_relaxed) + 1,
+                         std::memory_order_relaxed);
+    return;
+  }
+  std::memcpy(state.buf, live, static_cast<size_t>(len) * sizeof(float));
+  state.len = len;
+  state.rate = ch.recordRate.load(std::memory_order_relaxed);
+  state.version = ch.takeVersion.load(std::memory_order_relaxed);
+
+  ch.undoStack.push_back(state);
+  ch.takeVersion.store(state.version + 1, std::memory_order_relaxed);
+  TrimHistory(ch);
+}
+
+// Moves one step along the history: the snapshot of `from` is copied into the
+// live loop and the loop it replaces is parked in `to`. Undo and redo are the
+// same step in opposite directions. The live buffer keeps its identity and its
+// capacity, so a callback running in PLAY mode never sees another allocation.
+void StepHistory(MixerChannel& ch, std::vector<TakeState>& from,
+                 std::vector<TakeState>& to)
 {
   float* live = ch.data.load(std::memory_order_relaxed);
-  float* snap = ch.undoData.load(std::memory_order_relaxed);
-  ch.data.store(snap, std::memory_order_release);
-  ch.undoData.store(live, std::memory_order_relaxed);
+  if (!live) return;
+  const TakeState next = from.back();
 
-  const unsigned len = ch.length.load(std::memory_order_relaxed);
-  ch.length.store(ch.undoLen.load(std::memory_order_relaxed), std::memory_order_relaxed);
-  ch.undoLen.store(len, std::memory_order_relaxed);
+  TakeState displaced;
+  displaced.len = ch.length.load(std::memory_order_relaxed);
+  displaced.rate = ch.recordRate.load(std::memory_order_relaxed);
+  displaced.version = ch.takeVersion.load(std::memory_order_relaxed);
+  if (displaced.len > 0) {
+    displaced.buf = new (std::nothrow) float[displaced.len];
+    if (!displaced.buf) return;   // nowhere to park the live loop: leave it alone
+    std::memcpy(displaced.buf, live, static_cast<size_t>(displaced.len) * sizeof(float));
+  }
 
-  const double rate = ch.recordRate.load(std::memory_order_relaxed);
-  ch.recordRate.store(ch.undoRate.load(std::memory_order_relaxed), std::memory_order_relaxed);
-  ch.undoRate.store(rate, std::memory_order_relaxed);
+  from.pop_back();
+  to.push_back(displaced);
+  if (next.len > 0)
+    std::memcpy(live, next.buf, static_cast<size_t>(next.len) * sizeof(float));
+  delete[] next.buf;
+  ch.length.store(next.len, std::memory_order_relaxed);
+  ch.recordRate.store(next.rate, std::memory_order_relaxed);
+  ch.takeVersion.store(next.version, std::memory_order_relaxed);
 }
 
 // With no loop left anywhere the session has no timing: the next recording
@@ -1652,7 +1721,7 @@ void ChannelRec(int idx)
     return;
   }
   EndOtherTakes(idx);
-  SnapshotForUndo(ch, false);
+  BeginTakeHistory(ch);
   ch.length.store(0, std::memory_order_relaxed);
   ch.recordPos.store(0, std::memory_order_relaxed);
   ch.playPos.store(0, std::memory_order_relaxed);
@@ -1704,7 +1773,7 @@ void ChannelOverdub(int idx)
     if (ch.length.load(std::memory_order_relaxed) == 0) return;
     if (!ch.data.load(std::memory_order_acquire)) return;
     EndOtherTakes(idx);
-    SnapshotForUndo(ch, true);
+    BeginTakeHistory(ch);
     ch.mode.store(static_cast<int>(LooperMode::OVERDUB), std::memory_order_release);
   }
   UpdateChannelStrip(idx);
@@ -1721,9 +1790,10 @@ void ChannelClear(int idx)
   ch.recordPos.store(0, std::memory_order_relaxed);
   ch.playPos.store(0, std::memory_order_relaxed);
   ch.recordRate.store(0.0, std::memory_order_relaxed);
-  // Erase is not undoable: the snapshot would otherwise resurrect the loop.
-  ch.undoValid.store(0, std::memory_order_relaxed);
-  ch.redoValid.store(0, std::memory_order_relaxed);
+  // Erase is not undoable: the history would otherwise resurrect the loop.
+  FreeHistory(ch.undoStack);
+  FreeHistory(ch.redoStack);
+  ch.takeVersion.store(0, std::memory_order_relaxed);
 
   // With the last loop gone the session has no timing anymore: the next
   // recording defines it again.
@@ -1748,7 +1818,7 @@ void ChannelMute(int idx)
   UpdateChannelStrip(idx);
 }
 
-// Restores the take that was live before the last one (one level).
+// Steps one state back through the channel history (multi level).
 void ChannelUndo(int idx)
 {
   const int n = g_mixer.count.load(std::memory_order_acquire);
@@ -1757,10 +1827,9 @@ void ChannelUndo(int idx)
   const int mode = ch.mode.load(std::memory_order_acquire);
   if (mode == static_cast<int>(LooperMode::REC) ||
       mode == static_cast<int>(LooperMode::OVERDUB)) return;
-  if (ch.undoValid.load(std::memory_order_relaxed) == 0) return;
+  if (ch.undoStack.empty()) return;
 
-  const bool wasDub = ch.lastTakeDub.load(std::memory_order_relaxed) != 0;
-  SwapUndoSlot(ch);
+  StepHistory(ch, ch.undoStack, ch.redoStack);
   ch.recordPos.store(0, std::memory_order_relaxed);
   const unsigned len = ch.length.load(std::memory_order_relaxed);
   if (ch.playPos.load(std::memory_order_relaxed) >= len)
@@ -1768,15 +1837,11 @@ void ChannelUndo(int idx)
   ch.mode.store(len > 0 ? static_cast<int>(LooperMode::PLAY)
                         : static_cast<int>(LooperMode::STOPPED),
                 std::memory_order_release);
-  // Redo is only offered for an overdub: undoing a fresh take has nothing to
-  // redo in the RC-505 sense. The undo slot now holds the newer take.
-  ch.redoValid.store(wasDub ? 1 : 0, std::memory_order_relaxed);
-  ch.undoValid.store(0, std::memory_order_relaxed);
   ReleaseGridIfEmpty();
   UpdateChannelStrip(idx);
 }
 
-// Re-applies the take undone last (overdub undo only).
+// Steps one state forward again, undoing an undo.
 void ChannelRedo(int idx)
 {
   const int n = g_mixer.count.load(std::memory_order_acquire);
@@ -1785,9 +1850,9 @@ void ChannelRedo(int idx)
   const int mode = ch.mode.load(std::memory_order_acquire);
   if (mode == static_cast<int>(LooperMode::REC) ||
       mode == static_cast<int>(LooperMode::OVERDUB)) return;
-  if (ch.redoValid.load(std::memory_order_relaxed) == 0) return;
+  if (ch.redoStack.empty()) return;
 
-  SwapUndoSlot(ch);
+  StepHistory(ch, ch.redoStack, ch.undoStack);
   ch.recordPos.store(0, std::memory_order_relaxed);
   const unsigned len = ch.length.load(std::memory_order_relaxed);
   if (ch.playPos.load(std::memory_order_relaxed) >= len)
@@ -1795,8 +1860,6 @@ void ChannelRedo(int idx)
   ch.mode.store(len > 0 ? static_cast<int>(LooperMode::PLAY)
                         : static_cast<int>(LooperMode::STOPPED),
                 std::memory_order_release);
-  ch.redoValid.store(0, std::memory_order_relaxed);
-  ch.undoValid.store(1, std::memory_order_relaxed);
   UpdateChannelStrip(idx);
 }
 
@@ -2247,15 +2310,18 @@ void ResetMixer()
     MixerChannel& ch = g_mixer.ch[i];
     HWND controls[] = {ch.frame, ch.label, ch.slider, ch.meter, ch.rec,
                        ch.play, ch.stop, ch.muteBtn, ch.overdub, ch.clear,
-                       ch.undo, ch.redo, ch.endBtn};
+                       ch.undo, ch.redo, ch.endBtn, ch.takeLabel};
     for (HWND w : controls)
       if (w) DestroyWindow(w);
     ch.frame = ch.label = ch.slider = ch.meter = ch.rec = nullptr;
     ch.play = ch.stop = ch.muteBtn = ch.overdub = ch.clear = nullptr;
-    ch.undo = ch.redo = ch.endBtn = nullptr;
+    ch.undo = ch.redo = ch.endBtn = ch.takeLabel = nullptr;
 
+    // With the stream stopped no callback can see the buffers, so the live one
+    // and every history snapshot can be released together.
+    FreeHistory(ch.undoStack);
+    FreeHistory(ch.redoStack);
     delete[] ch.data.exchange(nullptr);
-    delete[] ch.undoData.exchange(nullptr);
     ch.maxFrames.store(0, std::memory_order_relaxed);
     ch.length.store(0, std::memory_order_relaxed);
     ch.recordPos.store(0, std::memory_order_relaxed);
@@ -2263,11 +2329,7 @@ void ResetMixer()
     ch.recordRate.store(0.0, std::memory_order_relaxed);
     ch.peakMilli.store(0, std::memory_order_relaxed);
     ch.endMode.store(0, std::memory_order_relaxed);
-    ch.undoLen.store(0, std::memory_order_relaxed);
-    ch.undoRate.store(0.0, std::memory_order_relaxed);
-    ch.undoValid.store(0, std::memory_order_relaxed);
-    ch.redoValid.store(0, std::memory_order_relaxed);
-    ch.lastTakeDub.store(0, std::memory_order_relaxed);
+    ch.takeVersion.store(0, std::memory_order_relaxed);
     g_meterVal[i] = 0.0f;
     ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_relaxed);
     ch.gain.store(0.8f, std::memory_order_relaxed);
@@ -2630,6 +2692,7 @@ void ImportProject(HWND parent)
             ch.recordPos.store(n, std::memory_order_relaxed);
             ch.playPos.store(0, std::memory_order_relaxed);
             ch.recordRate.store(targetRate, std::memory_order_relaxed);
+            ch.takeVersion.store(1, std::memory_order_relaxed);
             ch.mode.store(static_cast<int>(LooperMode::STOPPED),
                           std::memory_order_relaxed);
             ++loadedLoops;
@@ -2742,7 +2805,7 @@ LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
 // the program. Only system DLLs are used and nothing but the exe is replaced,
 // so cindylooper.ini and exported projects always survive an update.
 
-constexpr const char* kAppVersion = "0.3.0";
+constexpr const char* kAppVersion = "0.3.1";
 constexpr const char* kIniSectionUpdate = "Update";
 constexpr const char* kReleaseUrl =
     "https://api.github.com/repos/andreottigiulio/cindylooper/releases/latest";
@@ -3281,8 +3344,9 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       }
       UnloadDriver();          // stop -> dispose -> ASIOExit -> remove driver
       for (int i = 0; i < g_mixer.count.load(); ++i) {
+        FreeHistory(g_mixer.ch[i].undoStack);
+        FreeHistory(g_mixer.ch[i].redoStack);
         delete[] g_mixer.ch[i].data.exchange(nullptr);
-        delete[] g_mixer.ch[i].undoData.exchange(nullptr);
       }
       PostQuitMessage(0);
       break;
