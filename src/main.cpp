@@ -11,6 +11,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define IEEE754_64FLOAT 1  // Ensure ASIOSampleRate is typedef'd as double, not a struct
 #include <windows.h>
+#include <mmsystem.h>      // timeBeginPeriod for sub-16 ms UI refresh
 #include <commctrl.h>      // msctls_trackbar32 for the mixer volume strips
 #include <wininet.h>       // release check and update download over HTTPS
 #include <wincrypt.h>      // SHA-256 of the downloaded zip
@@ -56,6 +57,7 @@ enum : int {
   IDC_BTN_OPTIONS = 1001,
   IDC_BTN_TOGGLE  = 1002,
   IDC_ST_STATUS   = 1003,
+  IDC_ST_LOOP     = 1004,
   IDC_BTN_ADD_CH  = 1005,
   IDC_BTN_EXPORT  = 1006,
   IDC_BTN_IMPORT  = 1007,
@@ -69,6 +71,7 @@ enum : int {
   IDC_BTN_REFRESH = 2008,
   IDC_BTN_CONTROL_PANEL = 2009,
   IDC_BTN_OK      = 2010,
+  IDC_CMB_REFRESH = 2011,
 
   // One control block per mixer channel index (base + channel).
   IDC_CH_REC_BASE    = 3000,
@@ -80,6 +83,10 @@ enum : int {
   IDC_CH_METER_BASE  = 3600,
   IDC_MASTER_METER   = 3700,
   IDC_MASTER_SLIDER  = 3701,
+  IDC_CH_MUTE_BASE   = 3800,
+  IDC_CH_END_BASE    = 3900,
+  IDC_CH_UNDO_BASE   = 4000,
+  IDC_CH_REDO_BASE   = 4100,
 };
 
 enum class LooperMode { STOPPED, REC, PLAY, OVERDUB };
@@ -93,12 +100,12 @@ constexpr int    kAsioNameLen = 32;   // asiolist stores driver names in char[32
 // under MixerState; strips are created on demand by the UI thread.
 constexpr int    kMaxMixerChannels = 8;
 constexpr int    kMaxLoopSeconds   = 30;   // per-channel recording length cap
-constexpr int    kWinWidth         = 380;
+constexpr int    kWinWidth         = 418;   // fits the nine buttons per strip
 constexpr int    kMasterTop        = 176;  // master fader + meter row
 constexpr int    kMasterHeight     = 44;
 constexpr int    kChannelsTop      = kMasterTop + kMasterHeight;
-constexpr int    kRowHeight        = 76;
-constexpr int    kRowWidth         = 354;
+constexpr int    kRowHeight        = 92;   // two button rows per strip
+constexpr int    kRowWidth         = 392;
 constexpr int    kMeterWidth       = 108;
 constexpr int    kMeterHeight      = 14;
 constexpr int    kMeterX           = 236;
@@ -204,8 +211,9 @@ void WriteSample(unsigned char* p, long type, double s)
 }
 
 // --------------------------------------------------------------- app state
-// One mixer channel: a mono loop with its own gain. All fields shared with the
-// audio thread are atomics; the callback never locks and never allocates.
+// One mixer channel: a mono loop with its own gain and mute. All fields shared
+// with the audio thread are atomics; the callback never locks and never
+// allocates.
 struct MixerChannel {
   std::atomic<float*>   data{nullptr};   // loop buffer (allocated by UI thread)
   std::atomic<unsigned> maxFrames{0};    // capacity of data
@@ -214,8 +222,19 @@ struct MixerChannel {
   std::atomic<unsigned> playPos{0};
   std::atomic<int>      mode{static_cast<int>(LooperMode::STOPPED)};
   std::atomic<float>    gain{0.8f};
+  std::atomic<int>      mute{0};          // output only: the loop keeps running
   std::atomic<double>   recordRate{0.0};  // sample rate of the current loop
   std::atomic<int>      peakMilli{0};     // peak since the last UI meter poll
+  std::atomic<int>      endMode{0};       // at grid end: 0 = PLAY, 1 = OVERDUB
+
+  // One swap slot: undo/redo exchange it with data, so no copy happens while
+  // the audio thread reads the loop. Both buffers are always maxFrames long.
+  std::atomic<float*>   undoData{nullptr};
+  std::atomic<unsigned> undoLen{0};
+  std::atomic<double>   undoRate{0.0};
+  std::atomic<int>      undoValid{0};
+  std::atomic<int>      redoValid{0};
+  std::atomic<int>      lastTakeDub{0};   // the undone take was an overdub
 
   // UI thread only: channel strip controls.
   HWND frame = nullptr;
@@ -225,8 +244,12 @@ struct MixerChannel {
   HWND rec = nullptr;
   HWND play = nullptr;
   HWND stop = nullptr;
+  HWND muteBtn = nullptr;
   HWND overdub = nullptr;
   HWND clear = nullptr;
+  HWND undo = nullptr;
+  HWND redo = nullptr;
+  HWND endBtn = nullptr;
 };
 
 struct MixerState {
@@ -254,6 +277,24 @@ bool EnsureChannelBuffer(MixerChannel& ch, double sampleRate)
   }
   ch.maxFrames.store(static_cast<unsigned>(frames), std::memory_order_relaxed);
   ch.data.store(buf, std::memory_order_release);
+  return true;
+}
+
+// Allocates the undo/redo slot at the same capacity as the loop buffer, so a
+// pointer swap can never put the audio thread out of bounds.
+bool EnsureUndoBuffer(MixerChannel& ch)
+{
+  if (ch.undoData.load(std::memory_order_acquire)) return true;
+  const unsigned frames = ch.maxFrames.load(std::memory_order_relaxed);
+  if (frames == 0) return false;
+
+  float* buf = nullptr;
+  try {
+    buf = new float[frames]();
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+  ch.undoData.store(buf, std::memory_order_release);
   return true;
 }
 
@@ -314,6 +355,22 @@ std::atomic<float> g_masterGain{1.0f};
 std::atomic<int>   g_masterPeakMilli{0};
 HWND g_masterSlider = nullptr;
 HWND g_masterMeter  = nullptr;
+
+// Session timing: the first loop that finishes recording fixes the maximum
+// length in frames for every later one, which then stops on it and goes to
+// play. Frames are only meaningful with the rate they were captured at, so a
+// rate change drops the grid.
+std::atomic<unsigned> g_loopFrames{0};
+std::atomic<double>   g_loopRate{0.0};
+
+// The first finished loop claims the session timing; later loops keep it.
+void ClaimLoopGrid(unsigned frames, double rate)
+{
+  if (frames == 0 || rate <= 0.0) return;
+  if (g_loopFrames.load(std::memory_order_relaxed) != 0) return;
+  g_loopFrames.store(frames, std::memory_order_relaxed);
+  g_loopRate.store(rate, std::memory_order_relaxed);
+}
 AsioDrivers* g_drivers = nullptr;   // our own instance; no SDK global needed
 std::atomic<bool>          g_resetRequested{false};
 std::atomic<StreamParams*> g_active{nullptr};
@@ -325,6 +382,17 @@ bool g_unloadInProgress = false;
 bool g_asioInitialized = false;
 bool g_mfReady = false;            // MFStartup succeeded; FLAC export available
 char g_iniPath[MAX_PATH] = {};
+
+// Indicator refresh: the WM_TIMER tick that repaints meters and status text.
+// Windows timers are ~15.6 ms granular, so options below that ask the system
+// timer for 1 ms resolution; the meter decay is rescaled to stay time-based.
+constexpr const char* kIniSectionDisplay = "Display";
+constexpr int kMeterRefreshChoices[] = {16, 25, 50, 100, 250};
+constexpr int kNumMeterRefreshChoices =
+    static_cast<int>(sizeof(kMeterRefreshChoices) / sizeof(kMeterRefreshChoices[0]));
+int  g_meterRefreshMs = 50;
+bool g_timerPeriodRaised = false;
+float g_meterDecay = 0.55f;        // per tick, recomputed from g_meterRefreshMs
 
 struct SavedSettings {
   std::string driverName;
@@ -442,6 +510,40 @@ void SaveSettings()
 
   std::sprintf(value, "%ld", g_drv.bufferSize);
   WritePrivateProfileStringA(kIniSectionAudio, "BufferSize", value, g_iniPath);
+}
+
+// Reads the saved indicator refresh; values outside the offered set fall back.
+void LoadMeterRefresh()
+{
+  if (!g_iniPath[0]) return;
+  const int ms = GetPrivateProfileIntA(kIniSectionDisplay, "IndicatorRefreshMs", 50, g_iniPath);
+  for (int i = 0; i < kNumMeterRefreshChoices; ++i) {
+    if (kMeterRefreshChoices[i] == ms) {
+      g_meterRefreshMs = ms;
+      return;
+    }
+  }
+  g_meterRefreshMs = 50;
+}
+
+// Re-arms the UI timer and matches the system timer resolution to the chosen
+// interval; the decay factor is derived from it so meters fade at the same
+// speed at any refresh.
+void ApplyMeterRefresh(HWND main)
+{
+  if (main) {
+    KillTimer(main, 1);
+    SetTimer(main, 1, static_cast<UINT>(g_meterRefreshMs), nullptr);
+  }
+  const bool fine = g_meterRefreshMs < 16;
+  if (fine && !g_timerPeriodRaised) {
+    timeBeginPeriod(1);
+    g_timerPeriodRaised = true;
+  } else if (!fine && g_timerPeriodRaised) {
+    timeEndPeriod(1);
+    g_timerPeriodRaised = false;
+  }
+  g_meterDecay = std::pow(0.55f, static_cast<float>(g_meterRefreshMs) / 250.0f);
 }
 
 // Re-reads capabilities and runtime defaults from the currently loaded driver.
@@ -592,28 +694,39 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
   for (int c = 0; c < n; ++c)
     modes[c] = g_mixer.ch[c].mode.load(std::memory_order_acquire);
 
-  // Recording pass: append the input to channels recording a fresh loop.
+  // Recording pass: append the input to channels recording a fresh loop. Once
+  // the session grid exists a recording stops on it, so no loop can end up
+  // longer than the first one; nothing is ever cut from what was recorded.
   for (int c = 0; c < n; ++c) {
     if (modes[c] != static_cast<int>(LooperMode::REC)) continue;
     MixerChannel& ch = g_mixer.ch[c];
     float* data = ch.data.load(std::memory_order_acquire);
     if (!data) continue;
     const unsigned maxFrames = ch.maxFrames.load(std::memory_order_relaxed);
+    const unsigned grid = g_loopFrames.load(std::memory_order_relaxed);
+    unsigned limit = (grid && grid < maxFrames) ? grid : maxFrames;
     unsigned pos = ch.recordPos.load(std::memory_order_relaxed);
-    int milli = ch.peakMilli.load(std::memory_order_relaxed);
-    for (long i = 0; i < p->frames && pos < maxFrames; ++i) {
-      const float s = static_cast<float>(input[i]);
-      data[pos++] = s;
-      const int a = PeakMilli(s);
-      if (a > milli) milli = a;                 // what is being written
+    if (pos < limit) {
+      int milli = ch.peakMilli.load(std::memory_order_relaxed);
+      for (long i = 0; i < p->frames && pos < limit; ++i) {
+        const float s = static_cast<float>(input[i]);
+        data[pos++] = s;
+        const int a = PeakMilli(s);
+        if (a > milli) milli = a;               // what is being written
+      }
+      ch.peakMilli.store(milli, std::memory_order_relaxed);
+      ch.recordPos.store(pos, std::memory_order_relaxed);
+      ch.length.store(pos, std::memory_order_relaxed);
     }
-    ch.peakMilli.store(milli, std::memory_order_relaxed);
-    ch.recordPos.store(pos, std::memory_order_relaxed);
-    ch.length.store(pos, std::memory_order_relaxed);
-    if (pos >= maxFrames) {
-      // Buffer full: start looping what was recorded.
+    if (pos >= limit) {
+      // End of the loop: either the grid was reached or the buffer is full.
+      // The channel decides whether it starts playing or chains an overdub.
+      const bool dub = ch.endMode.load(std::memory_order_relaxed) != 0;
       ch.playPos.store(0, std::memory_order_relaxed);
-      ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+      ch.mode.store(static_cast<int>(dub ? LooperMode::OVERDUB : LooperMode::PLAY),
+                    std::memory_order_release);
+      if (!grid)
+        ClaimLoopGrid(pos, ch.recordRate.load(std::memory_order_relaxed));
     }
   }
 
@@ -627,7 +740,9 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
     float* data = ch.data.load(std::memory_order_acquire);
     const unsigned len = ch.length.load(std::memory_order_relaxed);
     if (!data || len == 0) continue;
-    const double gain = ch.gain.load(std::memory_order_relaxed);
+    const double gain = ch.mute.load(std::memory_order_relaxed)
+                            ? 0.0
+                            : static_cast<double>(ch.gain.load(std::memory_order_relaxed));
     unsigned pos = ch.playPos.load(std::memory_order_relaxed);
     if (pos >= len) pos = 0;
 
@@ -923,6 +1038,19 @@ void FillBufferCombo(HWND h)
   SelectComboItemByData(h, g_drv.bufferSize ? g_drv.bufferSize : g_drv.bPref);
 }
 
+// Fills the indicator-refresh combo; the choice is independent of the driver.
+void FillRefreshCombo(HWND h)
+{
+  SendMessageA(h, CB_RESETCONTENT, 0, 0);
+  for (int i = 0; i < kNumMeterRefreshChoices; ++i) {
+    char label[32];
+    std::sprintf(label, "%d ms", kMeterRefreshChoices[i]);
+    LRESULT idx = SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+    SendMessageA(h, CB_SETITEMDATA, idx, static_cast<LPARAM>(kMeterRefreshChoices[i]));
+  }
+  SelectComboItemByData(h, g_meterRefreshMs);
+}
+
 // Refreshes the driver list combobox and auto-loads the first driver if needed.
 void FillDriverCombo(HWND h)
 {
@@ -952,6 +1080,7 @@ void RefreshOptionsControls()
   FillChannelCombo(GetDlgItem(g_opts, IDC_CMB_OUT), false);
   FillRateCombo(GetDlgItem(g_opts, IDC_CMB_RATE));
   FillBufferCombo(GetDlgItem(g_opts, IDC_CMB_BUFFER));
+  FillRefreshCombo(GetDlgItem(g_opts, IDC_CMB_REFRESH));
   UpdateInfo();
 }
 
@@ -1060,6 +1189,20 @@ void ParamChanged()
 // Applies staged options only when user confirms with OK.
 void ApplyOptionsFromDialog(HWND hopts)
 {
+  // The indicator refresh is display-only: apply it even when no driver is
+  // selectable yet, so the GUI can be tuned before the audio is configured.
+  const int refreshMs = static_cast<int>(
+      SelectedComboData(GetDlgItem(hopts, IDC_CMB_REFRESH), g_meterRefreshMs));
+  if (refreshMs != g_meterRefreshMs) {
+    g_meterRefreshMs = refreshMs;
+    if (g_iniPath[0]) {
+      char value[16];
+      std::sprintf(value, "%d", refreshMs);
+      WritePrivateProfileStringA(kIniSectionDisplay, "IndicatorRefreshMs", value, g_iniPath);
+    }
+    ApplyMeterRefresh(g_main);
+  }
+
   HWND hDrv = GetDlgItem(hopts, IDC_CMB_DRIVER);
   int sel = static_cast<int>(SendMessageA(hDrv, CB_GETCURSEL, 0, 0));
   if (sel == CB_ERR) {
@@ -1109,7 +1252,7 @@ void ShowAsioControlPanel()
 void OpenOptions()
 {
   if (!g_opts) {
-    RECT rc{0, 0, 300, 500};
+    RECT rc{0, 0, 300, 530};
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     AdjustWindowRect(&rc, style, FALSE);
     g_opts = CreateWindowExA(0, kOptClass, "Opzioni audio", style,
@@ -1136,11 +1279,14 @@ void OpenOptions()
     AddControl(g_opts, "STATIC", "Buffer (latenza):", SS_LEFT, 20, 236, 260, 18, 0);
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
                20, 256, 260, 240, IDC_CMB_BUFFER);
-    AddControl(g_opts, "STATIC", "", SS_LEFT | WS_BORDER, 20, 292, 260, 160, IDC_ST_INFO);
+    AddControl(g_opts, "STATIC", "Aggiornamento indicatori:", SS_LEFT, 20, 292, 260, 18, 0);
+    AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+               20, 312, 120, 200, IDC_CMB_REFRESH);
+    AddControl(g_opts, "STATIC", "", SS_LEFT | WS_BORDER, 20, 348, 260, 130, IDC_ST_INFO);
     AddControl(g_opts, "BUTTON", "OK", BS_PUSHBUTTON | WS_TABSTOP,
-               64, 462, 84, 28, IDC_BTN_OK);
+               64, 486, 84, 28, IDC_BTN_OK);
     AddControl(g_opts, "BUTTON", "Chiudi", BS_PUSHBUTTON | WS_TABSTOP,
-               152, 462, 84, 28, IDC_BTN_CLOSE);
+               152, 486, 84, 28, IDC_BTN_CLOSE);
   }
   SafeRefreshOptions();
   ShowWindow(g_opts, SW_SHOW);
@@ -1165,6 +1311,9 @@ void UpdateChannelStrip(int idx)
     EnableWindow(ch.play, mode == static_cast<int>(LooperMode::STOPPED) && len > 0);
   if (ch.stop)
     EnableWindow(ch.stop, mode != static_cast<int>(LooperMode::STOPPED));
+  if (ch.muteBtn)
+    SendMessageA(ch.muteBtn, BM_SETCHECK,
+                 ch.mute.load(std::memory_order_relaxed) ? BST_CHECKED : BST_UNCHECKED, 0);
   if (ch.overdub) {
     EnableWindow(ch.overdub, len > 0 && mode != static_cast<int>(LooperMode::REC));
     SendMessageA(ch.overdub, BM_SETCHECK,
@@ -1172,12 +1321,43 @@ void UpdateChannelStrip(int idx)
   }
   if (ch.clear)
     EnableWindow(ch.clear, len > 0);
+  if (ch.endBtn) {
+    const char* text = ch.endMode.load(std::memory_order_relaxed) ? "FINE: DUB" : "FINE: PLAY";
+    char current[32] = {};
+    GetWindowTextA(ch.endBtn, current, sizeof(current));
+    if (std::strcmp(current, text) != 0) SetWindowTextA(ch.endBtn, text);
+  }
+  const bool writing = mode == static_cast<int>(LooperMode::REC) ||
+                       mode == static_cast<int>(LooperMode::OVERDUB);
+  if (ch.undo)
+    EnableWindow(ch.undo, !writing &&
+                              ch.undoValid.load(std::memory_order_relaxed) != 0);
+  if (ch.redo)
+    EnableWindow(ch.redo, !writing &&
+                              ch.redoValid.load(std::memory_order_relaxed) != 0);
 }
 
 void UpdateChannelStrips()
 {
   const int n = g_mixer.count.load(std::memory_order_acquire);
   for (int i = 0; i < n; ++i) UpdateChannelStrip(i);
+}
+
+// Shows the session timing the first finished loop established.
+void UpdateLoopInfo()
+{
+  HWND st = g_main ? GetDlgItem(g_main, IDC_ST_LOOP) : nullptr;
+  if (!st) return;
+  const unsigned frames = g_loopFrames.load(std::memory_order_relaxed);
+  const double rate = g_loopRate.load(std::memory_order_relaxed);
+  char text[80];
+  if (frames > 0 && rate > 0.0)
+    std::snprintf(text, sizeof(text), "Durata max loop: %.2f s", frames / rate);
+  else
+    std::snprintf(text, sizeof(text), "Loop: il primo REC fissa la durata");
+  char current[96] = {};
+  GetWindowTextA(st, current, sizeof(current));
+  if (std::strcmp(current, text) != 0) SetWindowTextA(st, text);
 }
 
 // Repositions the "Aggiungi canale" button and resizes the window for n rows.
@@ -1201,10 +1381,10 @@ void LayoutMainWindow(int n)
 // -------------------------------------------------------------- level meters
 // Each strip shows a small segmented bar (green / yellow / red) driven by the
 // peak the callback publishes. The UI thread owns the displayed value, so the
-// attack is instant and the decay happens on the 250 ms timer.
+// attack is instant and the decay happens on the indicator timer, rescaled so
+// it fades at the same speed whatever the refresh interval is.
 constexpr int   kMeterSegments = 16;
 constexpr int   kMeterGap      = 2;
-constexpr float kMeterDecay    = 0.55f;      // per timer tick
 constexpr int   kMasterMeterSlot = kMaxMixerChannels;
 float g_meterVal[kMaxMixerChannels + 1] = {};  // UI thread only; last is master
 
@@ -1265,7 +1445,7 @@ LRESULT CALLBACK MeterProc(HWND h, UINT m, WPARAM w, LPARAM l)
 void UpdateMeter(int slot, float peak, HWND wnd)
 {
   const float cur = g_meterVal[slot];
-  float next = peak > cur ? peak : cur * kMeterDecay;
+  float next = peak > cur ? peak : cur * g_meterDecay;
   if (next < 0.001f) next = 0.0f;
   if (next != cur) {
     g_meterVal[slot] = next;
@@ -1286,46 +1466,60 @@ void UpdateMeters()
               g_masterMeter);
 }
 
-// Creates one channel strip: label, volume trackbar and the transport buttons.
+// Creates one channel strip: label, volume trackbar, transport and take
+// buttons. Two rows keep the nine buttons usable at kRowWidth.
 void CreateChannelControls(int idx)
 {
   const int y = kChannelsTop + idx * kRowHeight;
 
   g_mixer.ch[idx].frame = AddControl(g_main, "STATIC", "",
-                                     SS_LEFT | WS_BORDER, 10, y, kRowWidth, 70, 0);
+                                     SS_LEFT | WS_BORDER, 10, y, kRowWidth, 86, 0);
 
   char label[32];
   sprintf(label, "Ch %d", idx + 1);
   g_mixer.ch[idx].label = AddControl(g_main, "STATIC", label, SS_LEFT,
-                                     18, y + 10, 40, 18, 0);
+                                     18, y + 6, 40, 18, 0);
 
   HWND slider = AddControl(g_main, "msctls_trackbar32", "",
                            TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-                           62, y + 8, 166, 26, IDC_CH_SLIDER_BASE + idx);
+                           62, y + 4, 166, 26, IDC_CH_SLIDER_BASE + idx);
   SendMessageA(slider, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
   SendMessageA(slider, TBM_SETPOS, TRUE, 80);
   g_mixer.ch[idx].slider = slider;
 
   g_meterVal[idx] = 0.0f;
   g_mixer.ch[idx].meter = AddControl(g_main, kMeterClass, "", 0,
-                                     kMeterX, y + 14, kMeterWidth, kMeterHeight,
+                                     kMeterX, y + 10, kMeterWidth, kMeterHeight,
                                      IDC_CH_METER_BASE + idx);
 
   g_mixer.ch[idx].rec = AddControl(g_main, "BUTTON", "REC",
                                    BS_PUSHBUTTON | WS_TABSTOP,
-                                   16, y + 40, 64, 26, IDC_CH_REC_BASE + idx);
+                                   16, y + 34, 60, 24, IDC_CH_REC_BASE + idx);
   g_mixer.ch[idx].play = AddControl(g_main, "BUTTON", "PLAY",
                                     BS_PUSHBUTTON | WS_TABSTOP,
-                                    84, y + 40, 56, 26, IDC_CH_PLAY_BASE + idx);
+                                    80, y + 34, 48, 24, IDC_CH_PLAY_BASE + idx);
   g_mixer.ch[idx].stop = AddControl(g_main, "BUTTON", "STOP",
                                     BS_PUSHBUTTON | WS_TABSTOP,
-                                    144, y + 40, 56, 26, IDC_CH_STOP_BASE + idx);
+                                    132, y + 34, 48, 24, IDC_CH_STOP_BASE + idx);
+  g_mixer.ch[idx].muteBtn = AddControl(g_main, "BUTTON", "MUTE",
+                                       BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
+                                       184, y + 34, 46, 24, IDC_CH_MUTE_BASE + idx);
   g_mixer.ch[idx].overdub = AddControl(g_main, "BUTTON", "OVERDUB",
                                        BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
-                                       204, y + 40, 76, 26, IDC_CH_OVD_BASE + idx);
+                                       234, y + 34, 72, 24, IDC_CH_OVD_BASE + idx);
   g_mixer.ch[idx].clear = AddControl(g_main, "BUTTON", "AZZERA",
                                      BS_PUSHBUTTON | WS_TABSTOP,
-                                     284, y + 40, 58, 26, IDC_CH_CLR_BASE + idx);
+                                     310, y + 34, 62, 24, IDC_CH_CLR_BASE + idx);
+
+  g_mixer.ch[idx].undo = AddControl(g_main, "BUTTON", "UNDO",
+                                    BS_PUSHBUTTON | WS_TABSTOP,
+                                    16, y + 62, 52, 24, IDC_CH_UNDO_BASE + idx);
+  g_mixer.ch[idx].redo = AddControl(g_main, "BUTTON", "REDO",
+                                    BS_PUSHBUTTON | WS_TABSTOP,
+                                    72, y + 62, 52, 24, IDC_CH_REDO_BASE + idx);
+  g_mixer.ch[idx].endBtn = AddControl(g_main, "BUTTON", "FINE: PLAY",
+                                      BS_PUSHBUTTON | WS_TABSTOP,
+                                      128, y + 62, 118, 24, IDC_CH_END_BASE + idx);
   UpdateChannelStrip(idx);
 }
 
@@ -1339,6 +1533,78 @@ void AddMixerChannel()
   LayoutMainWindow(n + 1);
 }
 
+// RC-505 rule: only one track records or overdubs at a time. Starting a take
+// closes any other one; a recording becomes a played loop and keeps whatever
+// was captured, an overdub simply returns to playback.
+void EndOtherTakes(int keep)
+{
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  for (int i = 0; i < n; ++i) {
+    if (i == keep) continue;
+    MixerChannel& ch = g_mixer.ch[i];
+    const int m = ch.mode.load(std::memory_order_acquire);
+    if (m == static_cast<int>(LooperMode::REC)) {
+      ClaimLoopGrid(ch.length.load(std::memory_order_relaxed),
+                    ch.recordRate.load(std::memory_order_relaxed));
+      ch.playPos.store(0, std::memory_order_relaxed);
+      ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+      UpdateChannelStrip(i);
+    } else if (m == static_cast<int>(LooperMode::OVERDUB)) {
+      ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+      UpdateChannelStrip(i);
+    }
+  }
+}
+
+// Copies the live take into the undo slot before a take changes it. One level
+// is kept: undo swaps the two buffers, redo swaps them back.
+void SnapshotForUndo(MixerChannel& ch, bool isOverdub)
+{
+  float* data = ch.data.load(std::memory_order_acquire);
+  if (!data || !EnsureUndoBuffer(ch)) {
+    ch.undoValid.store(0, std::memory_order_relaxed);
+    ch.redoValid.store(0, std::memory_order_relaxed);
+    return;
+  }
+  const unsigned len = ch.length.load(std::memory_order_relaxed);
+  if (len > 0)
+    std::memcpy(ch.undoData.load(std::memory_order_relaxed), data,
+                static_cast<size_t>(len) * sizeof(float));
+  ch.undoLen.store(len, std::memory_order_relaxed);
+  ch.undoRate.store(ch.recordRate.load(std::memory_order_relaxed), std::memory_order_relaxed);
+  ch.undoValid.store(1, std::memory_order_relaxed);
+  ch.redoValid.store(0, std::memory_order_relaxed);
+  ch.lastTakeDub.store(isOverdub ? 1 : 0, std::memory_order_relaxed);
+}
+
+// Exchanges the live loop with the undo slot (shared by undo and redo).
+void SwapUndoSlot(MixerChannel& ch)
+{
+  float* live = ch.data.load(std::memory_order_relaxed);
+  float* snap = ch.undoData.load(std::memory_order_relaxed);
+  ch.data.store(snap, std::memory_order_release);
+  ch.undoData.store(live, std::memory_order_relaxed);
+
+  const unsigned len = ch.length.load(std::memory_order_relaxed);
+  ch.length.store(ch.undoLen.load(std::memory_order_relaxed), std::memory_order_relaxed);
+  ch.undoLen.store(len, std::memory_order_relaxed);
+
+  const double rate = ch.recordRate.load(std::memory_order_relaxed);
+  ch.recordRate.store(ch.undoRate.load(std::memory_order_relaxed), std::memory_order_relaxed);
+  ch.undoRate.store(rate, std::memory_order_relaxed);
+}
+
+// With no loop left anywhere the session has no timing: the next recording
+// defines it again (same rule as clearing a channel).
+void ReleaseGridIfEmpty()
+{
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  for (int i = 0; i < n; ++i)
+    if (g_mixer.ch[i].length.load(std::memory_order_relaxed) > 0) return;
+  g_loopFrames.store(0, std::memory_order_relaxed);
+  g_loopRate.store(0.0, std::memory_order_relaxed);
+}
+
 // Starts a fresh recording, or finishes the current one and starts the loop.
 void ChannelRec(int idx)
 {
@@ -1348,7 +1614,19 @@ void ChannelRec(int idx)
   const int mode = ch.mode.load(std::memory_order_acquire);
 
   if (mode == static_cast<int>(LooperMode::REC)) {
+    // Closing a take early is always allowed: a loop may be shorter than the
+    // session timing, never longer. The first finished take defines it.
+    ClaimLoopGrid(ch.length.load(std::memory_order_relaxed),
+                  ch.recordRate.load(std::memory_order_relaxed));
     ch.playPos.store(0, std::memory_order_relaxed);
+    ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+    UpdateChannelStrip(idx);
+    return;
+  }
+
+  // REC during an overdub closes the overdub and keeps the loop: a second
+  // press starts a fresh take.
+  if (mode == static_cast<int>(LooperMode::OVERDUB)) {
     ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
     UpdateChannelStrip(idx);
     return;
@@ -1361,11 +1639,20 @@ void ChannelRec(int idx)
   }
   double sr = g_drv.srCurrent.load();
   if (sr <= 0.0) sr = g_drv.srWanted;
+  // A grid captured at another sample rate is not comparable in frames: drop it
+  // so this recording establishes a new timing.
+  if (g_loopFrames.load(std::memory_order_relaxed) != 0 &&
+      g_loopRate.load(std::memory_order_relaxed) != sr) {
+    g_loopFrames.store(0, std::memory_order_relaxed);
+    g_loopRate.store(0.0, std::memory_order_relaxed);
+  }
   if (!EnsureChannelBuffer(ch, sr)) {
     MessageBoxA(g_main, "Memoria insufficiente per il buffer del canale.",
                 kAppTitle, MB_ICONERROR);
     return;
   }
+  EndOtherTakes(idx);
+  SnapshotForUndo(ch, false);
   ch.length.store(0, std::memory_order_relaxed);
   ch.recordPos.store(0, std::memory_order_relaxed);
   ch.playPos.store(0, std::memory_order_relaxed);
@@ -1381,6 +1668,8 @@ void ChannelPlay(int idx)
   MixerChannel& ch = g_mixer.ch[idx];
   if (ch.mode.load(std::memory_order_acquire) != static_cast<int>(LooperMode::STOPPED)) return;
   if (ch.length.load(std::memory_order_relaxed) == 0) return;
+  // Play always restarts the loop from its first sample.
+  ch.playPos.store(0, std::memory_order_relaxed);
   ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
   UpdateChannelStrip(idx);
 }
@@ -1391,7 +1680,11 @@ void ChannelStop(int idx)
   if (idx < 0 || idx >= n) return;
   MixerChannel& ch = g_mixer.ch[idx];
   if (ch.mode.load(std::memory_order_acquire) == static_cast<int>(LooperMode::STOPPED)) return;
+  // Stopping mid-record keeps what was captured and lets it define the timing.
+  ClaimLoopGrid(ch.length.load(std::memory_order_relaxed),
+                ch.recordRate.load(std::memory_order_relaxed));
   ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_release);
+  ch.playPos.store(0, std::memory_order_relaxed);
   UpdateChannelStrip(idx);
 }
 
@@ -1410,6 +1703,8 @@ void ChannelOverdub(int idx)
     if (mode == static_cast<int>(LooperMode::REC)) return;
     if (ch.length.load(std::memory_order_relaxed) == 0) return;
     if (!ch.data.load(std::memory_order_acquire)) return;
+    EndOtherTakes(idx);
+    SnapshotForUndo(ch, true);
     ch.mode.store(static_cast<int>(LooperMode::OVERDUB), std::memory_order_release);
   }
   UpdateChannelStrip(idx);
@@ -1421,11 +1716,99 @@ void ChannelClear(int idx)
   const int n = g_mixer.count.load(std::memory_order_acquire);
   if (idx < 0 || idx >= n) return;
   MixerChannel& ch = g_mixer.ch[idx];
+  ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_release);
   ch.length.store(0, std::memory_order_relaxed);
   ch.recordPos.store(0, std::memory_order_relaxed);
   ch.playPos.store(0, std::memory_order_relaxed);
   ch.recordRate.store(0.0, std::memory_order_relaxed);
-  ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_release);
+  // Erase is not undoable: the snapshot would otherwise resurrect the loop.
+  ch.undoValid.store(0, std::memory_order_relaxed);
+  ch.redoValid.store(0, std::memory_order_relaxed);
+
+  // With the last loop gone the session has no timing anymore: the next
+  // recording defines it again.
+  bool anyLoop = false;
+  for (int i = 0; i < n; ++i)
+    if (g_mixer.ch[i].length.load(std::memory_order_relaxed) > 0) anyLoop = true;
+  if (!anyLoop) {
+    g_loopFrames.store(0, std::memory_order_relaxed);
+    g_loopRate.store(0.0, std::memory_order_relaxed);
+  }
+  UpdateChannelStrip(idx);
+}
+
+// Silences one channel without stopping its loop or touching the recorded audio.
+void ChannelMute(int idx)
+{
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  if (idx < 0 || idx >= n) return;
+  MixerChannel& ch = g_mixer.ch[idx];
+  ch.mute.store(ch.mute.load(std::memory_order_relaxed) ? 0 : 1,
+                std::memory_order_release);
+  UpdateChannelStrip(idx);
+}
+
+// Restores the take that was live before the last one (one level).
+void ChannelUndo(int idx)
+{
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  if (idx < 0 || idx >= n) return;
+  MixerChannel& ch = g_mixer.ch[idx];
+  const int mode = ch.mode.load(std::memory_order_acquire);
+  if (mode == static_cast<int>(LooperMode::REC) ||
+      mode == static_cast<int>(LooperMode::OVERDUB)) return;
+  if (ch.undoValid.load(std::memory_order_relaxed) == 0) return;
+
+  const bool wasDub = ch.lastTakeDub.load(std::memory_order_relaxed) != 0;
+  SwapUndoSlot(ch);
+  ch.recordPos.store(0, std::memory_order_relaxed);
+  const unsigned len = ch.length.load(std::memory_order_relaxed);
+  if (ch.playPos.load(std::memory_order_relaxed) >= len)
+    ch.playPos.store(0, std::memory_order_relaxed);
+  ch.mode.store(len > 0 ? static_cast<int>(LooperMode::PLAY)
+                        : static_cast<int>(LooperMode::STOPPED),
+                std::memory_order_release);
+  // Redo is only offered for an overdub: undoing a fresh take has nothing to
+  // redo in the RC-505 sense. The undo slot now holds the newer take.
+  ch.redoValid.store(wasDub ? 1 : 0, std::memory_order_relaxed);
+  ch.undoValid.store(0, std::memory_order_relaxed);
+  ReleaseGridIfEmpty();
+  UpdateChannelStrip(idx);
+}
+
+// Re-applies the take undone last (overdub undo only).
+void ChannelRedo(int idx)
+{
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  if (idx < 0 || idx >= n) return;
+  MixerChannel& ch = g_mixer.ch[idx];
+  const int mode = ch.mode.load(std::memory_order_acquire);
+  if (mode == static_cast<int>(LooperMode::REC) ||
+      mode == static_cast<int>(LooperMode::OVERDUB)) return;
+  if (ch.redoValid.load(std::memory_order_relaxed) == 0) return;
+
+  SwapUndoSlot(ch);
+  ch.recordPos.store(0, std::memory_order_relaxed);
+  const unsigned len = ch.length.load(std::memory_order_relaxed);
+  if (ch.playPos.load(std::memory_order_relaxed) >= len)
+    ch.playPos.store(0, std::memory_order_relaxed);
+  ch.mode.store(len > 0 ? static_cast<int>(LooperMode::PLAY)
+                        : static_cast<int>(LooperMode::STOPPED),
+                std::memory_order_release);
+  ch.redoValid.store(0, std::memory_order_relaxed);
+  ch.undoValid.store(1, std::memory_order_relaxed);
+  UpdateChannelStrip(idx);
+}
+
+// Chooses what the channel does when its recording reaches the session grid:
+// start playing (default) or keep overdubbing, like the RC-505 "REC->OVERDUB".
+void ChannelEndMode(int idx)
+{
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  if (idx < 0 || idx >= n) return;
+  MixerChannel& ch = g_mixer.ch[idx];
+  ch.endMode.store(ch.endMode.load(std::memory_order_relaxed) ? 0 : 1,
+                   std::memory_order_release);
   UpdateChannelStrip(idx);
 }
 
@@ -1695,18 +2078,22 @@ void ExportProject(HWND parent)
         ok = false;
     }
 
-    char entry[512];
+    char entry[640];
     std::sprintf(entry,
                  "%s    {\"index\": %d, \"name\": \"Ch %d\", \"gain\": %.3f, "
-                 "\"mode\": \"%s\", \"loopFrames\": %u, \"loopSeconds\": %.3f, "
-                 "\"sampleRate\": %.0f, \"file\": %s}",
+                 "\"mute\": %d, \"mode\": \"%s\", \"loopFrames\": %u, "
+                 "\"loopSeconds\": %.3f, \"sampleRate\": %.0f, "
+                 "\"endOfLoop\": \"%s\", \"file\": %s}",
                  channelsJson.empty() ? "" : ",\n",
                  c + 1, c + 1,
                  ch.gain.load(std::memory_order_relaxed),
+                 ch.mute.load(std::memory_order_relaxed) ? 1 : 0,
                  ModeName(ch.mode.load(std::memory_order_acquire)),
                  hasLoop ? frames : 0u,
                  hasLoop ? frames / rate : 0.0,
-                 rate, fileJson);
+                 rate,
+                 ch.endMode.load(std::memory_order_relaxed) ? "overdub" : "play",
+                 fileJson);
     channelsJson += entry;
   }
 
@@ -1859,24 +2246,36 @@ void ResetMixer()
   for (int i = 0; i < kMaxMixerChannels; ++i) {
     MixerChannel& ch = g_mixer.ch[i];
     HWND controls[] = {ch.frame, ch.label, ch.slider, ch.meter, ch.rec,
-                       ch.play, ch.stop, ch.overdub, ch.clear};
+                       ch.play, ch.stop, ch.muteBtn, ch.overdub, ch.clear,
+                       ch.undo, ch.redo, ch.endBtn};
     for (HWND w : controls)
       if (w) DestroyWindow(w);
     ch.frame = ch.label = ch.slider = ch.meter = ch.rec = nullptr;
-    ch.play = ch.stop = ch.overdub = ch.clear = nullptr;
+    ch.play = ch.stop = ch.muteBtn = ch.overdub = ch.clear = nullptr;
+    ch.undo = ch.redo = ch.endBtn = nullptr;
 
     delete[] ch.data.exchange(nullptr);
+    delete[] ch.undoData.exchange(nullptr);
     ch.maxFrames.store(0, std::memory_order_relaxed);
     ch.length.store(0, std::memory_order_relaxed);
     ch.recordPos.store(0, std::memory_order_relaxed);
     ch.playPos.store(0, std::memory_order_relaxed);
     ch.recordRate.store(0.0, std::memory_order_relaxed);
     ch.peakMilli.store(0, std::memory_order_relaxed);
+    ch.endMode.store(0, std::memory_order_relaxed);
+    ch.undoLen.store(0, std::memory_order_relaxed);
+    ch.undoRate.store(0.0, std::memory_order_relaxed);
+    ch.undoValid.store(0, std::memory_order_relaxed);
+    ch.redoValid.store(0, std::memory_order_relaxed);
+    ch.lastTakeDub.store(0, std::memory_order_relaxed);
     g_meterVal[i] = 0.0f;
     ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_relaxed);
     ch.gain.store(0.8f, std::memory_order_relaxed);
+    ch.mute.store(0, std::memory_order_relaxed);
   }
   g_masterPeakMilli.store(0, std::memory_order_relaxed);
+  g_loopFrames.store(0, std::memory_order_relaxed);
+  g_loopRate.store(0.0, std::memory_order_relaxed);
   g_meterVal[kMasterMeterSlot] = 0.0f;
 }
 
@@ -2180,16 +2579,21 @@ void ImportProject(HWND parent)
         (chanList && i < listed) ? &chanList->items[i] : nullptr;
 
     double gain = 0.8;
+    int muted = 0;
     std::string name;
     std::string relPath;
     if (entry && entry->type == json::Value::Type::Object) {
       if (const json::Value* v = entry->Find("gain")) gain = v->Num(0.8);
+      if (const json::Value* v = entry->Find("mute")) muted = v->Num(0.0) != 0.0 ? 1 : 0;
       if (const json::Value* v = entry->Find("name")) name = v->Str();
       if (const json::Value* v = entry->Find("file")) relPath = v->Str();
+      if (const json::Value* v = entry->Find("endOfLoop"))
+        ch.endMode.store(v->Str() == "overdub" ? 1 : 0, std::memory_order_relaxed);
     }
 
     const float g = static_cast<float>(Clamp(gain, 0.0, 1.0));
     ch.gain.store(g, std::memory_order_relaxed);
+    ch.mute.store(muted, std::memory_order_relaxed);
     if (ch.slider)
       SendMessageA(ch.slider, TBM_SETPOS, TRUE,
                    static_cast<LPARAM>(std::lround(g * 100.0)));
@@ -2229,6 +2633,9 @@ void ImportProject(HWND parent)
             ch.mode.store(static_cast<int>(LooperMode::STOPPED),
                           std::memory_order_relaxed);
             ++loadedLoops;
+            // The first imported loop carries the project timing over, so a new
+            // recording on this machine matches the loops already loaded.
+            ClaimLoopGrid(n, targetRate);
           }
         }
       }
@@ -2301,6 +2708,9 @@ LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
         case IDC_CMB_BUFFER:
           // Staged, apply on OK.
           break;
+        case IDC_CMB_REFRESH:
+          // Staged, apply on OK.
+          break;
       }
       break;
     }
@@ -2332,7 +2742,7 @@ LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
 // the program. Only system DLLs are used and nothing but the exe is replaced,
 // so cindylooper.ini and exported projects always survive an update.
 
-constexpr const char* kAppVersion = "0.2.1";
+constexpr const char* kAppVersion = "0.3.0";
 constexpr const char* kIniSectionUpdate = "Update";
 constexpr const char* kReleaseUrl =
     "https://api.github.com/repos/andreottigiulio/cindylooper/releases/latest";
@@ -2783,6 +3193,8 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                  10, 44, 180, 40, IDC_BTN_TOGGLE);
       AddControl(h, "STATIC", "", SS_LEFT, 10, 88, kWinWidth - 24, 56, IDC_ST_STATUS);
       AddControl(h, "STATIC", "Mixer", SS_LEFT, 10, 152, 120, 18, 0);
+      AddControl(h, "STATIC", "", SS_LEFT | SS_RIGHT, 150, 152,
+                 kWinWidth - 160, 18, IDC_ST_LOOP);
 
       // Master row: one fader and one meter for the whole output bus.
       AddControl(h, "STATIC", "", SS_LEFT | WS_BORDER, 10, kMasterTop,
@@ -2798,7 +3210,7 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
 
       AddControl(h, "BUTTON", "Aggiungi canale", BS_PUSHBUTTON | WS_TABSTOP,
                  10, kChannelsTop + 4, 160, 26, IDC_BTN_ADD_CH);
-      SetTimer(h, 1, 250, nullptr);
+      ApplyMeterRefresh(h);
       StartUpdateCheck(h);
       break;
     case WM_TIMER:
@@ -2810,6 +3222,7 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       }
       UpdateStatus();
       UpdateChannelStrips();
+      UpdateLoopInfo();
       UpdateMeters();
       if (g_opts && IsWindowVisible(g_opts)) UpdateInfo();
       break;
@@ -2845,18 +3258,32 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         ChannelPlay(id - IDC_CH_PLAY_BASE);
       } else if (id >= IDC_CH_STOP_BASE && id < IDC_CH_STOP_BASE + kMaxMixerChannels) {
         ChannelStop(id - IDC_CH_STOP_BASE);
+      } else if (id >= IDC_CH_MUTE_BASE && id < IDC_CH_MUTE_BASE + kMaxMixerChannels) {
+        ChannelMute(id - IDC_CH_MUTE_BASE);
       } else if (id >= IDC_CH_OVD_BASE && id < IDC_CH_OVD_BASE + kMaxMixerChannels) {
         ChannelOverdub(id - IDC_CH_OVD_BASE);
       } else if (id >= IDC_CH_CLR_BASE && id < IDC_CH_CLR_BASE + kMaxMixerChannels) {
         ChannelClear(id - IDC_CH_CLR_BASE);
+      } else if (id >= IDC_CH_UNDO_BASE && id < IDC_CH_UNDO_BASE + kMaxMixerChannels) {
+        ChannelUndo(id - IDC_CH_UNDO_BASE);
+      } else if (id >= IDC_CH_REDO_BASE && id < IDC_CH_REDO_BASE + kMaxMixerChannels) {
+        ChannelRedo(id - IDC_CH_REDO_BASE);
+      } else if (id >= IDC_CH_END_BASE && id < IDC_CH_END_BASE + kMaxMixerChannels) {
+        ChannelEndMode(id - IDC_CH_END_BASE);
       }
       break;
     }
     case WM_DESTROY:
       KillTimer(h, 1);
+      if (g_timerPeriodRaised) {
+        timeEndPeriod(1);
+        g_timerPeriodRaised = false;
+      }
       UnloadDriver();          // stop -> dispose -> ASIOExit -> remove driver
-      for (int i = 0; i < g_mixer.count.load(); ++i)
+      for (int i = 0; i < g_mixer.count.load(); ++i) {
         delete[] g_mixer.ch[i].data.exchange(nullptr);
+        delete[] g_mixer.ch[i].undoData.exchange(nullptr);
+      }
       PostQuitMessage(0);
       break;
     default:
@@ -2880,6 +3307,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
 
   g_hInst = hInst;
   InitIniPath();
+  LoadMeterRefresh();
 
   // Self-healing after an update whose helper could not clean up (for example
   // a build older than this feature): drop the leftover previous image.

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(CindyLooper VERSION 0.1.0 LANGUAGES CXX)
+project(CindyLooper VERSION 0.3.0 LANGUAGES CXX)
 enable_language(RC)   # app.rc embeds assets/project.ico
 
 set(CMAKE_CXX_STANDARD 17)
@@ -44,7 +44,7 @@ target_compile_definitions(asio_host PUBLIC
   _CRT_SECURE_NO_WARNINGS)
 
 set(APP_LIBS asio_host ole32 user32 gdi32 advapi32 comctl32
-             shell32 mfplat mfreadwrite mfuuid wininet)
+             shell32 mfplat mfreadwrite mfuuid wininet winmm)
 
 add_executable(cindylooper WIN32 src/main.cpp app.rc)
 target_link_libraries(cindylooper PRIVATE ${APP_LIBS})

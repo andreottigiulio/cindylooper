@@ -10,6 +10,34 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 > usabili; il mixer ha ancora funzioni essenziali
 > (vedi [Limiti noti](#limiti-noti)).
 
+## Novità 0.3.0
+
+- **Durata di sessione**: il primo loop completato fissa la griglia (massima
+  durata in campioni); i loop successivi si fermano su quella lunghezza — o prima,
+  chiudendoli con `FINE REC` — e non vengono mai tagliati. Un cambio di frequenza
+  scarta la griglia. La riga sopra i canali mostra la durata fissata.
+- **MUTE per canale**: zittisce il canale sull'uscita senza fermare il loop né
+  toccare l'audio registrato; `PLAY` riparte sempre dal primo campione.
+- **Un solo take alla volta**: come sull'RC-505, avviare `REC` o `OVERDUB` su un
+  canale chiude il take in corso su un altro (`REC` diventa `PLAY` con quello che
+  è stato registrato, l'overdub torna a `PLAY`).
+- **Fine loop per canale**: il nuovo pulsante `FINE: PLAY` / `FINE: DUB` sceglie
+  cosa fa il canale quando la registrazione raggiunge la durata della griglia
+  (di default riproduce; con `FINE: DUB` incatena subito un overdub).
+- **UNDO / REDO per canale**: due pulsanti, senza pressione prolungata.
+  `UNDO` annulla l'ultimo take (registrazione o overdub); `REDO` riapplica
+  l'overdub annullato. Un livello di cronologia per canale.
+- **Aggiornamento indicatori**: in `Opzioni audio` si sceglie ogni quanto si
+  aggiornano meter e stato (`16, 25, 50, 100, 250 ms`, salvato in
+  `cindylooper.ini`). Sotto i 16 ms il programma chiede a Windows il timer a
+  1 ms; la dissolvenza dei meter resta identica a ogni intervallo.
+- **project.json**: nuovi campi `mute` (0/1) e `endOfLoop` (`play`/`overdub`),
+  letti anche all'import.
+
+Versioni precedenti: 0.2.1 introduce l'aggiornamento automatico dall'app;
+0.2.0 esportazione/importazione del progetto con meter e master; 0.1.x il
+pass-through ASIO con mixer multicanale.
+
 ## Requisiti
 
 - Windows 10 1803 / 11 a 64 bit (gli aggiornamenti usano `tar.exe` di sistema)
@@ -158,24 +186,34 @@ obj/                oggetti di build MSVC (ignorata da git)
    sopra i canali ha la levetta che regola il volume dell'intera uscita e il
    meter del picco del mix.
 5. Ogni striscia ha l'etichetta `Ch N`, la barra del volume, un meter a
-   segmenti (verde/giallo/rosso) che mostra il picco del canale e cinque
-   pulsanti:
+   segmenti (verde/giallo/rosso) che mostra il picco del canale e nove
+   pulsanti su due righe:
    - `REC` registra un loop nuovo; durante la registrazione diventa `FINE REC` e
      chiude la registrazione facendo partire il loop.
-   - `PLAY` riproduce il loop registrato (quando il canale è fermo).
+   - `PLAY` riproduce il loop registrato (quando il canale è fermo): riparte
+     sempre dal primo campione.
    - `STOP` ferma registrazione, riproduzione e overdub senza cancellare il loop.
+   - `MUTE` è un interruttore: zittisce il canale sull'uscita senza fermare il
+     loop e senza toccare l'audio registrato.
    - `OVERDUB` è un interruttore: mentre è attivo il loop continua a suonare e
      l'ingresso viene sommato nel buffer del loop, così si sovraincide.
    - `AZZERA` cancella il loop registrato e riporta il canale a fermo.
-   I pulsanti non applicabili sono disabilitati (es. `PLAY` e `OVERDUB` senza loop).
+   - `UNDO` annulla l'ultimo take del canale; `REDO` riapplica l'overdub
+     annullato (compare solo dopo un undo di overdub).
+   - `FINE: PLAY` / `FINE: DUB` sceglie l'azione a fine loop: avviare la
+     riproduzione oppure continuare in overdub.
+   I pulsanti non applicabili sono disabilitati (es. `PLAY` e `OVERDUB` senza loop,
+   `UNDO`/`REDO` durante un take). Un solo canale alla volta registra o
+   sovraincide: premere `REC` su un altro canale chiude il take in corso.
 6. `Importa progetto` carica una cartella esportata in precedenza e sostituisce
    la sessione attuale (impostazioni audio, canali, volumi e loop); `Esporta
    progetto` salva l'intera sessione in una cartella vuota: `project.json` con
    le impostazioni audio e i canali, i loop in `audio\chNN.flac` e
    `icon.ico`/`desktop.ini` per l'icona della cartella (vedi
    [Esporta e importa progetti](#esporta-e-importa-progetti)).
-7. Le impostazioni audio vengono salvate in `cindylooper.ini` accanto all'eseguibile;
-   canali, volumi e master si conservano solo con `Esporta progetto`.
+7. Le impostazioni audio e l'intervallo degli indicatori vengono salvati in
+   `cindylooper.ini` accanto all'eseguibile; canali, volumi e loop si conservano
+   solo con `Esporta progetto`.
 8. All'avvio il programma controlla le release GitHub: se ne trova una più
    recente della versione mostrata nella barra del titolo, chiede se aggiornare
    (vedi [Aggiornamenti automatici](#aggiornamenti-automatici)).
@@ -185,6 +223,15 @@ registra lo stesso canale di ingresso; il loop dura al massimo 30 secondi alla
 frequenza corrente (buffer allocato al primo `REC`); i formati campione supportati
 sono int16, int24, int32 e float32 LSB. `REC` richiede lo streaming attivo; in
 overdub il campione memorizzato viene limitato a ±1 per evitare accumuli fuori scala.
+Il primo loop completato fissa la durata della sessione: gli altri si fermano su
+quella lunghezza (o prima, chiudendoli a mano) e non vengono mai tagliati.
+
+Chiavi in `cindylooper.ini`:
+
+| Sezione | Chiave | Effetto |
+| --- | --- | --- |
+| `[Audio]` | `Driver`, `SampleRate`, `InputChannel`, `OutputChannel`, `BufferSize` | impostazioni del driver ASIO |
+| `[Display]` | `IndicatorRefreshMs` | intervallo meter/stato in ms (16, 25, 50, 100, 250) |
 
 ## Esporta e importa progetti
 
@@ -237,17 +284,21 @@ subito dopo l'esportazione.
       "index": 1,
       "name": "Ch 1",
       "gain": 0.800,
+      "mute": 0,
       "mode": "stopped",
       "loopFrames": 96000,
       "loopSeconds": 2.000,
       "sampleRate": 48000,
+      "endOfLoop": "play",
       "file": "audio/ch01.flac"
     }
   ]
 }
 ```
 
-`mode` è `stopped`, `rec`, `play` o `overdub`; `gain` e `masterGain` sono lineari 0–1.
+`mode` è `stopped`, `rec`, `play` o `overdub`; `gain` e `masterGain` sono lineari
+0–1; `mute` è 0/1; `endOfLoop` è `play` (a fine loop riproduce) o `overdub`
+(continua in overdub) e vale anche per i take successivi all'import.
 
 ### Importa progetto
 
@@ -264,7 +315,8 @@ subito dopo l'esportazione.
   impostazioni audio attuali restano invariate.
 - I loop FLAC vengono decodificati con Media Foundation e, se la loro frequenza
   differisce da quella della sessione, risamplati (interpolazione lineare) a
-  quella corrente. Il volume di ogni canale viene ripristinato.
+  quella corrente. Volume, mute e modo di fine loop (`endOfLoop`) di ogni canale
+  vengono ripristinati.
 - I canali importati partono in `STOP`: premere `PLAY` per ascoltarli. Il campo
   `mode` di `project.json` viene ignorato all'import.
 - Oltre gli 8 canali gli extra vengono ignorati; percorsi che escono dalla
@@ -313,16 +365,20 @@ le cartelle dell'app non vengono toccati.
   niente rimozione o riordino, niente pan, volume lineare 0-100 (non in dB) sia
   sui canali sia sul master, che agisce solo sull'uscita e non sui meter dei
   singoli canali.
-  Il meter è un picco (non RMS) aggiornato ogni 250 ms su scala dB da -48 dB a
-  0 dB, e non c'è meter sull'ingresso monitorato.
+  Il meter è un picco (non RMS) su scala dB da -48 dB a 0 dB, aggiornato
+  all'intervallo scelto in `Opzioni audio` (default 50 ms), e non c'è meter
+  sull'ingresso monitorato.
 - **Loop mono e di durata fissa**: il buffer è allocato al primo `REC` per almeno
   30 secondi alla frequenza in uso; cambiare frequenza dopo non ridimensiona i
   buffer già allocati.
 - **Stato non persistito**: canali, volumi, master e loop vivono solo in memoria e si
   perdono alla chiusura; per conservarli si esporta il progetto.
-- Niente misure/BPM, metronomo o undo; nessun mixer tra ingresso e loop oltre alla
-  somma con il monitor diretto dell'ingresso. L'overdub è cumulativo: ogni passata
-  aggiunge l'ingresso al loop e non è possibile annullarla (solo `AZZERA`).
+- **Undo limitato**: un solo livello per canale (snapshot in RAM grande quanto il
+  buffer del canale, quindi +30 s per canale al primo take); `AZZERA` non è
+  annullabile; `REDO` vale solo per un overdub annullato.
+- Niente misure/BPM, metronomo o contatori; nessun mixer tra ingresso e loop oltre
+  alla somma con il monitor diretto dell'ingresso. L'overdub è cumulativo: ogni
+  passata aggiunge l'ingresso al loop e si annulla con `UNDO` o `AZZERA`.
 - **Riavvio**: fermando e riavviando lo streaming i canali mantengono il proprio
   stato; una registrazione interrotta da `FERMA` riprende all'avvio successivo.
 - **Aggiornamenti**: il controllo usa l'API GitHub senza token (limite 60
@@ -371,7 +427,8 @@ allocazione e nessun mutex nel callback; lo stato condiviso passa solo da atomic
 
 - Rimozione/riordino dei canali, nome e pan per canale, volumi in dB.
 - Persistenza di canali, volumi e loop in `cindylooper.ini` (o file dedicato).
-- Lunghezza loop configurabile (misure/BPM), metronomo e undo dell'overdub.
+- Lunghezza loop configurabile (misure/BPM), metronomo, quantizzazione e
+  sincronia tra i loop.
 - Meter dell'ingresso e valori numerici (percentuale o dB) sulle strisce.
 - Mix ingresso + loop con livelli regolabili.
 
