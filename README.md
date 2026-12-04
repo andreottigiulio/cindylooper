@@ -10,6 +10,18 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 > usabili; il mixer ha ancora funzioni essenziali
 > (vedi [Limiti noti](#limiti-noti)).
 
+## Novità 0.3.3
+
+- **Il tempo non sta più nelle Opzioni audio**: BPM e TAP, `Beat`, `Misure del
+  loop`, `Quantize`, `Count-in REC`, `Count-in PLAY` e le `Misure per canale`
+  sono adesso in un pannello **Tempo sessione** della finestra principale, tra
+  i pulsanti in alto e il mixer. Le Opzioni audio sono rimaste solo driver,
+  ingresso, uscita, frequenza, buffer e aggiornamento indicatori, e la finestra
+  si è ridotta (406×429 invece di 406×677).
+- Le modifiche nel pannello si applicano subito, senza pulsante OK; la griglia
+  delle misure mostra solo gli slot dei canali che esistono (quattro per riga).
+- La guida al primo avvio e il testo di `?` descrivono il nuovo pannello.
+
 ## Novità 0.3.2
 
 - **Tempo, BPM e misure come sull'RC-505**: la sessione ha un `Tempo` (40.0–250.0
@@ -19,7 +31,7 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 - **Misure del loop**: `AUTO` (il primo take chiuso definisce la griglia, come
   prima) oppure una lunghezza fissa da 1 a 32 misure che resta anche dopo
   `AZZERA` e al riavvio.
-- **`Measure` per canale**: nelle Opzioni audio ogni pista ha la sua combo
+- **`Measure` per canale**: ogni pista ha la sua combo
   `AUTO` / `FREE` / 1…32 — `FREE` registra a tempo a piacere, i numeri chiudono
   il take dopo quel numero di misure.
 - **Quantize**: `REC END` (nessuna quantizzazione), `MISURA` o `BATTUTA` — la
@@ -253,12 +265,14 @@ obj/                oggetti di build MSVC (ignorata da git)
    I pulsanti non applicabili sono disabilitati (es. `PLAY` e `OVERDUB` senza loop,
    `UNDO`/`REDO` durante un take). Un solo canale alla volta registra o
    sovraincide: premere `REC` su un altro canale chiude il take in corso.
-6. Il tempo della sessione sta in **Opzioni audio**: `Tempo` (si può digitare o
-   scegliere nella lista, `TAP` calcola il BPM dalle pressioni), `Beat`, e
-   `Misure del loop` (`AUTO` o 1…32). Sotto, la sezione `Measure` assegna a ogni
-   pista `AUTO`, `FREE` o un numero di misure; `Quantize` decide se la chiusura
-   di un take va al confine di `MISURA` o di `BATTUTA`, e `Count-in REC` /
-   `Count-in PLAY` inseriscono una misura di click prima di partire. Il `Beat`
+6. Il tempo della sessione sta nel pannello **Tempo sessione** della finestra
+   principale, sopra il mixer: `Tempo` (si può digitare o scegliere nella lista,
+   `TAP` calcola il BPM dalle pressioni), `Beat`, e `Misure del loop` (`AUTO` o
+   1…32). Sotto, la griglia `Misure per canale` assegna a ogni pista `AUTO`,
+   `FREE` o un numero di misure (uno slot per canale esistente, quattro per
+   riga); `Quantize` decide se la chiusura di un take va al confine di `MISURA`
+   o di `BATTUTA`, e `Count-in REC` / `Count-in PLAY` inseriscono una misura di
+   click prima di partire. Le scelte si applicano appena le cambi. Il `Beat`
    non si può cambiare mentre esiste un loop.
 7. `Importa progetto` carica una cartella esportata in precedenza e sostituisce
    la sessione attuale (impostazioni audio, canali, volumi e loop); `Esporta
@@ -530,8 +544,8 @@ allocazione e nessun mutex nel callback; lo stato condiviso passa solo da atomic
   sull'RC-505 il tempo di battuta è bloccato finché esiste un loop; `AZZERA` i
   canali (o importa un progetto senza loop) e poi cambia il `Beat`.
 - **Il take non si chiude sulla misura**: `Quantize` su `REC END` non sposta
-  niente, la chiusura resta dove l'hai premuta; scegli `MISURA` o `BATTUTA` in
-  `Opzioni audio`.
+  niente, la chiusura resta dove l'hai premuta; scegli `MISURA` o `BATTUTA` nel
+  pannello `Tempo sessione`.
 - **Un canale non si sente**: controlla che non sia in `STOP`, che il volume non sia
   a zero e che il loop sia stato registrato (`FINE REC`).
 - **Un driver instabile fa chiudere l'app allo scaricamento**: nelle build GCC manca la

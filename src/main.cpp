@@ -91,6 +91,7 @@ enum : int {
   IDC_CMB_CIN_REC  = 2018,
   IDC_CMB_CIN_PLAY = 2019,
   IDC_CMB_MEASURE_BASE = 2020,   // one per mixer channel: base + channel
+  IDC_ST_MEASURE_BASE  = 2040,   // the channel number under each of them
 
   // One control block per mixer channel index (base + channel).
   IDC_CH_REC_BASE    = 3000,
@@ -137,7 +138,14 @@ constexpr int    kMaxLoopSeconds   = 30;   // per-channel recording length cap
 // dozens of levels on a normal loop and drops the oldest when it is exceeded.
 constexpr size_t kMaxHistoryBytes  = 64u * 1024u * 1024u;
 constexpr int    kWinWidth         = 418;   // fits the nine buttons per strip
-constexpr int    kMasterTop        = 176;  // master fader + meter row
+// The session tempo belongs to the looper, not to the audio driver, so its
+// panel lives on the main window between the status line and the mixer.
+constexpr int    kTimingTop        = 150;
+constexpr int    kTimingHeight     = 216;
+constexpr int    kTimingLeft       = 18;    // first column of the panel
+constexpr int    kTimingPitch      = 96;    // four channel slots per grid row
+constexpr int    kTimingSlotWidth  = 88;    // wide enough for AUTO/FREE/32
+constexpr int    kMasterTop        = kTimingTop + kTimingHeight + 32;
 constexpr int    kMasterHeight     = 44;
 constexpr int    kChannelsTop      = kMasterTop + kMasterHeight;
 constexpr int    kRowHeight        = 92;   // two button rows per strip
@@ -172,9 +180,9 @@ const char* const kSplashSteps[] = {
   "pista. Aggiungi canale porta il mixer fino a 8 piste.",
 
   "4.  Con la griglia AUTO il primo take che chiudi decide la lunghezza del "
-  "loop e tutte le piste si allineano a quella misura. In Opzioni audio "
-  "invece puoi fissare le misure del loop, il BPM (anche a TAP), il Beat, il "
-  "Quantize e il Count-in.",
+  "loop e tutte le piste si allineano a quella misura. Nel pannello Tempo "
+  "sessione, sotto AVVIA, fissi il BPM (anche a TAP), il Beat, le misure del "
+  "loop, il Quantize, il Count-in e le misure di ogni pista.",
 
   "5.  Esporta progetto salva audio e impostazioni in un unico file, Importa "
   "progetto rimette giu' tutto. Il pulsante [?] in alto a destra riapre "
@@ -547,6 +555,7 @@ std::atomic<StreamParams*> g_active{nullptr};
 ASIOCallbacks g_callbacks{};
 bool g_driverOpInProgress = false;
 bool g_optionsUiSyncInProgress = false;
+bool g_timingUiSyncInProgress = false;   // set while the tempo panel is re-filled
 bool g_skipNextOptionsActivateRefresh = false;
 bool g_unloadInProgress = false;
 bool g_asioInitialized = false;
@@ -593,6 +602,7 @@ void UpdateStatus();
 void UpdateInfo();
 void RefreshOptionsControls();
 void SafeRefreshOptions();
+
 void ApplyOptionsFromDialog(HWND hopts);
 void OpenOptions();
 void ShowSplash();
@@ -1496,6 +1506,87 @@ void FillCountInCombo(HWND h, int value)
   SelectComboItemByData(h, value);
 }
 
+// ---------------------------------------------------------- timing panel
+// The groove belongs to the looper, not to the audio driver, so it lives on
+// the main window: one panel between the status line and the mixer.
+void CreateTimingPanel(HWND h)
+{
+  AddControl(h, "BUTTON", "Tempo sessione", BS_GROUPBOX,
+             8, kTimingTop, kWinWidth - 16, kTimingHeight, 0);
+
+  const int labelA = kTimingTop + 14, ctlA = kTimingTop + 30;
+  const int labelB = kTimingTop + 60, ctlB = kTimingTop + 76;
+  const int labelC = kTimingTop + 106;
+  const int ctlC1 = kTimingTop + 124, numC1 = kTimingTop + 150;
+  const int ctlC2 = kTimingTop + 170, numC2 = kTimingTop + 196;
+  const int col1 = kTimingLeft, col2 = 178, col3 = 274;
+
+  AddControl(h, "STATIC", "Tempo (BPM):", SS_LEFT, col1, labelA, 110, 14, 0);
+  AddControl(h, "COMBOBOX", "", CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP,
+             col1, ctlA, 96, 220, IDC_CMB_TEMPO);
+  AddControl(h, "BUTTON", "TAP", BS_PUSHBUTTON | WS_TABSTOP,
+             col1 + 102, ctlA - 1, 48, 26, IDC_BTN_TAP);
+  AddControl(h, "STATIC", "Beat:", SS_LEFT, col2, labelA, 88, 14, 0);
+  AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+             col2, ctlA, 88, 240, IDC_CMB_BEAT);
+  AddControl(h, "STATIC", "Misure del loop:", SS_LEFT, col3, labelA, 110, 14, 0);
+  AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+             col3, ctlA, 96, 240, IDC_CMB_LOOPLEN);
+
+  AddControl(h, "STATIC", "Quantize:", SS_LEFT, col1, labelB, 96, 14, 0);
+  AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+             col1, ctlB, 96, 200, IDC_CMB_QUANTIZE);
+  AddControl(h, "STATIC", "Count-in REC:", SS_LEFT, col2, labelB, 88, 14, 0);
+  AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+             col2, ctlB, 88, 200, IDC_CMB_CIN_REC);
+  AddControl(h, "STATIC", "Count-in PLAY:", SS_LEFT, col3, labelB, 96, 14, 0);
+  AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+             col3, ctlB, 96, 200, IDC_CMB_CIN_PLAY);
+
+  AddControl(h, "STATIC", "Misure per canale (AUTO/FREE/1-32):",
+             SS_LEFT, col1, labelC, 250, 14, 0);
+  for (int i = 0; i < kMaxMixerChannels; ++i) {
+    const int x = col1 + (i % 4) * kTimingPitch;
+    const int ctl = (i < 4) ? ctlC1 : ctlC2;
+    const int numY = (i < 4) ? numC1 : numC2;
+    AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
+               x, ctl, kTimingSlotWidth, 200, IDC_CMB_MEASURE_BASE + i);
+    char num[8];
+    std::sprintf(num, "%d", i + 1);
+    AddControl(h, "STATIC", num, SS_CENTER, x, numY, kTimingSlotWidth, 14,
+               IDC_ST_MEASURE_BASE + i);
+  }
+}
+
+// Re-syncs the panel with the stored settings. The flag keeps our own
+// CB_SETCURSEL from looking like a user choice in MainProc.
+void RefreshTimingControls()
+{
+  if (!g_main) return;
+  g_timingUiSyncInProgress = true;
+  FillTempoCombo(GetDlgItem(g_main, IDC_CMB_TEMPO));
+  FillBeatCombo(GetDlgItem(g_main, IDC_CMB_BEAT));
+  FillLoopLengthCombo(GetDlgItem(g_main, IDC_CMB_LOOPLEN));
+  FillQuantizeCombo(GetDlgItem(g_main, IDC_CMB_QUANTIZE));
+  FillCountInCombo(GetDlgItem(g_main, IDC_CMB_CIN_REC),
+                   g_countInRec.load(std::memory_order_relaxed));
+  FillCountInCombo(GetDlgItem(g_main, IDC_CMB_CIN_PLAY),
+                   g_countInPlay.load(std::memory_order_relaxed));
+
+  // Strips can be added later, so the measure grid follows the channel count.
+  const int channels = g_mixer.count.load(std::memory_order_acquire);
+  for (int i = 0; i < kMaxMixerChannels; ++i) {
+    HWND cmb = GetDlgItem(g_main, IDC_CMB_MEASURE_BASE + i);
+    if (!cmb) continue;
+    HWND num = GetDlgItem(g_main, IDC_ST_MEASURE_BASE + i);
+    const int show = (i < channels) ? SW_SHOW : SW_HIDE;
+    ShowWindow(cmb, show);
+    if (num) ShowWindow(num, show);
+    if (i < channels) FillChannelMeasureCombo(cmb, i);
+  }
+  g_timingUiSyncInProgress = false;
+}
+
 // TAP TEMPO: the RC-505 takes the average of the recent taps. The last eight
 // intervals are kept, so a change of groove is picked up quickly.
 unsigned long long g_tapTimes[8] = {};
@@ -1554,27 +1645,6 @@ void RefreshOptionsControls()
   FillRateCombo(GetDlgItem(g_opts, IDC_CMB_RATE));
   FillBufferCombo(GetDlgItem(g_opts, IDC_CMB_BUFFER));
   FillRefreshCombo(GetDlgItem(g_opts, IDC_CMB_REFRESH));
-  FillTempoCombo(GetDlgItem(g_opts, IDC_CMB_TEMPO));
-  FillBeatCombo(GetDlgItem(g_opts, IDC_CMB_BEAT));
-  FillLoopLengthCombo(GetDlgItem(g_opts, IDC_CMB_LOOPLEN));
-  FillQuantizeCombo(GetDlgItem(g_opts, IDC_CMB_QUANTIZE));
-  FillCountInCombo(GetDlgItem(g_opts, IDC_CMB_CIN_REC),
-                   g_countInRec.load(std::memory_order_relaxed));
-  FillCountInCombo(GetDlgItem(g_opts, IDC_CMB_CIN_PLAY),
-                   g_countInPlay.load(std::memory_order_relaxed));
-  // One measure combo per channel that exists; strips can be added later, so
-  // the list is rebuilt on every refresh.
-  const int channels = g_mixer.count.load(std::memory_order_acquire);
-  for (int i = 0; i < kMaxMixerChannels; ++i) {
-    HWND cmb = GetDlgItem(g_opts, IDC_CMB_MEASURE_BASE + i);
-    if (!cmb) continue;
-    if (i < channels) {
-      ShowWindow(cmb, SW_SHOW);
-      FillChannelMeasureCombo(cmb, i);
-    } else {
-      ShowWindow(cmb, SW_HIDE);
-    }
-  }
   // Only useful on a machine without any ASIO driver: advertising a second
   // driver on a system that already has one would be noise.
   if (HWND b = GetDlgItem(g_opts, IDC_BTN_ASIO4ALL))
@@ -1699,28 +1769,13 @@ void ParamChanged()
   UpdateInfo();
 }
 
-// Applies staged options only when user confirms with OK.
-void ApplyOptionsFromDialog(HWND hopts)
+// The groove is part of the looper, so a change in the panel applies at once:
+// no OK button and no driver round-trip.
+void ApplyTimingFromMain(HWND h)
 {
-  // The indicator refresh is display-only: apply it even when no driver is
-  // selectable yet, so the GUI can be tuned before the audio is configured.
-  const int refreshMs = static_cast<int>(
-      SelectedComboData(GetDlgItem(hopts, IDC_CMB_REFRESH), g_meterRefreshMs));
-  if (refreshMs != g_meterRefreshMs) {
-    g_meterRefreshMs = refreshMs;
-    if (g_iniPath[0]) {
-      char value[16];
-      std::sprintf(value, "%d", refreshMs);
-      WritePrivateProfileStringA(kIniSectionDisplay, "IndicatorRefreshMs", value, g_iniPath);
-    }
-    ApplyMeterRefresh(g_main);
-  }
-
-  // ---- session timing. Applied before the driver check so the groove can be
-  // tuned while no driver is loaded yet.
   bool timingChanged = false;
 
-  const std::string tempoText = ComboEditText(GetDlgItem(hopts, IDC_CMB_TEMPO));
+  const std::string tempoText = ComboEditText(GetDlgItem(h, IDC_CMB_TEMPO));
   const double tempo = std::strtod(tempoText.c_str(), nullptr);
   if (tempo >= kTempoMin && tempo <= kTempoMax) {
     const double rounded = std::round(tempo * 10.0) / 10.0;
@@ -1731,7 +1786,7 @@ void ApplyOptionsFromDialog(HWND hopts)
   }
 
   const int beatSel = static_cast<int>(
-      SendMessageA(GetDlgItem(hopts, IDC_CMB_BEAT), CB_GETCURSEL, 0, 0));
+      SendMessageA(GetDlgItem(h, IDC_CMB_BEAT), CB_GETCURSEL, 0, 0));
   if (beatSel >= 0 && beatSel < kNumBeats &&
       (kBeats[beatSel][0] != g_beatNum.load(std::memory_order_relaxed) ||
        kBeats[beatSel][1] != g_beatDen.load(std::memory_order_relaxed))) {
@@ -1742,7 +1797,7 @@ void ApplyOptionsFromDialog(HWND hopts)
       if (g_mixer.ch[i].length.load(std::memory_order_relaxed) > 0) recorded = true;
     }
     if (recorded) {
-      MessageBoxA(hopts,
+      MessageBoxA(h,
                   "Il Beat non si puo cambiare dopo aver registrato un loop.\n"
                   "Usa CLEAR su tutti i canali per tornare a modificarlo.",
                   kAppTitle, MB_ICONINFORMATION);
@@ -1754,7 +1809,7 @@ void ApplyOptionsFromDialog(HWND hopts)
   }
 
   const int loopMeasures = static_cast<int>(
-      SelectedComboData(GetDlgItem(hopts, IDC_CMB_LOOPLEN), g_loopLenPref));
+      SelectedComboData(GetDlgItem(h, IDC_CMB_LOOPLEN), g_loopLenPref));
   if (loopMeasures != g_loopLenPref) {
     g_loopLenPref = loopMeasures;
     if (loopMeasures <= 0) {
@@ -1770,7 +1825,7 @@ void ApplyOptionsFromDialog(HWND hopts)
   }
 
   const int quantize = static_cast<int>(
-      SelectedComboData(GetDlgItem(hopts, IDC_CMB_QUANTIZE),
+      SelectedComboData(GetDlgItem(h, IDC_CMB_QUANTIZE),
                         g_quantize.load(std::memory_order_relaxed)));
   if (quantize >= 0 && quantize <= 2 && quantize != g_quantize.load(std::memory_order_relaxed)) {
     g_quantize.store(quantize, std::memory_order_relaxed);
@@ -1778,10 +1833,10 @@ void ApplyOptionsFromDialog(HWND hopts)
   }
 
   const int cinRec = static_cast<int>(
-      SelectedComboData(GetDlgItem(hopts, IDC_CMB_CIN_REC),
+      SelectedComboData(GetDlgItem(h, IDC_CMB_CIN_REC),
                         g_countInRec.load(std::memory_order_relaxed)));
   const int cinPlay = static_cast<int>(
-      SelectedComboData(GetDlgItem(hopts, IDC_CMB_CIN_PLAY),
+      SelectedComboData(GetDlgItem(h, IDC_CMB_CIN_PLAY),
                         g_countInPlay.load(std::memory_order_relaxed)));
   if (cinRec != g_countInRec.load(std::memory_order_relaxed) ||
       cinPlay != g_countInPlay.load(std::memory_order_relaxed)) {
@@ -1793,7 +1848,7 @@ void ApplyOptionsFromDialog(HWND hopts)
   const int channelCount = g_mixer.count.load(std::memory_order_acquire);
   const double streamRate = SessionRate();
   for (int i = 0; i < channelCount; ++i) {
-    HWND cmb = GetDlgItem(hopts, IDC_CMB_MEASURE_BASE + i);
+    HWND cmb = GetDlgItem(h, IDC_CMB_MEASURE_BASE + i);
     if (!cmb) continue;
     const int wanted = static_cast<int>(
         SelectedComboData(cmb, g_mixer.ch[i].measure.load(std::memory_order_relaxed)));
@@ -1812,6 +1867,25 @@ void ApplyOptionsFromDialog(HWND hopts)
     UpdateLoopInfo();
     UpdateChannelStrips();
     UpdateStatus();
+  }
+}
+
+
+// Applies staged options only when user confirms with OK.
+void ApplyOptionsFromDialog(HWND hopts)
+{
+  // The indicator refresh is display-only: apply it even when no driver is
+  // selectable yet, so the GUI can be tuned before the audio is configured.
+  const int refreshMs = static_cast<int>(
+      SelectedComboData(GetDlgItem(hopts, IDC_CMB_REFRESH), g_meterRefreshMs));
+  if (refreshMs != g_meterRefreshMs) {
+    g_meterRefreshMs = refreshMs;
+    if (g_iniPath[0]) {
+      char value[16];
+      std::sprintf(value, "%d", refreshMs);
+      WritePrivateProfileStringA(kIniSectionDisplay, "IndicatorRefreshMs", value, g_iniPath);
+    }
+    ApplyMeterRefresh(g_main);
   }
 
   HWND hDrv = GetDlgItem(hopts, IDC_CMB_DRIVER);
@@ -1863,7 +1937,7 @@ void ShowAsioControlPanel()
 void OpenOptions()
 {
   if (!g_opts) {
-    RECT rc{0, 0, 400, 648};
+    RECT rc{0, 0, 400, 400};
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     AdjustWindowRect(&rc, style, FALSE);
     g_opts = CreateWindowExA(0, kOptClass, "Opzioni audio", style,
@@ -1901,44 +1975,13 @@ void OpenOptions()
     AddControl(g_opts, "BUTTON", "Installa ASIO4ALL", BS_PUSHBUTTON | WS_TABSTOP,
                210, 200, 170, 24, IDC_BTN_ASIO4ALL);
 
-    AddControl(g_opts, "STATIC", "Tempo (BPM):", SS_LEFT, 20, 236, 170, 18, 0);
-    AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP,
-               20, 256, 100, 240, IDC_CMB_TEMPO);
-    AddControl(g_opts, "BUTTON", "TAP", BS_PUSHBUTTON | WS_TABSTOP,
-               130, 255, 60, 26, IDC_BTN_TAP);
-    AddControl(g_opts, "STATIC", "Indicazione tempo (Beat):", SS_LEFT, 210, 236, 170, 18, 0);
-    AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               210, 256, 170, 240, IDC_CMB_BEAT);
-
-    AddControl(g_opts, "STATIC", "Misure del loop:", SS_LEFT, 20, 292, 170, 18, 0);
-    AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               20, 312, 100, 240, IDC_CMB_LOOPLEN);
-    AddControl(g_opts, "STATIC", "Quantize:", SS_LEFT, 210, 292, 170, 18, 0);
-    AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               210, 312, 170, 200, IDC_CMB_QUANTIZE);
-
-    AddControl(g_opts, "STATIC", "Count-in REC:", SS_LEFT, 20, 348, 170, 18, 0);
-    AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               20, 368, 100, 200, IDC_CMB_CIN_REC);
-    AddControl(g_opts, "STATIC", "Count-in PLAY:", SS_LEFT, 210, 348, 170, 18, 0);
-    AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               210, 368, 100, 200, IDC_CMB_CIN_PLAY);
-
-    AddControl(g_opts, "STATIC", "Misure per canale (AUTO/FREE/1-32):",
-               SS_LEFT, 20, 404, 360, 18, 0);
-    for (int i = 0; i < kMaxMixerChannels; ++i) {
-      AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
-                 20 + i * 46, 424, 42, 240, IDC_CMB_MEASURE_BASE + i);
-      char num[8];
-      std::sprintf(num, "%d", i + 1);
-      AddControl(g_opts, "STATIC", num, SS_CENTER, 20 + i * 46, 450, 42, 16, 0);
-    }
-
-    AddControl(g_opts, "STATIC", "", SS_LEFT | WS_BORDER, 20, 476, 360, 112, IDC_ST_INFO);
+    // The session tempo is not a driver setting: its panel is on the main
+    // window, so this dialog only carries driver and stream parameters.
+    AddControl(g_opts, "STATIC", "", SS_LEFT | WS_BORDER, 20, 236, 360, 112, IDC_ST_INFO);
     AddControl(g_opts, "BUTTON", "OK", BS_PUSHBUTTON | WS_TABSTOP,
-               20, 600, 84, 28, IDC_BTN_OK);
+               20, 360, 84, 28, IDC_BTN_OK);
     AddControl(g_opts, "BUTTON", "Chiudi", BS_PUSHBUTTON | WS_TABSTOP,
-               112, 600, 84, 28, IDC_BTN_CLOSE);
+               112, 360, 84, 28, IDC_BTN_CLOSE);
   }
   SafeRefreshOptions();
   ShowWindow(g_opts, SW_SHOW);
@@ -2224,6 +2267,7 @@ void AddMixerChannel()
   CreateChannelControls(n);
   g_mixer.count.store(n + 1, std::memory_order_release);
   LayoutMainWindow(n + 1);
+  RefreshTimingControls();   // the new slot gets its measure combo back
 }
 
 // RC-505 rule: only one track records or overdubs at a time. Starting a take
@@ -3621,6 +3665,7 @@ void ImportProject(HWND parent)
   UpdateStatus();
   if (g_opts && IsWindowVisible(g_opts)) UpdateInfo();
   UpdateChannelStrips();
+  RefreshTimingControls();   // the project may have brought its own groove
 
   SetCursor(previous);
 
@@ -3661,20 +3706,7 @@ LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
           ApplyOptionsFromDialog(h);
         }
         else if (id == IDC_BTN_CONTROL_PANEL) ShowAsioControlPanel();
-        else if (id == IDC_BTN_TAP) {
-          // TAP acts on the spot, like the pedal on the real unit: no OK needed.
-          const double bpm = TapTempo();
-          if (bpm > 0.0) {
-            g_tempo.store(bpm, std::memory_order_relaxed);
-            RecomputeSessionGrid();
-            SaveTimingSettings();
-            char label[32];
-            std::sprintf(label, "%.1f", bpm);
-            SetWindowTextA(GetDlgItem(h, IDC_CMB_TEMPO), label);
-            UpdateLoopInfo();
-            UpdateStatus();
-          }
-        } else if (id == IDC_BTN_ASIO4ALL) OfferAsio4AllInstall(h);
+        else if (id == IDC_BTN_ASIO4ALL) OfferAsio4AllInstall(h);
         else if (id == IDC_BTN_CLOSE) ShowWindow(h, SW_HIDE);
         break;
       }
@@ -4415,8 +4447,10 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       AddControl(h, "BUTTON", "AVVIA", BS_PUSHBUTTON | WS_TABSTOP,
                  10, 44, 180, 40, IDC_BTN_TOGGLE);
       AddControl(h, "STATIC", "", SS_LEFT, 10, 88, kWinWidth - 24, 56, IDC_ST_STATUS);
-      AddControl(h, "STATIC", "Mixer", SS_LEFT, 10, 152, 120, 18, 0);
-      AddControl(h, "STATIC", "", SS_LEFT | SS_RIGHT, 150, 152,
+      CreateTimingPanel(h);
+      AddControl(h, "STATIC", "Mixer", SS_LEFT, 10, kTimingTop + kTimingHeight + 8,
+                 120, 18, 0);
+      AddControl(h, "STATIC", "", SS_LEFT | SS_RIGHT, 150, kTimingTop + kTimingHeight + 8,
                  kWinWidth - 160, 18, IDC_ST_LOOP);
 
       // Master row: one fader and one meter for the whole output bus.
@@ -4462,7 +4496,34 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     case WM_COMMAND: {
       const int id = LOWORD(w);
-      if (id == IDC_BTN_OPTIONS) {
+      const int note = HIWORD(w);
+      // The tempo panel is part of the machine, so a choice applies at once
+      // instead of waiting for an OK that no longer exists there.
+      if (note == CBN_SELCHANGE || note == CBN_EDITCHANGE) {
+        const bool timing =
+            id == IDC_CMB_TEMPO || id == IDC_CMB_BEAT || id == IDC_CMB_LOOPLEN ||
+            id == IDC_CMB_QUANTIZE || id == IDC_CMB_CIN_REC ||
+            id == IDC_CMB_CIN_PLAY ||
+            (id >= IDC_CMB_MEASURE_BASE && id < IDC_CMB_MEASURE_BASE + kMaxMixerChannels);
+        if (timing && !g_timingUiSyncInProgress) ApplyTimingFromMain(h);
+        break;
+      }
+      if (id == IDC_BTN_TAP) {
+        // TAP acts on the spot, like the pedal on the real unit: no OK needed.
+        const double bpm = TapTempo();
+        if (bpm > 0.0) {
+          g_tempo.store(bpm, std::memory_order_relaxed);
+          RecomputeSessionGrid();
+          SaveTimingSettings();
+          char label[32];
+          std::sprintf(label, "%.1f", bpm);
+          g_timingUiSyncInProgress = true;
+          SetWindowTextA(GetDlgItem(h, IDC_CMB_TEMPO), label);
+          g_timingUiSyncInProgress = false;
+          UpdateLoopInfo();
+          UpdateStatus();
+        }
+      } else if (id == IDC_BTN_OPTIONS) {
         OpenOptions();
       } else if (id == IDC_BTN_EXPORT) {
         ExportProject(h);
@@ -4588,6 +4649,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
   UpdateWindow(g_main);
 
   AddMixerChannel();   // start with one channel strip
+
+  // The timing was read from the ini before the window existed.
+  RefreshTimingControls();
 
   if (!RestoreSavedSettings()) {
     ShowSplash();
