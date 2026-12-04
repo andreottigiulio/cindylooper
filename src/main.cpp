@@ -54,6 +54,7 @@ namespace {
 constexpr const char* kAppClass = "CindyLooperMain";
 constexpr const char* kOptClass = "CindyLooperOptions";
 constexpr const char* kMeterClass = "CindyLooperMeter";
+constexpr const char* kSplashClass = "CindyLooperSplash";
 constexpr const char* kAppTitle = "CindyLooper";
 constexpr const char* kIniSectionAudio = "Audio";
 constexpr const char* kIniSectionTiming = "Timing";
@@ -68,6 +69,8 @@ enum : int {
   IDC_BTN_ADD_CH  = 1005,
   IDC_BTN_EXPORT  = 1006,
   IDC_BTN_IMPORT  = 1007,
+  IDC_BTN_HELP    = 1008,   // reopens the first-run guide
+  IDC_BTN_SPLASH_OK = 2101,
   IDC_CMB_DRIVER  = 2001,
   IDC_CMB_IN      = 2002,
   IDC_CMB_OUT     = 2003,
@@ -142,6 +145,47 @@ constexpr int    kRowWidth         = 392;
 constexpr int    kMeterWidth       = 108;
 constexpr int    kMeterHeight      = 14;
 constexpr int    kMeterX           = 236;
+
+// First-run guide window ("splash"). Pure GDI text, so the exe needs no .rc.
+constexpr int kSplashWidth   = 470;
+constexpr int kSplashHeight  = 392;
+constexpr int kSplashTextL   = 22;
+constexpr int kSplashTextW   = kSplashWidth - 2 * kSplashTextL;
+constexpr int kSplashBodyTop = 66;
+constexpr int kSplashStepGap = 12;
+
+// Kept ASCII on purpose: the UI uses the *A Win32 calls, which read the
+// literals with the system ANSI code page (1252), not UTF-8.
+const char* const kSplashSteps[] = {
+  "1.  Opzioni audio: scegli il driver ASIO, l'ingresso e l'uscita, la "
+  "frequenza e il buffer. OK salva tutto in cindylooper.ini e al prossimo "
+  "avvio il driver si ricarica da solo. Se l'elenco dei driver e' vuoto, "
+  "nella stessa finestra c'e' Installa ASIO4ALL.",
+
+  "2.  AVVIA apre il flusso audio, STOP lo richiude. Nella riga sotto leggi "
+  "il BPM, il tempo di battuta e la lunghezza del loop; finche' non c'e' un "
+  "take dice che le misure si prendono al primo REC.",
+
+  "3.  Ogni pista ha REC (durante la registrazione diventa FINE REC), PLAY, "
+  "STOP, MUTE, OVERDUB per sovraincere, AZZERA per cancellare il take e "
+  "UNDO / REDO per riavvolgere le versioni. FINE: decide come si chiude la "
+  "pista. Aggiungi canale porta il mixer fino a 8 piste.",
+
+  "4.  Con la griglia AUTO il primo take che chiudi decide la lunghezza del "
+  "loop e tutte le piste si allineano a quella misura. In Opzioni audio "
+  "invece puoi fissare le misure del loop, il BPM (anche a TAP), il Beat, il "
+  "Quantize e il Count-in.",
+
+  "5.  Esporta progetto salva audio e impostazioni in un unico file, Importa "
+  "progetto rimette giu' tutto. Il pulsante [?] in alto a destra riapre "
+  "questa guida quando vuoi.",
+};
+constexpr int kSplashStepCount = static_cast<int>(sizeof(kSplashSteps) / sizeof(kSplashSteps[0]));
+
+// Painted after kAppVersion so the note always matches the real build.
+const char* const kSplashNoteBody =
+  "Base looping in stile RC-505: tempo, misure e quantize. Effetti e altre "
+  "estensioni nelle prossime versioni.";
 
 // ---------------------------------------------------- ASIOSampleRate shim
 // With IEEE754_64FLOAT defined, ASIOSampleRate is a simple typedef to double.
@@ -381,6 +425,8 @@ struct DriverState {              // UI thread only (srCurrent is shared)
 HINSTANCE g_hInst = nullptr;
 HWND      g_main = nullptr;
 HWND      g_opts = nullptr;
+HWND      g_splash = nullptr;      // first-run guide, hidden once dismissed
+HFONT     g_splashTitleFont = nullptr;
 DriverState g_drv;
 MixerState  g_mixer;
 
@@ -549,6 +595,7 @@ void RefreshOptionsControls();
 void SafeRefreshOptions();
 void ApplyOptionsFromDialog(HWND hopts);
 void OpenOptions();
+void ShowSplash();
 void SaveSettings();
 void OfferAsio4AllInstall(HWND parent);
 void StartAsio4AllInstall(HWND parent);
@@ -4176,6 +4223,122 @@ void RunUpdateHelper(DWORD oldPid)
   StartDetached(self, std::wstring());
 }
 
+// ------------------------------------------------------------------- splash
+// The guide is painted with DrawText (word-wrapped, measured with DT_CALCRECT)
+// so the layout adapts when the step text changes and needs no .rc resource.
+void PaintSplash(HWND h)
+{
+  PAINTSTRUCT ps;
+  HDC dc = BeginPaint(h, &ps);
+
+  RECT cl;
+  GetClientRect(h, &cl);
+  HBRUSH bg = CreateSolidBrush(RGB(252, 252, 250));
+  FillRect(dc, &cl, bg);
+  DeleteObject(bg);
+  SetBkMode(dc, TRANSPARENT);
+
+  RECT title{ kSplashTextL, 16, kSplashTextL + kSplashTextW, 46 };
+  HFONT oldFont = static_cast<HFONT>(SelectObject(dc, g_splashTitleFont));
+  SetTextColor(dc, RGB(16, 16, 16));
+  DrawTextA(dc, "CindyLooper - come si usa", -1, &title, DT_LEFT | DT_WORDBREAK);
+  SelectObject(dc, oldFont);
+
+  HBRUSH rule = CreateSolidBrush(RGB(198, 198, 192));
+  RECT sep{ kSplashTextL, 52, kSplashTextL + kSplashTextW, 54 };
+  FillRect(dc, &sep, rule);
+  DeleteObject(rule);
+
+  oldFont = static_cast<HFONT>(SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT)));
+  SetTextColor(dc, RGB(40, 40, 40));
+  int y = kSplashBodyTop;
+  for (int i = 0; i < kSplashStepCount; ++i) {
+    RECT box{ kSplashTextL, y, kSplashTextL + kSplashTextW, y };
+    const int tall = DrawTextA(dc, kSplashSteps[i], -1, &box,
+                               DT_LEFT | DT_WORDBREAK | DT_CALCRECT);
+    RECT out{ kSplashTextL, y, kSplashTextL + kSplashTextW, y + tall };
+    DrawTextA(dc, kSplashSteps[i], -1, &out, DT_LEFT | DT_WORDBREAK);
+    y += tall + kSplashStepGap;
+  }
+
+  SetTextColor(dc, RGB(110, 110, 105));
+  char note[256];
+  std::snprintf(note, sizeof(note), "Versione %s - %s", kAppVersion, kSplashNoteBody);
+  // Bottom-anchored, pushed down if the steps grow, and stopped short of the
+  // button column so the two never overlap.
+  const int noteTop = (y + 16 > cl.bottom - 70) ? y + 16 : cl.bottom - 70;
+  RECT box{ kSplashTextL, noteTop, cl.right - 120, cl.bottom - 10 };
+  DrawTextA(dc, note, -1, &box, DT_LEFT | DT_WORDBREAK);
+  SelectObject(dc, oldFont);
+
+  EndPaint(h, &ps);
+}
+
+LRESULT CALLBACK SplashProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+  switch (m) {
+    case WM_CREATE: {
+      g_splashTitleFont = CreateFontA(-16, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                      CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
+                                      DEFAULT_PITCH | FF_SWISS, "Segoe UI");
+      AddControl(h, "BUTTON", "Ho capito", BS_PUSHBUTTON | WS_TABSTOP,
+                 kSplashWidth - 112, kSplashHeight - 40, 90, 26, IDC_BTN_SPLASH_OK);
+      break;
+    }
+    case WM_PAINT:
+      PaintSplash(h);
+      return 0;
+    case WM_ERASEBKGND:
+      return 1;   // PaintSplash fills the whole client area
+    case WM_COMMAND:
+      if (LOWORD(w) == IDC_BTN_SPLASH_OK) ShowWindow(h, SW_HIDE);
+      return 0;
+    case WM_CLOSE:
+      ShowWindow(h, SW_HIDE);
+      return 0;
+    case WM_DESTROY:
+      if (g_splashTitleFont) {
+        DeleteObject(g_splashTitleFont);
+        g_splashTitleFont = nullptr;
+      }
+      if (g_splash == h) g_splash = nullptr;
+      return 0;
+  }
+  return DefWindowProcA(h, m, w, l);
+}
+
+// Shows the guide centred on the main window. Created on demand and only
+// hidden afterwards, so reopening it from [?] costs nothing.
+void ShowSplash()
+{
+  if (!g_splash) {
+    RECT rc{ 0, 0, kSplashWidth, kSplashHeight };
+    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+    AdjustWindowRect(&rc, style, FALSE);
+    const int w = rc.right - rc.left;
+    const int h = rc.bottom - rc.top;
+    int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
+    if (g_main) {
+      RECT owner{};
+      if (GetWindowRect(g_main, &owner)) {
+        const int ow = static_cast<int>(owner.right - owner.left);
+        const int oh = static_cast<int>(owner.bottom - owner.top);
+        x = Clamp(static_cast<int>(owner.left) + (ow - w) / 2,
+                  0, GetSystemMetrics(SM_CXSCREEN) - w);
+        y = Clamp(static_cast<int>(owner.top) + (oh - h) / 2,
+                  0, GetSystemMetrics(SM_CYSCREEN) - h);
+      }
+    }
+    g_splash = CreateWindowExA(0, kSplashClass, kAppTitle, style, x, y, w, h,
+                               g_main, nullptr, g_hInst, nullptr);
+    if (!g_splash) return;
+  }
+  ShowWindow(g_splash, SW_SHOW);
+  UpdateWindow(g_splash);
+  SetForegroundWindow(g_splash);
+}
+
 // Window procedure for the main app window and periodic status updates.
 LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -4247,6 +4410,8 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                  134, 10, 116, 28, IDC_BTN_IMPORT);
       AddControl(h, "BUTTON", "Esporta progetto", BS_PUSHBUTTON | WS_TABSTOP,
                  256, 10, 114, 28, IDC_BTN_EXPORT);
+      AddControl(h, "BUTTON", "?", BS_PUSHBUTTON | WS_TABSTOP,
+                 378, 10, 28, 28, IDC_BTN_HELP);
       AddControl(h, "BUTTON", "AVVIA", BS_PUSHBUTTON | WS_TABSTOP,
                  10, 44, 180, 40, IDC_BTN_TOGGLE);
       AddControl(h, "STATIC", "", SS_LEFT, 10, 88, kWinWidth - 24, 56, IDC_ST_STATUS);
@@ -4310,6 +4475,8 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         UpdateStatus();
       } else if (id == IDC_BTN_ADD_CH) {
         AddMixerChannel();
+      } else if (id == IDC_BTN_HELP) {
+        ShowSplash();
       } else if (id >= IDC_CH_REC_BASE && id < IDC_CH_REC_BASE + kMaxMixerChannels) {
         ChannelRec(id - IDC_CH_REC_BASE);
       } else if (id >= IDC_CH_PLAY_BASE && id < IDC_CH_PLAY_BASE + kMaxMixerChannels) {
@@ -4394,6 +4561,11 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
   mc.hCursor       = LoadCursor(nullptr, IDC_ARROW);
   RegisterClassA(&mc);
 
+  wc.lpfnWndProc   = &SplashProc;
+  wc.lpszClassName = kSplashClass;
+  wc.hbrBackground = nullptr;   // PaintSplash owns the background
+  RegisterClassA(&wc);
+
   if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
   if (SUCCEEDED(MFStartup(MF_VERSION))) g_mfReady = true;
 
@@ -4418,6 +4590,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
   AddMixerChannel();   // start with one channel strip
 
   if (!RestoreSavedSettings()) {
+    ShowSplash();
     OpenOptions();
   }
 
