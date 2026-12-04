@@ -21,6 +21,11 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 - Le modifiche nel pannello si applicano subito, senza pulsante OK; la griglia
   delle misure mostra solo gli slot dei canali che esistono (quattro per riga).
 - La guida al primo avvio e il testo di `?` descrivono il nuovo pannello.
+- **Corretto il cursore del volume delle piste**: lo slider di una canale
+  aggiunto a finestra già aperta si disegnava come una linea senza manopola, e
+  la manopola compariva solo dopo un clic. Ora il cursore si vede da subito, su
+  tutte le piste. Corretto anche l'alone dei pixel lasciati dagli slot della
+  griglia quando una pista in più ne nasconde uno.
 
 ## Novità 0.3.2
 

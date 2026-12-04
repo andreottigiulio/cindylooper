@@ -1286,9 +1286,10 @@ void StopStream()
 // -------------------------------------------------------------- UI helpers
 // Convenience helper to create one Win32 control and apply default GUI font.
 HWND AddControl(HWND parent, const char* cls, const char* text, DWORD style,
-                int x, int y, int w, int h, int id)
+                int x, int y, int w, int h, int id, bool visible = true)
 {
-  HWND c = CreateWindowExA(0, cls, text, WS_CHILD | WS_VISIBLE | style,
+  HWND c = CreateWindowExA(0, cls, text,
+                           WS_CHILD | (visible ? WS_VISIBLE : 0) | style,
                            x, y, w, h, parent,
                            reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                            g_hInst, nullptr);
@@ -1558,6 +1559,17 @@ void CreateTimingPanel(HWND h)
   }
 }
 
+// WS_CLIPCHILDREN keeps the parent from wiping the controls, but hiding a slot
+// leaves its old pixels on screen, so the freed rectangle is repainted here.
+void InvalidateFreed(HWND w)
+{
+  if (!w || !g_main) return;
+  RECT rc;
+  GetWindowRect(w, &rc);
+  MapWindowPoints(nullptr, g_main, reinterpret_cast<POINT*>(&rc), 2);
+  InvalidateRect(g_main, &rc, TRUE);
+}
+
 // Re-syncs the panel with the stored settings. The flag keeps our own
 // CB_SETCURSEL from looking like a user choice in MainProc.
 void RefreshTimingControls()
@@ -1582,6 +1594,7 @@ void RefreshTimingControls()
     const int show = (i < channels) ? SW_SHOW : SW_HIDE;
     ShowWindow(cmb, show);
     if (num) ShowWindow(num, show);
+    if (i >= channels) { InvalidateFreed(cmb); InvalidateFreed(num); }
     if (i < channels) FillChannelMeasureCombo(cmb, i);
   }
   g_timingUiSyncInProgress = false;
@@ -2213,11 +2226,16 @@ void CreateChannelControls(int idx)
   g_mixer.ch[idx].label = AddControl(g_main, "STATIC", label, SS_LEFT,
                                      18, y + 6, 40, 18, 0);
 
+  // The trackbar is created hidden: its first paint happens before the range
+  // and position exist, and a strip added to a shown window keeps that
+  // thumb-less picture until it is clicked. The master fader never shows the
+  // defect because it is built while the window is still hidden.
   HWND slider = AddControl(g_main, "msctls_trackbar32", "",
                            TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-                           62, y + 4, 166, 26, IDC_CH_SLIDER_BASE + idx);
+                           62, y + 4, 166, 26, IDC_CH_SLIDER_BASE + idx, false);
   SendMessageA(slider, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
   SendMessageA(slider, TBM_SETPOS, TRUE, 80);
+  ShowWindow(slider, SW_SHOW);
   g_mixer.ch[idx].slider = slider;
 
   g_meterVal[idx] = 0.0f;
@@ -4636,7 +4654,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
   InitCommonControlsEx(&icc);
 
   RECT rc{0, 0, kWinWidth, kChannelsTop + kRowHeight + 40};
-  DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+  DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
   AdjustWindowRect(&rc, style, FALSE);
   char title[64];
   std::snprintf(title, sizeof(title), "%s %s", kAppTitle, kAppVersion);
