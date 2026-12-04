@@ -34,6 +34,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cctype>        // toupper for the ASIO4ALL driver-name match
 #include <cwchar>
 #include <memory>
 #include <new>
@@ -72,6 +73,7 @@ enum : int {
   IDC_BTN_CONTROL_PANEL = 2009,
   IDC_BTN_OK      = 2010,
   IDC_CMB_REFRESH = 2011,
+  IDC_BTN_ASIO4ALL = 2012,
 
   // One control block per mixer channel index (base + channel).
   IDC_CH_REC_BASE    = 3000,
@@ -373,6 +375,7 @@ bool g_optionsUiSyncInProgress = false;
 bool g_skipNextOptionsActivateRefresh = false;
 bool g_unloadInProgress = false;
 bool g_asioInitialized = false;
+bool g_asio4AllRunning = false;    // one ASIO4ALL download/install job at a time
 bool g_mfReady = false;            // MFStartup succeeded; FLAC export available
 char g_iniPath[MAX_PATH] = {};
 
@@ -415,6 +418,8 @@ void SafeRefreshOptions();
 void ApplyOptionsFromDialog(HWND hopts);
 void OpenOptions();
 void SaveSettings();
+void OfferAsio4AllInstall(HWND parent);
+void StartAsio4AllInstall(HWND parent);
 
 void InitIniPath()
 {
@@ -436,6 +441,17 @@ void InitIniPath()
 bool DriverExists(const std::vector<std::string>& names, const std::string& name)
 {
   return std::find(names.begin(), names.end(), name) != names.end();
+}
+
+// The registered name is driver-version text ("ASIO4ALL v2"), so match loosely.
+bool HasAsio4AllDriver(const std::vector<std::string>& names)
+{
+  for (const std::string& n : names) {
+    std::string up;
+    for (const char c : n) up.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+    if (up.find("ASIO4ALL") != std::string::npos) return true;
+  }
+  return false;
 }
 
 bool LoadSavedSettings(SavedSettings* out)
@@ -826,7 +842,11 @@ bool StartStream(HWND parent)
   if (!g_drv.loaded) {
     std::vector<std::string> names = EnumDrivers();
     if (names.empty()) {
-      MessageBoxA(parent, "Nessun driver ASIO trovato.", kAppTitle, MB_ICONERROR);
+      const int ans = MessageBoxA(parent,
+          "Nessun driver ASIO trovato.\n\nVuoi scaricare e installare ASIO4ALL,\n"
+          "il driver ASIO gratuito per periferiche WDM?",
+          kAppTitle, MB_YESNO | MB_ICONQUESTION);
+      if (ans == IDYES) StartAsio4AllInstall(parent);
       return false;
     }
     if (!LoadDriver(names[0], parent)) return false;
@@ -1074,6 +1094,10 @@ void RefreshOptionsControls()
   FillRateCombo(GetDlgItem(g_opts, IDC_CMB_RATE));
   FillBufferCombo(GetDlgItem(g_opts, IDC_CMB_BUFFER));
   FillRefreshCombo(GetDlgItem(g_opts, IDC_CMB_REFRESH));
+  // Only useful on a machine without any ASIO driver: advertising a second
+  // driver on a system that already has one would be noise.
+  if (HWND b = GetDlgItem(g_opts, IDC_BTN_ASIO4ALL))
+    ShowWindow(b, (!g_drv.loaded && EnumDrivers().empty()) ? SW_SHOW : SW_HIDE);
   UpdateInfo();
 }
 
@@ -1138,7 +1162,7 @@ void UpdateStatus()
     sprintf(s, "Fermo\r\n%s (%ld in / %ld out)",
             g_drv.name.c_str(), g_drv.numIn, g_drv.numOut);
   } else {
-    strcpy(s, "Fermo\r\nNessun driver\r\nApri Opzioni audio");
+    strcpy(s, "Fermo\r\nNessun driver ASIO\r\nOpzioni audio: installa ASIO4ALL");
   }
   SetWindowTextA(GetDlgItem(g_main, IDC_ST_STATUS), s);
 }
@@ -1148,7 +1172,10 @@ void UpdateInfo()
 {
   if (!g_opts) return;
   if (!g_drv.loaded) {
-    SetWindowTextA(GetDlgItem(g_opts, IDC_ST_INFO), "Nessun driver caricato.");
+    SetWindowTextA(GetDlgItem(g_opts, IDC_ST_INFO),
+                   EnumDrivers().empty()
+                       ? "Nessun driver ASIO nel sistema.\r\nUsa il pulsante qui sopra per\r\ninstallare ASIO4ALL, poi seleziona\r\nil driver dal menu in alto."
+                       : "Nessun driver caricato.");
     return;
   }
   char s[512];
@@ -1275,6 +1302,8 @@ void OpenOptions()
     AddControl(g_opts, "STATIC", "Aggiornamento indicatori:", SS_LEFT, 20, 292, 260, 18, 0);
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
                20, 312, 120, 200, IDC_CMB_REFRESH);
+    AddControl(g_opts, "BUTTON", "Installa ASIO4ALL", BS_PUSHBUTTON | WS_TABSTOP,
+               150, 312, 130, 24, IDC_BTN_ASIO4ALL);
     AddControl(g_opts, "STATIC", "", SS_LEFT | WS_BORDER, 20, 348, 260, 130, IDC_ST_INFO);
     AddControl(g_opts, "BUTTON", "OK", BS_PUSHBUTTON | WS_TABSTOP,
                64, 486, 84, 28, IDC_BTN_OK);
@@ -2751,6 +2780,7 @@ LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
           ApplyOptionsFromDialog(h);
         }
         else if (id == IDC_BTN_CONTROL_PANEL) ShowAsioControlPanel();
+        else if (id == IDC_BTN_ASIO4ALL) OfferAsio4AllInstall(h);
         else if (id == IDC_BTN_CLOSE) ShowWindow(h, SW_HIDE);
         break;
       }
@@ -3178,6 +3208,103 @@ void StartUpdateCheck(HWND main)
   if (t) CloseHandle(t); else delete arg;
 }
 
+// ---------------------------------------------------------- ASIO4ALL install
+// A machine with no ASIO driver at all cannot run the mixer, so the UI offers
+// ASIO4ALL: a free universal ASIO driver that wraps the existing WDM device.
+// ASIO4ALL is free for the end user but its licence restricts commercial
+// bundling, so the official installer is downloaded on demand and is never
+// shipped in the release zip. kAsio4AllSha256 is the digest of the 2.22 file at
+// that URL: a download that does not match is deleted instead of executed.
+constexpr const char*    kAsio4AllUrl    = "https://asio4all.org/downloads/ASIO4ALL_2_22.exe";
+constexpr const wchar_t* kAsio4AllFile   = L"ASIO4ALL_2_22.exe";
+constexpr const char*    kAsio4AllSha256 = "0d4f0c63bf5df077e4c74f18372f72b8e875a9abea499fea78aaa9f56022ac7e";
+constexpr UINT kMsgAsio4AllDone = WM_APP + 134;   // wParam: 0 finished, 1 failed. lParam: std::wstring*
+
+struct Asio4AllArg {
+  HWND main;
+};
+
+DWORD WINAPI Asio4AllThread(LPVOID raw)
+{
+  const std::unique_ptr<Asio4AllArg> arg(static_cast<Asio4AllArg*>(raw));
+  const auto post = [&](bool failed, const std::wstring& text) {
+    PostMessageW(arg->main, kMsgAsio4AllDone, failed ? 1 : 0,
+                 reinterpret_cast<LPARAM>(new std::wstring(text)));
+  };
+
+  wchar_t tmp[MAX_PATH] = {};
+  if (GetTempPathW(MAX_PATH, tmp) == 0) {
+    post(true, L"Cartella temporanea non disponibile.");
+    return 0;
+  }
+  const std::wstring dir = std::wstring(tmp) + L"cindylooper";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  const std::wstring installer = dir + L"\\" + kAsio4AllFile;
+
+  if (!HttpFetch(kAsio4AllUrl, nullptr, &installer)) {
+    DeleteFileW(installer.c_str());
+    post(true, L"Download non riuscito: controlla la connessione internet.");
+    return 0;
+  }
+
+  std::string hex;
+  if (!FileSha256(installer, hex) || hex != kAsio4AllSha256) {
+    DeleteFileW(installer.c_str());
+    post(true, L"Il file scaricato non corrisponde alla firma attesa: installazione annullata.");
+    return 0;
+  }
+
+  // The vendor wizard runs on screen and may wait on a UAC prompt, so this
+  // thread only watches it; the driver list is re-read once it is gone.
+  std::wstring line = L"\"" + installer + L"\"";
+  std::vector<wchar_t> cmd(line.begin(), line.end());
+  cmd.push_back(0);
+
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  if (!CreateProcessW(installer.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0,
+                      nullptr, nullptr, &si, &pi)) {
+    post(true, L"Impossibile avviare l'installer (codice " + std::to_wstring(GetLastError()) + L").");
+    return 0;
+  }
+
+  for (int waited = 0; waited < 1800; waited += 1) {
+    if (WaitForSingleObject(pi.hProcess, 1000) != WAIT_TIMEOUT) break;
+    if (!IsWindow(arg->main)) break;   // app closed: stop watching, installer continues
+  }
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  post(false, std::wstring());
+  return 0;
+}
+
+// Runs the download/install job; the result comes back on kMsgAsio4AllDone.
+void StartAsio4AllInstall(HWND parent)
+{
+  if (g_asio4AllRunning) return;
+  g_asio4AllRunning = true;
+
+  auto* job = new Asio4AllArg{ g_main ? g_main : parent };
+  const HANDLE t = CreateThread(nullptr, 0, &Asio4AllThread, job, 0, nullptr);
+  if (t) CloseHandle(t);
+  else { delete job; g_asio4AllRunning = false; }
+}
+
+// Confirms first: installing a driver changes the system, so it is never done
+// without an explicit yes.
+void OfferAsio4AllInstall(HWND parent)
+{
+  const int ans = MessageBoxW(parent,
+      L"CindyLooper non ha trovato nessun driver ASIO.\n\n"
+      L"ASIO4ALL e' un driver ASIO gratuito che espone la scheda audio WDM gia' presente.\n"
+      L"Verra' scaricato l'installer ufficiale (circa 550 KB) e avviato: l'installazione\n"
+      L"modifica il sistema e puo' chiedere i diritti di amministratore.\n\n"
+      L"Scaricare e installare ASIO4ALL?",
+      L"ASIO4ALL", MB_YESNO | MB_ICONQUESTION);
+  if (ans == IDYES) StartAsio4AllInstall(parent);
+}
+
 // Second instance started right after an update: waits for the old process to
 // release its image, removes it, then launches the updated program.
 void RunUpdateHelper(DWORD oldPid)
@@ -3245,6 +3372,27 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       // The helper is already waiting: quitting frees the old image.
       DestroyWindow(h);
       return 0;
+    case kMsgAsio4AllDone: {
+      const std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring*>(l));
+      g_asio4AllRunning = false;
+      if (text && !text->empty()) {
+        MessageBoxW(h, text->c_str(), L"ASIO4ALL", MB_OK | MB_ICONWARNING);
+        return 0;
+      }
+      if (g_opts && IsWindowVisible(g_opts)) SafeRefreshOptions();
+      else UpdateStatus();
+      const bool found = HasAsio4AllDriver(EnumDrivers());
+      MessageBoxW(h,
+                  found
+                      ? L"ASIO4ALL e' ora tra i driver ASIO.\n\n"
+                        L"Aprila in Opzioni audio, selezionarla nel menu Driver e usare\n"
+                        L"\"Opzioni driver\" per collegare la periferica di ingresso e di uscita."
+                      : L"L'installer e' terminato ma ASIO4ALL non compare ancora tra i driver.\n\n"
+                        L"Se hai annullato l'installazione puoi riprovare; altrimenti riavvia\n"
+                        L"CindyLooper e, se serve, avvia l'installer come amministratore.",
+                  L"ASIO4ALL", MB_OK | (found ? MB_ICONINFORMATION : MB_ICONWARNING));
+      return 0;
+    }
     case WM_CREATE:
       AddControl(h, "BUTTON", "Opzioni audio", BS_PUSHBUTTON | WS_TABSTOP,
                  10, 10, 118, 28, IDC_BTN_OPTIONS);
