@@ -1,179 +1,185 @@
-# Handoff — CindyLooper 0.3.1
+# Handoff — CindyLooper 0.3.2
 
 Stato al 2026-12-04. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
 estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
-italiano.
+italiano, stringhe letterali solo ASCII (le chiamate `*A` le interpreta in
+CP1252, non UTF-8). Base rilasciata: `v0.3.1` (undo/redo multilivello, contatore
+take, offerta ASIO4ALL).
 
-## Fatto in questo giro (0.3.1)
+## Fatto in questo giro (0.3.2)
 
-Base 0.3.0 già rilasciata (tag `v0.3.0`): griglia di sessione, `MUTE`, `PLAY`
-che riparte dal primo campione, un take alla volta, `FINE: PLAY`/`FINE: DUB`,
-undo/redo a 1 livello, refresh indicatori da GUI.
+1. **Modello del tempo come sull'RC-505** (`src/main.cpp:445-461`): `g_tempo`
+   40.0–250.0 BPM (default 120.0, un decimale), `g_beatNum`/`g_beatDen` con le
+   firme `kBeats[]` 2/4…7/4 e 5/8…15/8 (`src/main.cpp:118-124`), e la griglia di
+   sessione espressa in **misure** (`g_gridMeasures`) invece che in campioni.
+   - `MeasureFrames(rate, tempo, num, den) = (60/tempo) * num * (4/den) * rate`
+     (`src/main.cpp:482`), `SessionMeasureFrames` (`:488`) e
+     `RecomputeSessionGrid()` (`:505`) sono l'unica fonte dei `g_loopFrames`
+     che vede il thread audio.
+   - Il `Beat` è bloccato quando esiste un loop: `ApplyOptionsFromDialog`
+     controlla le lunghezze dei canali e risponde con il messaggio
+     "Il Beat non si puo cambiare dopo aver registrato un loop."
+     (`src/main.cpp:1733-1750`), come sulla macchina vera.
+2. **`Misure del loop`: preferenza vs griglia** (`src/main.cpp:448-453`). Nuovo
+   `g_loopLenPref` = cosa l'utente ha scelto (0 = AUTO, N = fisso);
+   `g_gridMeasures` = la griglia viva, che può essere stata catturata da un take.
+   - `ClearSessionGrid()` (`:520`) **ripristina il fisso** invece di azzerare:
+     una lunghezza fissa è un'impostazione, non una griglia catturata.
+   - `ClaimLoopGrid()` (`:531`) cattura in AUTO arrotondando per eccesso a un
+     numero intero di misure (max `kMaxGridMeasures` = 32).
+   - `RestoreSavedSettings()` ri-àncora il griglia fissa **dopo** che il rate del
+     driver è reale (`g_loopRate` + `RecomputeSessionGrid`), perché il timing è
+     stato caricato prima che il driver esistesse.
+3. **`Measure` per canale**: `MixerChannel::measure` (`src/main.cpp:316-319`) con
+   `kMeasureAuto` (-2) / `kMeasureFree` (-1) / 1…32, più `g_measurePref[]`
+   (`:478`) che conserva il valore anche degli slot senza striscia.
+   `TakeFrameLimit()` (`:2465`) è il tetto del take: `FREE` = solo il cap di
+   30 s, numero = quel numero di misure, `AUTO` = la griglia di sessione.
+4. **Quantize** (`g_quantize`, 0 = `REC END`, 1 = `MISURA`, 2 = `BATTUTA`):
+   `QuantizeTakeEnd()` (`:2441`) sposta la chiusura del take al confine scelto e
+   salta i canali in `FREE`. Non taglia mai audio: sposta solo il punto in cui
+   il take viene dichiarato finito.
+5. **Count-in e metronomo interno**: `g_countInRec` / `g_countInPlay` (OFF o una
+   misura), `g_countInUntil` e `ClickState g_click` (`:462-473`). Il click è
+   generato nel callback (`:1089-1123`): tono 1 kHz con envelope, accento sul
+   primo beat della misura. Gli avvii in ritardo stanno su `pendingMode` /
+   `pendingAt` (`:326-327`) letti sull'orologio audio `g_streamFrames`;
+   `CancelPendingStart()` (`:2404`) li scarta, e un count-in già in corso viene
+   saltato se qualcosa sta già suonando (`:993-995`).
+6. **UI**: `Opzioni audio` riorganizzata a due colonne con `Tempo` (combo
+   editabile, si può digitare), `TAP` (`TapTempo()` su 8 pressoni, `:1505`),
+   `Beat`, `Misure del loop`, `Quantize`, `Count-in REC`/`PLAY` e una combo
+   `Measure` per canale (`IDC_CMB_MEASURE_BASE + i`, `:1931`). Helper nuovi:
+   `FillTempoCombo`/`FillBeatCombo`/`FillMeasureChoices`/`FillLoopLengthCombo`/
+   `FillQuantizeCombo`/`FillCountInCombo` (`:1413-1499`) e `ComboEditText()`
+   (`:1679`) — `GetWindowText` sulla combo legge la lista, non quello che è
+   stato digitato, quindi il tempo si legge dal figlio edit (id 1001, `CMC_EDIT`).
+7. **Persistenza**: `SaveTimingSettings()` / `LoadTimingSettings()`
+   (`src/main.cpp:724-803`) su sezione `[Timing]`: `Bpm`, `BeatNumerator`,
+   `BeatDenominator`, `LoopMeasures`, `Quantize`, `CountInRec`, `CountInPlay`,
+   `ChannelNMeasures`. `project.json` ha il blocco `timing` (export `:3029-3037`,
+   import `:3478-3520`, tutto opzionale: un progetto vecchio usa i default) e il
+   campo `measures` per canale.
+8. **Guida al primo avvio** (`src/main.cpp:150-190`, `:4229-4340`): finestra
+   `CindyLooperSplash` dipinta con `DrawText` (niente `.rc`), 5 passi in
+   italiano + nota versione, pulsante `Ho capito` che nasconde (non distrugge),
+   `?` (`IDC_BTN_HELP = 1008`) sulla finestra principale che la riapre, e
+   `ShowSplash()` prima di `OpenOptions()` quando non esiste `cindylooper.ini`.
+9. **Corretto l'arresto anomalo all'apertura di `Opzioni audio`** (0xC000041D):
+   `ASIOExit()` scarica il driver attraverso il globale SDK `asioDrivers`, che
+   l'host non pubblicava mai -> `this` nullo. Ora `EnsureAsioDrivers()`
+   (`src/main.cpp:577-583`) imposta anche `asioDrivers`, e `WinMain` lo azzera
+   alla chiusura. **Difetto presente anche in 0.3.1** (riprodotto su `HEAD`).
 
-1. **UNDO / REDO multilivello per canale**: via lo slot singolo (`undoData`,
-   `undoValid`, `redoValid`, `lastTakeDub`), ora `MixerChannel::undoStack` e
-   `redoStack` sono `std::vector<TakeState>` (solo thread UI).
-   - `TakeState{buf,len,rate,version}`: `buf` contiene **solo `len` frame**, non
-     l'intero buffer; il buffer live non cambia mai puntatore né capacità
-     (`maxFrames` resta quello allocato al primo `REC`), quindi un callback in
-     `PLAY` non può finire fuori limite.
-   - `BeginTakeHistory(ch)` (chiamata da `ChannelRec` e `ChannelOverdub` prima
-     che il take modifichi il loop): svuota `redoStack`, copia il loop live in
-     uno snapshot, lo spinge su `undoStack` e incrementa `takeVersion`. Con
-     `len == 0` spinge uno stato vuoto (`buf = nullptr`): l'undo del primo take
-     cancella il loop.
-   - `StepHistory(ch, from, to)` è lo stesso passo per undo e redo: copia lo
-     snapshot in cima a `from` dentro il buffer live e posteggia in `to` lo
-     stato che il live sostituiva.
-   - `ChannelUndo`/`ChannelRedo`: bloccati durante `REC`/`OVERDUB`, stack vuoto =
-     niente; dopo il passo `recordPos = 0`, `playPos` limitato, `mode = len > 0
-     ? PLAY : STOPPED`; l'undo chiama `ReleaseGridIfEmpty()`.
-   - `TrimHistory` + `kMaxHistoryBytes` (64 MB per canale, `HistoryBytes` somma
-     `undoStack` + `redoStack`): si buttano gli stati più vecchi, mai l'ultimo.
-   - `ChannelClear` (`AZZERA`) libera entrambi gli stack e porta `takeVersion`
-     a 0; `ResetMixer` e `WM_DESTROY` liberano gli stack insieme a `data`.
-2. **Indicatore numerico**: `takeVersion` è il contatore dei take (primo take 1,
-   primo overdub 2, ...). `UpdateChannelStrip` scrive `Take N` nella casella
-   `takeLabel` (`IDC_CH_TAKE_BASE`, statico `SS_CENTER|WS_BORDER`), `UNDO n` sul
-   pulsante undo (n = take corrente, quello che viene tolto) e `REDO n` (n =
-   `redoStack.back().version`, il take che viene riapplicato); senza storia i
-   testi restano `UNDO`/`REDO` e la casella è vuota. Righe striscia: `UNDO` 16
-   w60, `REDO` 80 w60, `FINE:` 144 w118, casella 272 w100.
-3. All'import di un progetto un loop caricato vale come take 1.
-4. **ASIO4ALL quando il sistema non ha nessun driver ASIO**: senza driver il
-   mixer non può partire, quindi l'app lo propone lei.
-   - Superfici: `AVVIA` con `EnumDrivers()` vuoto apre un `MB_YESNO`
-     ("Vuoi scaricare e installare ASIO4ALL?") invece del vecchio errore;
-     in `Opzioni audio` compare il pulsante `Installa ASIO4ALL`
-     (`IDC_BTN_ASIO4ALL = 2012`, riga di `Aggiornamento indicatori`,
-     150,312, 130x24) mostrato solo quando `!g_drv.loaded && EnumDrivers().empty()`;
-     il riquadro `IDC_ST_INFO` e lo stato della finestra principale spiegano
-     cosa fare (`UpdateInfo`, `UpdateStatus`).
-   - `StartAsio4AllInstall(parent)` = conferma + thread `Asio4AllThread`:
-     `HttpFetch(kAsio4AllUrl, nullptr, &installer)` in `%TEMP%\cindylooper\`,
-     `FileSha256` contro `kAsio4AllSha256` (digest bloccato dell'installer
-     2.22; file diverso = `DeleteFileW`, mai eseguito), `CreateProcessW` della
-     wizard del produttore (niente `/S`: non è documentata dall'autore, e così
-     si vede cosa viene scritto e la UAC resta visibile), poi attesa a secondi
-     1000 ms per un massimo di 30 minuti con uscita se la main window sparisce.
-     Risultato su `kMsgAsio4AllDone` (`WM_APP + 134`, `wParam` 0 ok / 1 errore,
-     `lParam` `std::wstring*`): il `MainProc` rilegge i driver
-     (`SafeRefreshOptions` se le opzioni sono aperte) e dice se `ASIO4ALL v2`
-     è comparso.
-   - `g_asio4AllRunning` impedisce due job sovrapposti; `HasAsio4AllDriver()`
-     confronta in modo lasco perché il nome registrato è text del driver
-     ("ASIO4ALL v2").
-   - **Licenza**: ASIO4ALL è gratuito per l'utente finale ma la ridistribuzione
-     commerciale è limitata, quindi l'installer **non** entra nello zip della
-     release; viene scaricato da `asio4all.org` solo dopo un sì esplicito.
-
-Extra: bump `kAppVersion` 0.3.1; CMake project 0.3.1.
+Extra: bump `kAppVersion` 0.3.2 (`:3732`) e CMake project 0.3.2; script e
+materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 
 ## Mappa del codice (`src/main.cpp`, un namespace anonimo)
 
-- Costanti/ID: `kRowHeight`, `kMaxHistoryBytes`, `IDC_CH_END_BASE`/`UNDO`/
-  `REDO`/`TAKE_BASE`, `IDC_CMB_REFRESH`.
-- `MixerChannel`: atomics `data/maxFrames/length/recordPos/playPos/mode/gain/
-  mute/recordRate/peakMilli/endMode/takeVersion` + `undoStack`/`redoStack`
-  (thread UI) + HWND della striscia (`takeLabel` incluso).
-- `OnBufferSwitch`: passata di registrazione (limite = griglia) e passata di
-  riproduzione/overdub; nessuna allocazione, nessun lock.
-- Griglia: `g_loopFrames`/`g_loopRate`, `ClaimLoopGrid`, `ReleaseGridIfEmpty`.
-- Comandi: `ChannelRec/Play/Stop/Overdub/Clear/Mute/Undo/Redo/EndMode`,
-  `EndOtherTakes`, storia: `FreeHistory`, `HistoryBytes`, `TrimHistory`,
-  `BeginTakeHistory`, `StepHistory`.
-- UI: `UpdateChannelStrip` (testi numerici), `CreateChannelControls` (9 pulsanti
-  + casella take), `LayoutMainWindow`, meter (`g_meterVal`, `MeterProc`,
-  `UpdateMeter`), opzioni (`OpenOptions`, `RefreshOptionsControls`,
-  `ApplyOptionsFromDialog`).
-- Timer: `WM_CREATE` -> `ApplyMeterRefresh(h)`; `WM_TIMER` aggiorna stato,
-  strisce, info griglia e meter.
-- ASIO4ALL: costanti `kAsio4AllUrl`/`kAsio4AllFile`/`kAsio4AllSha256`,
-  `Asio4AllArg`, `Asio4AllThread`, `StartAsio4AllInstall`,
-  `OfferAsio4AllInstall`, `HasAsio4AllDriver`, `kMsgAsio4AllDone` (nel blocco
-  dopo `StartUpdateCheck`, riusa `HttpFetch`/`FileSha256`/`CreateProcessW`);
-  `g_asio4AllRunning` è il guard.
-- `ResetMixer`/`WM_DESTROY`: liberano `data` **e** entrambi gli stack.
+- Costanti/ID: `kSplash*` + `kSplashSteps[]` + `kSplashNoteBody` (`:150-190`),
+  `kBeats`/`kTempoMin`/`kTempoMax`/`kMeasureAuto`/`kMeasureFree`/
+  `kMaxGridMeasures` (`:118-128`), `IDC_BTN_HELP`/`IDC_BTN_SPLASH_OK` (`:72-73`),
+  `IDC_CMB_TEMPO`/`IDC_BTN_TAP`/`IDC_CMB_BEAT`/`IDC_CMB_LOOPLEN`/
+  `IDC_CMB_QUANTIZE`/`IDC_CMB_CIN_REC`/`IDC_CMB_CIN_PLAY`/
+  `IDC_CMB_MEASURE_BASE` (`:86-93`).
+- Stato tempo: `g_tempo`, `g_beatNum`, `g_beatDen`, `g_gridMeasures`,
+  `g_loopFrames`, `g_loopRate`, `g_loopLenPref`, `g_quantize`, `g_countInRec`,
+  `g_countInPlay`, `g_streamFrames`, `g_countInUntil`, `g_click`,
+  `g_measurePref[]` (`:445-478`).
+- Griglia: `MeasureFrames`, `SessionMeasureFrames`, `RecomputeSessionGrid`,
+  `ClearSessionGrid`, `ClaimLoopGrid`, `ReleaseGridIfEmpty` (`:2349`).
+- `OnBufferSwitch` (`:963`): orologio `g_streamFrames`, avvii posteggiati
+  (`:984-995`), passata di registrazione con tetto = griglia, riproduzione /
+  overdub, click del count-in (`:1089-1123`).
+- Canale: `StartChannelMode` (`:2414`), `CancelPendingStart`, `QuantizeTakeEnd`,
+  `TakeFrameLimit`, `EndOtherTakes`, `ChannelRec/Play/Stop/Overdub/Clear/Mute/
+  Undo/Redo/EndMode`.
+- Opzioni: `OpenOptions` (`:1863`), `RefreshOptionsControls`, `Fill*Combo`,
+  `ComboEditText`, `SelectedComboData`, `ApplyOptionsFromDialog` (`:1703`),
+  `SaveTimingSettings`, `LoadTimingSettings`, `ApplySavedSettingsToDriver`.
+- Splash: `PaintSplash`, `SplashProc`, `ShowSplash` (`:4229-4340`), classe
+  registrata in `WinMain` insieme a `kAppClass`/`kOptClass`/`kMeterClass`.
+- ASIO SDK: `EnsureAsioDrivers` pubblica `asioDrivers` per `ASIOExit()`;
+  `WinMain` fa `delete g_drivers` + `asioDrivers = nullptr` prima di
+  `CoUninitialize()`.
 
 ## Test
 
-Harness headless senza driver (`work/timing-test.cpp` include `../src/main.cpp`
-con `#define WinMain ...`, costruisce `StreamParams` finti e guida
-`OnBufferSwitch`). Copre: griglia dal primo loop, cap sui loop successivi,
-chiusura anticipata, riproduzione completa, riavvio `PLAY`, mute, re-record,
-rilascio griglia, cambio rate, esclusione dei take, fine loop in overdub,
-undo/redo su take e overdub, sezione 15 = passeggiata multilivello (take 1/2/3,
-undo fino al vuoto, redo fino in cima, redo fermo all'ultimo, nuovo take che
-cancella il redo, 20 overdub con `TakeOf`/`UndoDepth` e ritracciata completa).
-**72 controlli, tutti verdi.** Compilazione (dalla radice del repo):
-
-```
-work/tools/mingw64/bin/g++.exe -std=c++17 -O2 -w -D_CRT_SECURE_NO_WARNINGS \
-  -DIEEE754_64FLOAT=1 -IASIOSDK/common -IASIOSDK/host -IASIOSDK/host/pc -Isrc \
-  work/timing-test.cpp ASIOSDK/common/asio.cpp ASIOSDK/host/asiodrivers.cpp \
-  ASIOSDK/host/pc/asiolist.cpp -o work/timing-test.exe -static -lole32 -luser32 \
-  -lgdi32 -ladvapi32 -lcomctl32 -lshell32 -lmfplat -lmfreadwrite -lmfuuid \
-  -lwininet -lwinmm
-```
-
-UI dei take: `work/take-ui.cpp` (stessa tecnica) crea la finestra vera, guida
-`ChannelRec`/`ChannelOverdub`/`ChannelUndo`/`ChannelRedo`/`ChannelClear` e
-stampa `Take N` / `UNDO n` / `REDO n` + dump BMP in `work/take-ui-*.png`
-(`take=Take 4 undo='UNDO 4'`, dopo 2 undo `take=Take 2 undo='UNDO 2'
-redo='REDO 3'`, dopo `AZZERA` tutto vuoto). Compilare come l'harness sostituendo
-`work/timing-test.cpp` con `work/take-ui.cpp`.
-
-UI: `powershell -File work/mixer-ui.ps1` (strisce) e `work/options-ui.ps1`
-(dialogo opzioni con la combo refresh), screenshot in `work/*.png`.
-
-`work/open-dump.ps1` avvia `bin/cindylooper.exe`, apre le opzioni con
-`WM_COMMAND 1001` e stampa i testi dei controlli (`2001` driver, `2011` refresh,
-`2012` `Installa ASIO4ALL`, `2006` riquadro info) più lo stato della finestra
-principale. Su questa macchina, senza driver ASIO, dà: pulsante presente,
-info "Nessun driver ASIO nel sistema...", stato "Fermo | Nessun driver ASIO |
-Opzioni audio: installa ASIO4ALL". Utile per verificare i testi senza guardare
-gli screenshot (il riquadro info non si ridisegna con `PrintWindow`).
+- **Harness headless**: `tests/timing-test.cpp` (include `../src/main.cpp` con
+  `#define WinMain ...`, driver finto, guida `OnBufferSwitch`). Eseguirlo con
+  `powershell -File tests/run-timing-test.ps1` (compila con il g++ portatile in
+  `work/tools`, poi lancia). **134 controlli, tutti verdi**
+  (`TUTTI I TEST PASSATI`). Copre: griglia dal primo take, cap sui successivi,
+  `FINE REC` anticipato, `FREE`, misure per canale, quantize su misura/battuta,
+  count-in REC e PLAY, TAP/tempo, cambio rate, undo/redo multilivello, e la
+  sezione 26 = "una lunghezza fissa è un'impostazione, non una griglia"
+  (sopravvive a `ChannelClear`, `AUTO` resta senza griglia finché un take non la
+  definisce).
+- **Prova "le opzioni non fanno più cadere l'app"**: `powershell -File
+  tests/options-alive-probe.ps1` (apre il dialogo via `WM_COMMAND 1001` e
+  verifica che il processo sia vivo e chiuda con codice 0).
+- **Prova del timing dalla UI**: `tests/tempo-ui.ps1` (selezione dalla lista,
+  lettura della riga `IDC_ST_LOOP` e delle chiavi `[Timing]` dell'inI).
+  Nota: da un processo esterno **non** si può scrivere nel campo edit di una
+  combo — `SetWindowTextW`/`GetWindowTextW` cross-process non arrivano
+  all'app; si seleziona dalla lista. Digitare davvero il BPM con la tastiera
+  resta da confermare a mano.
+- **Screenshot**: `tests/options-ui.ps1` -> `tests/out/options-ui.png`
+  (dialogo a due colonne), `tests/splash-shot.ps1` ->
+  `tests/out/splash.png`. Lo script della guida nasconde `cindylooper.ini` per
+  simulare il primo avvio, verifica `Ho capito` (nasconde) e `?` (riapre), e
+  **rimette a posto l'ini** alla fine; output in `tests/out/` (ignorato da git).
 
 ## Semantica da non rompere
 
+- I frame non sono niente senza il rate a cui sono stati catturati:
+  `g_loopRate` + `RecomputeSessionGrid()` vanno aggiornati insieme, e un cambio
+  di frequenza scarta la griglia.
+- `g_loopLenPref` (scelta) e `g_gridMeasures` (griglia viva) sono due cose
+  diverse: `AZZERA`/`ClearSessionGrid` riportano il fisso, non lo cancellano.
 - La griglia è **solo un tetto**: niente viene mai tagliato; `FINE REC` anticipato
-  è lecito; la riproduzione non deve mai tagliare (test esistenti).
-- `maxFrames` non cambia mai dopo la prima allocazione: gli snapshot più corti
-  del buffer sono sicuri **perché** il loop live non viene mai sostituito da un
-  buffer più piccolo (`StepHistory` copia dentro `data`, non scambia puntatori).
-- Ogni buffer `new[]` vive o in `data` o in uno stack, mai in entrambi:
-  `BeginTakeHistory` alloca e copia, `StepHistory` libera lo snapshot usato dopo
-  averlo copiato, `FreeHistory`/`ResetMixer`/`WM_DESTROY` chiudono il conto.
-- Un take in corso non si annulla: `ChannelUndo`/`ChannelRedo` escono se
-  `REC`/`OVERDUB`.
-- `AZZERA` non è annullabile e azzera `takeVersion`.
-- `recordRate` cambia con il rate: una griglia a rate diverso viene scartata al
-  `REC`.
+  è lecito; la riproduzione non deve mai tagliare.
+- `Quantize` sposta il punto di chiusura, non l'audio; i canali `FREE` non si
+  quantizzano e non hanno tetto in misure.
+- Un solo take alla volta (`EndOtherTakes`) include i take posteggiati:
+  `CancelPendingStart` li scarta prima che registrino.
+- Il click si genera dentro il callback: nessuna allocazione, nessun lock, solo
+  `g_click` (thread audio) e `g_countInUntil`.
+- Il `Beat` non si cambia con loop registrati; il `Tempo` sì (come sulla RC-505,
+  dove il tempo agisce sulla durata già registrata).
+- `maxFrames` non cambia mai dopo la prima allocazione; gli snapshot undo/redo
+  copiano dentro `data`, mai scambiando puntatori.
+- Le stringhe della UI restano ASCII (le chiamate `*A` leggono CP1252).
+- La guida al primo avvio non deve salvare niente: `Ho capito` nasconde, e
+  `ShowSplash()` ricrea la finestra solo se era stata distrutta.
 
 ## Caveat onesti
 
 - Il percorso audio reale (driver ASIO vero) non è provabile su questa macchina:
-  verificato solo con harness e UI senza driver.
-- Per ASIO4ALL sono verificati URL, firma, digest e pulsanti; la wizard **non**
-  è mai stata eseguita qui (tocca il sistema) e quindi né l'installazione né
-  l'audio con ASIO4ALL sono provati.
-- `undo`/`redo` copiano dentro il buffer live mentre il canale suona: il blocco
-  in corso può contenere un mix dei due stati (un click di pochi ms). Swappare
-  i puntatori eviterebbe il problema ma imporrebbe snapshot grandi quanto il
-  buffer (64 MB di RAM per canale a 192 kHz).
-- La cronologia non è salvata in `project.json`: dopo import/export restano solo
-  i loop, il contatore riparte da 1.
-- `timeBeginPeriod` resta alzato finché l'app vive se si sceglie 16 ms.
-- `REC` durante `OVERDUB` chiude e torna `PLAY` (scelta: evitare di cancellare
-  il loop per un tocco sbagliato). Sull'RC-505 il dubbio non esiste: il tasto e'
-  lo stesso della traccia e `Rec Action` vale a fine loop.
+  count-in, click e quantize sono verificati solo con l'harness senza driver.
+- Per ASIO4ALL sono verificati URL, firma, digest e pulsanti; la wizard non è
+  mai stata eseguita qui, quindi né l'installazione né l'audio con ASIO4ALL sono
+  provati.
+- Digitare il BPM a mano nella combo non è stato provato con una tastiera vera
+  (l'automazione cross-process non arriva al campo edit): il codice legge
+  l'edit del figlio, ma serve una conferma manuale.
+- Il click del count-in è un 1 kHz generato in-app: non è il metronomo
+  dell'RC-505, il livello non è regolabile e non c'è uscita MIDI.
+- Il `Measure` per canale sta nelle Opzioni audio, non sulla striscia: si vede
+  solo aprendo il dialogo.
+- Nessuna sincronia di gruppo (`ALL START/STOP`) e nessun contatore visibile di
+  battuta/misura.
+- La cronologia undo/redo non entra in `project.json`: dopo import/export i loop
+  restano ma il contatore riparte da 1.
+- Con GCC manca la protezione SEH attorno a `ASIOExit`/`removeCurrentDriver`.
 
 ## Prossimi passi suggeriti (ordine RC-505)
 
-1. Misure/BPM: Measure AUTO/FREE/1..N al posto della sola griglia in frame;
-   count-in e metronomo.
-2. Quantize `REC END` / `MEASURE`.
-3. Per canale: `OneShot`, `Reverse`, `Pan`, `PlayLevel` in dB.
-4. Modalita' di avvio/arresto di gruppo (`ALL START/STOP`, `StartMode`).
-5. Effetti INPUT/TRACK (FX A-C, MULTI/SINGLE), poi rhythm e MIDI.
+1. Per canale: `OneShot`, `Reverse`, `Pan`, `PlayLevel` in dB, e l'azione di
+   fine loop visibile sulla striscia.
+2. Avvio/arresto di gruppo (`ALL START` / `ALL STOP`, `StartMode`) e display di
+   battuta/misura.
+3. Metronomo con livello e uscita dedicati, poi sincronia MIDI.
+4. Effetti `INPUT`/`TRACK` (FX A-C, MULTI/SINGLE), poi rhythm e MIDI.
+5. Oltre i 5 canali: verificare che 8 piste con griglia reggano la CPU reale.

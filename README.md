@@ -10,6 +10,28 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 > usabili; il mixer ha ancora funzioni essenziali
 > (vedi [Limiti noti](#limiti-noti)).
 
+## Novità 0.3.2
+
+- **Tempo, BPM e misure come sull'RC-505**: la sessione ha un `Tempo` (40.0–250.0
+  BPM, default 120.0) con pulsante `TAP`, un `Beat` (2/4…7/4 e 5/8…15/8) e la
+  durata di sessione espressa in **misure** invece che in campioni. La riga sopra
+  i canali mostra `113.8 BPM 3/4 | 2 misure 3.16 s`.
+- **Misure del loop**: `AUTO` (il primo take chiuso definisce la griglia, come
+  prima) oppure una lunghezza fissa da 1 a 32 misure che resta anche dopo
+  `AZZERA` e al riavvio.
+- **`Measure` per canale**: nelle Opzioni audio ogni pista ha la sua combo
+  `AUTO` / `FREE` / 1…32 — `FREE` registra a tempo a piacere, i numeri chiudono
+  il take dopo quel numero di misure.
+- **Quantize**: `REC END` (nessuna quantizzazione), `MISURA` o `BATTUTA` — la
+  chiusura di un take viene portata al confine scelto, senza mai tagliare audio.
+- **Count-in e metronomo**: `Count-in REC` e `Count-in PLAY` (OFF o 1 misura)
+  fanno partire registrazione e riproduzione capo a un giro di click generati
+  internamente; il count-in si salta da solo quando qualcosa sta già suonando.
+- **Guida al primo avvio**: una finestra "come si usa" compare quando non esiste
+  `cindylooper.ini`; il pulsante `?` in alto a destra la riapre quando serve.
+- Corretto l'arresto anomalo all'apertura di **Opzioni audio** quando il driver
+  non era ancora stato caricato.
+
 ## Novità 0.3.1
 
 - **UNDO / REDO multilivello**: ogni canale tiene una cronologia di tutti i take
@@ -187,6 +209,8 @@ build.cmd           entry point portatile (chiama lo script PowerShell)
 clean.cmd           pulizia (chiama lo script PowerShell)
 build.bat           build alternativa con MSVC
 CMakeLists.txt
+tests/              verifica tracciate: harness headless + prove della UI
+tests/out/          screenshot e backup generati dalle prove (ignorata da git)
 bin/                eseguibili compilati (ignorata da git)
 work/               toolchain e directory di build (ignorata da git)
 obj/                oggetti di build MSVC (ignorata da git)
@@ -194,7 +218,9 @@ obj/                oggetti di build MSVC (ignorata da git)
 
 ## Come si usa
 
-1. All'avvio, se non ci sono impostazioni salvate, si apre **Opzioni audio**.
+1. All'avvio, se non ci sono impostazioni salvate, si apre **Opzioni audio**
+   insieme alla guida "CindyLooper - come si usa"; il pulsante `?` in alto a
+   destra la riapre quando vuoi.
 2. Scegli il driver ASIO, il canale di ingresso e di uscita, la frequenza di
    campionamento e la dimensione del buffer; `Opzioni driver` apre il pannello del
    produttore. Conferma con `OK`.
@@ -227,16 +253,24 @@ obj/                oggetti di build MSVC (ignorata da git)
    I pulsanti non applicabili sono disabilitati (es. `PLAY` e `OVERDUB` senza loop,
    `UNDO`/`REDO` durante un take). Un solo canale alla volta registra o
    sovraincide: premere `REC` su un altro canale chiude il take in corso.
-6. `Importa progetto` carica una cartella esportata in precedenza e sostituisce
+6. Il tempo della sessione sta in **Opzioni audio**: `Tempo` (si può digitare o
+   scegliere nella lista, `TAP` calcola il BPM dalle pressioni), `Beat`, e
+   `Misure del loop` (`AUTO` o 1…32). Sotto, la sezione `Measure` assegna a ogni
+   pista `AUTO`, `FREE` o un numero di misure; `Quantize` decide se la chiusura
+   di un take va al confine di `MISURA` o di `BATTUTA`, e `Count-in REC` /
+   `Count-in PLAY` inseriscono una misura di click prima di partire. Il `Beat`
+   non si può cambiare mentre esiste un loop.
+7. `Importa progetto` carica una cartella esportata in precedenza e sostituisce
    la sessione attuale (impostazioni audio, canali, volumi e loop); `Esporta
    progetto` salva l'intera sessione in una cartella vuota: `project.json` con
    le impostazioni audio e i canali, i loop in `audio\chNN.flac` e
    `icon.ico`/`desktop.ini` per l'icona della cartella (vedi
    [Esporta e importa progetti](#esporta-e-importa-progetti)).
-7. Le impostazioni audio e l'intervallo degli indicatori vengono salvati in
-   `cindylooper.ini` accanto all'eseguibile; canali, volumi e loop si conservano
+8. Le impostazioni audio, il tempo della sessione e l'intervallo degli
+   indicatori vengono salvati in `cindylooper.ini` accanto all'eseguibile;
+   canali, volumi e loop si conservano
    solo con `Esporta progetto`.
-8. All'avvio il programma controlla le release GitHub: se ne trova una più
+9. All'avvio il programma controlla le release GitHub: se ne trova una più
    recente della versione mostrata nella barra del titolo, chiede se aggiornare
    (vedi [Aggiornamenti automatici](#aggiornamenti-automatici)).
 
@@ -246,7 +280,9 @@ frequenza corrente (buffer allocato al primo `REC`); i formati campione supporta
 sono int16, int24, int32 e float32 LSB. `REC` richiede lo streaming attivo; in
 overdub il campione memorizzato viene limitato a ±1 per evitare accumuli fuori scala.
 Il primo loop completato fissa la durata della sessione: gli altri si fermano su
-quella lunghezza (o prima, chiudendoli a mano) e non vengono mai tagliati.
+quella lunghezza (o prima, chiudendoli a mano) e non vengono mai tagliati. Con
+`Misure del loop` fisse, invece, la griglia la decide l'impostazione e resta
+anche dopo `AZZERA`.
 
 Chiavi in `cindylooper.ini`:
 
@@ -254,6 +290,12 @@ Chiavi in `cindylooper.ini`:
 | --- | --- | --- |
 | `[Audio]` | `Driver`, `SampleRate`, `InputChannel`, `OutputChannel`, `BufferSize` | impostazioni del driver ASIO |
 | `[Display]` | `IndicatorRefreshMs` | intervallo meter/stato in ms (16, 25, 50, 100, 250) |
+| `[Timing]` | `Bpm` | tempo della sessione, 40.0–250.0 |
+| `[Timing]` | `BeatNumerator`, `BeatDenominator` | tempo di battuta (es. 3 e 4 = 3/4) |
+| `[Timing]` | `LoopMeasures` | `Misure del loop`: 0 = AUTO, 1…32 = lunghezza fissa |
+| `[Timing]` | `Quantize` | 0 = REC END, 1 = MISURA, 2 = BATTUTA |
+| `[Timing]` | `CountInRec`, `CountInPlay` | count-in di una misura: 0 = OFF, 1 = ON |
+| `[Timing]` | `ChannelNMeasures` | `Measure` della pista N: -2 = AUTO, -1 = FREE, 1…32 = misure |
 
 ## Esporta e importa progetti
 
@@ -301,6 +343,14 @@ subito dopo l'esportazione.
     "outputFormat": "32 bit float",
     "streaming": false
   },
+  "timing": {
+    "bpm": 120.0,
+    "beat": "4/4",
+    "loopMeasures": 0,
+    "quantize": 1,
+    "countInRec": 0,
+    "countInPlay": 0
+  },
   "channels": [
     {
       "index": 1,
@@ -312,6 +362,7 @@ subito dopo l'esportazione.
       "loopSeconds": 2.000,
       "sampleRate": 48000,
       "endOfLoop": "play",
+      "measures": "AUTO",
       "file": "audio/ch01.flac"
     }
   ]
@@ -321,6 +372,11 @@ subito dopo l'esportazione.
 `mode` è `stopped`, `rec`, `play` o `overdub`; `gain` e `masterGain` sono lineari
 0–1; `mute` è 0/1; `endOfLoop` è `play` (a fine loop riproduce) o `overdub`
 (continua in overdub) e vale anche per i take successivi all'import.
+`timing` porta il blocco tempo della sessione: `loopMeasures` è 0 per `AUTO` o
+1…32 per una lunghezza fissa, `quantize` è 0/1/2 (`REC END`/`MISURA`/`BATTUTA`) e
+`countInRec`/`countInPlay` sono 0/1. `measures` è la `Measure` della pista:
+`"AUTO"`, `"FREE"` o il numero di misure come testo. Un progetto esportato da una
+versione senza questi campi viene importato lo stesso e usa i default.
 
 ### Importa progetto
 
@@ -429,9 +485,14 @@ glielo si chiede.
   take con un tetto di 64 MB per canale (oltre si perdono i più vecchi); non
   sopravvive a `AZZERA` (che la cancella) né alla chiusura del programma.
   Un take in corso non è annullabile: `UNDO`/`REDO` agiscono solo a take chiuso.
-- Niente misure/BPM, metronomo o contatori; nessun mixer tra ingresso e loop oltre
-  alla somma con il monitor diretto dell'ingresso. L'overdub è cumulativo: ogni
-  passata aggiunge l'ingresso al loop e si annulla con `UNDO` o `AZZERA`.
+- **Tempo senza display di battute**: il BPM e la durata del loop si vedono, ma
+  non c'è un contatore `battuta/misura` durante la riproduzione. Il click del
+  count-in è generato dal programma (un tono di 1 kHz, accentato sul primo
+  beat), non è un audio dell'RC-505 e il suo livello non è regolabile; il
+  count-in dura una sola misura e viene saltato quando qualche canale sta già
+  suonando. Non esiste sincronia MIDI né un rhythm pattern. L'overdub è
+  cumulativo: ogni passata aggiunge l'ingresso al loop e si annulla con `UNDO`
+  o `AZZERA`.
 - **Riavvio**: fermando e riavviando lo streaming i canali mantengono il proprio
   stato; una registrazione interrotta da `FERMA` riprende all'avvio successivo.
 - **Aggiornamenti**: il controllo usa l'API GitHub senza token (limite 60
@@ -465,6 +526,12 @@ allocazione e nessun mutex nel callback; lo stato condiviso passa solo da atomic
   finestra è chiusa, riaprire `Opzioni audio`.
 - **`REC` risponde "Avvia lo streaming prima di registrare"**: è voluto; i canali
   registrano solo a stream attivo.
+- **"Il Beat non si puo cambiare dopo aver registrato un loop"**: come
+  sull'RC-505 il tempo di battuta è bloccato finché esiste un loop; `AZZERA` i
+  canali (o importa un progetto senza loop) e poi cambia il `Beat`.
+- **Il take non si chiude sulla misura**: `Quantize` su `REC END` non sposta
+  niente, la chiusura resta dove l'hai premuta; scegli `MISURA` o `BATTUTA` in
+  `Opzioni audio`.
 - **Un canale non si sente**: controlla che non sia in `STOP`, che il volume non sia
   a zero e che il loop sia stato registrato (`FINE REC`).
 - **Un driver instabile fa chiudere l'app allo scaricamento**: nelle build GCC manca la
@@ -485,8 +552,9 @@ allocazione e nessun mutex nel callback; lo stato condiviso passa solo da atomic
 
 - Rimozione/riordino dei canali, nome e pan per canale, volumi in dB.
 - Persistenza di canali, volumi e loop in `cindylooper.ini` (o file dedicato).
-- Lunghezza loop configurabile (misure/BPM), metronomo, quantizzazione e
-  sincronia tra i loop.
+- Per canale: `OneShot`, `Reverse`, pan e livello in dB.
+- Avvio/arresto di gruppo (`ALL START` / `ALL STOP`, `StartMode`).
+- Effetti `INPUT`/`TRACK` (FX A-C, MULTI/SINGLE), poi rhythm e MIDI.
 - Meter dell'ingresso e valori numerici (percentuale o dB) sulle strisce.
 - Mix ingresso + loop con livelli regolabili.
 
