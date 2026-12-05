@@ -70,6 +70,15 @@ public class Shot {
     RECT pr; GetWindowRect(parent, out pr);
     return cr.T - pr.T;
   }
+  // Same for x: the mixer column moved, so the crop must ask the control where
+  // it is rather than trusting a constant.
+  public static int LeftOf(IntPtr parent, int id) {
+    IntPtr c = GetDlgItem(parent, id);
+    if (c == IntPtr.Zero) return -1;
+    RECT cr; GetWindowRect(c, out cr);
+    RECT pr; GetWindowRect(parent, out pr);
+    return cr.L - pr.L;
+  }
   // Crops and enlarges so a 13 px thumb is actually readable in the picture.
   public static Bitmap Zoom(Bitmap src, int x, int y, int w, int hh, int scale) {
     Bitmap dst = new Bitmap(w * scale, hh * scale);
@@ -139,10 +148,14 @@ Write-Output $line
 Write-Output ("saved " + $png)
 Write-Output ('window: ' + (Get-Item $png).Length + ' bytes')
 
-# The mixer column only: the master row starts at client y=398, so 420 in
-# window coordinates is just above it.
+# The mixer column only, from where the first strip's fader actually is: 60 px
+# to its left is the "Ch N" label, and the column runs to the window edge.
 $shot = [Shot]::Screen($h)
-$zoom = [Shot]::Zoom($shot, 0, 420, 260, ($shot.Height - 420), 3)
+$x = [Shot]::LeftOf($h, 3200)          # IDC_CH_SLIDER_BASE
+$y = [Shot]::TopOf($h, 3200)
+Write-Output ("colonna piste a (" + $x + "," + $y + ")")
+if ($x -lt 0 -or $y -lt 0) { Write-Output 'FAIL: slider canale 1 assente'; $shot.Dispose(); Stop-Process -Id $p.Id -Force; exit 1 }
+$zoom = [Shot]::Zoom($shot, [Math]::Max(0, $x - 60), [Math]::Max(0, $y - 20), ($shot.Width - $x + 52), ($shot.Height - [Math]::Max(0, $y - 20)), 2)
 $shot.Dispose()
 $zoomPng = Join-Path $work 'sliders-zoom.png'
 $zoom.Save($zoomPng, [System.Drawing.Imaging.ImageFormat]::Png)

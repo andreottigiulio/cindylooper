@@ -49,7 +49,7 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
   - **`One shot`** (`Track:One-Shot`): la frase suona una volta sola e si ferma da
     sola a fine giro; premere `PLAY` mentre suona la riavvia dal primo campione
     (Retrigger Playback), e `OVERDUB` non è disponibile.
-- **Il display in testo normale**: la scritta sotto la riga `Mixer` non usa più
+- **Il display in testo normale**: la scritta sotto la riga `Sessione` non usa più
   le cellanine dell'RC-505 (che sono illeggibili), ma tre righe di parole:
   `Misura 3 di 4, battuta 2 - 120.0 BPM 3/4`, poi cosa fa ogni pista attiva
   (`1: registra, chiude tra 3.20 s`, `2: si ferma tra 1.45 s`, `3: riproduce
@@ -62,9 +62,17 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
   pulsante all'altro finché trova la fine del gruppo e qui non la trovava mai,
   quindi un clic sulla riga lasciava la CPU al 100% e la finestra non rispondeva
   più. Ora sono pulsanti a scelta multipla con l'esclusiva gestita dal pannello.
-- Il pannello `Tempo sessione` è più alto (354 px invece di 216) e la riga
-  `Mixer` è scesa di conseguenza: le prove visive usano ora la posizione reale
-  dei controlli, non una coordinata fissa.
+- **Finestra a due colonne**: a sinistra resta la sessione (pulsanti, `Tempo
+  sessione`, display e `Master`), a destra i canali sono una colonna di strisce
+  orizzontali impilate, con `Aggiungi canale` in fondo. L'etichetta sopra il
+  display dice `Sessione` invece di `Mixer`. Con quattro piste la finestra è
+  840×673 e con otto circa 786 px di altezza, non più 1400: `Aggiungi canale`
+  sta sempre sullo schermo. Corretta anche la zona cerchiata a mano: il testo
+  del display occupava la stessa banda del `Master` e ci disegnava sopra, ora
+  ha una banda sua e il master comincia sotto.
+- Le prove visive usano la posizione reale dei controlli (`GetDlgItem` +
+  `GetWindowRect`), non una coordinata fissa: il ritaglio dello zoom segue la
+  colonna piste quando il layout cambia.
 
 ## Novità 0.3.2
 

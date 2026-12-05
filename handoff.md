@@ -12,124 +12,154 @@ al primo avvio); il lavoro qui sotto non è ancora rilasciato.
 1. **Il tempo esce dalle Opzioni audio**: BPM+TAP, `Beat`, `Misure del loop`,
    `Quantize`, `Count-in REC`/`PLAY` e le `Misure per canale` stanno in un
    pannello `Tempo sessione` della finestra principale, tra i pulsanti in alto e
-   il mixer (`CreateTimingPanel` `src/main.cpp:1743`, `RefreshTimingControls`
-   `:1848`, `ApplyTimingFromMain` `:2091`). Motivo: sono dati del progetto, non
+   il mixer (`CreateTimingPanel` `src/main.cpp:1754`, `RefreshTimingControls`
+   `:1859`, `ApplyTimingFromMain` `:2102`). Motivo: sono dati del progetto, non
    del driver.
-   - Costanti nuove: `kTimingTop` 150, `kTimingHeight` 354 (`:166`),
+   - Costanti nuove: `kTimingTop` 150, `kTimingHeight` 354 (`:165`),
      `kTimingLeft` 18, `kTimingPitch` 96, `kTimingSlotWidth` 88, `kGroupPitch` 48,
-     `kGroupWidth` 44; `kMasterTop = kTimingTop + kTimingHeight + 58` (`:173`) e
-     `kChannelsTop` (`:175`) ne derivano, quindi la finestra è cresciuta
-     (424x951 con 3 piste).
+     `kGroupWidth` 44. Il pannello occupa la colonna di sinistra larga
+     `kLeftWidth` 418 (`:187`); vedi punto 13 per la forma della finestra.
    - Le scelte si applicano su `CBN_SELCHANGE`/`CBN_EDITCHANGE` senza OK
-     (`MainProc` `:5312`), i controlli di gruppo e la riga parametri sul
-     `BN_CLICKED` (`:5323`, `:5330`) e `TAP` subito dopo (`TapTempo` `:1912`,
-     chiamato `:5340`);
+     (`MainProc` `:5334`), i controlli di gruppo e la riga parametri sul
+     `BN_CLICKED` (`:5345`, `:5352`) e `TAP` subito dopo (`TapTempo` `:1923`,
+     chiamato `:5362`);
      `g_timingUiSyncInProgress` protegge dai loop di ripopolamento.
    - La griglia `Misure per canale` è fissa a otto slot (4 per riga) creata una
      volta; `RefreshTimingControls` mostra/nasconde combo e numerino
      (`IDC_ST_MEASURE_BASE + i`) secondo `g_mixer.count`, e viene richiamata da
      `AddMixerChannel`, `ImportProject` e `WinMain`.
-   - `ApplyOptionsFromDialog` (`:2263`) ora fa solo audio: driver, ingresso,
+   - `ApplyOptionsFromDialog` (`:2274`) ora fa solo audio: driver, ingresso,
      uscita, frequenza, buffer, refresh. Il dialogo è passato da 406x677 a
-     406x429 (`OpenOptions` `:2325`).
+     406x429 (`OpenOptions` `:2336`).
    - Guida al primo avvio: passo 4 aggiornato a parlare del pannello **e** della
      riga `Parametri del canale`; la finestra della guida è salita a 420 px
-     (`kSplashHeight` `src/main.cpp:186`) perché il testo in più usciva dal
-     bordo inferiore (`PaintSplash` `:5060` misura ogni passo con `DT_CALCRECT`).
+     (`kSplashHeight` `src/main.cpp:197`) perché il testo in più usciva dal
+     bordo inferiore (`PaintSplash` `:5081` misura ogni passo con `DT_CALCRECT`).
 7. **Corretto lo slider di volume delle piste: il cursore non si disegnava**
    (segnalazione: "lo slider del volume dei canali è malforme, non appare, poi
-   se ci clicco si"). `AddControl` (`src/main.cpp:1478`) accetta ora un
+   se ci clicco si"). `AddControl` (`src/main.cpp:1489`) accetta ora un
    `visible` opzionale; il trackbar di ogni striscia è creato **nascosto**,
    riceve `TBM_SETRANGE`/`TBM_SETPOS` e solo dopo viene mostrato
-   (`CreateChannelControls` `src/main.cpp:2787`). Il master non aveva il
+   (`CreateChannelControls` `src/main.cpp:2807`). Il master non aveva il
    difetto perché nasce mentre la finestra è ancora occulta.
    - La finestra principale ha `WS_CLIPCHILDREN` nello stile della finestra
-     (`src/main.cpp:5468`): senza, il padre ridipingeva sopra i figli.
+     (`src/main.cpp:5490`): senza, il padre ridipingeva sopra i figli.
      Lo stile **di classe** non è possibile (la `CreateWindow` falliva e
      l'app usciva con codice 1).
    - `WS_CLIPCHILDREN` però non cancella i pixel di un figlio nascosto: per gli
      slot griglia senza pista ci pensa `InvalidateFreed`
-     (`src/main.cpp:1837`, chiamato da `RefreshTimingControls` `:1848`), che
+     (`src/main.cpp:1848`, chiamato da `RefreshTimingControls` `:1859`), che
      invalida il rettangolo liberato in coordinate del padre.
 8. **Avvio di gruppo come sull'RC-505** (`ALL START/STOP` + `Track:StartMode` +
    `Play:All Start` + `Play:Fade Time`):
    - `TUTTI AVVIA/STOP` (`IDC_BTN_ALL = 1009`, creato in `WM_CREATE`
-     `src/main.cpp:5251`, gestito `:5364`) chiama `AllStartStop()` (`:3343`):
+     `src/main.cpp:5271`, gestito `:5387`) chiama `AllStartStop()` (`:3364`):
      se qualcosa suona o è posteggiato, ferma **tutte** le piste con
      `ChannelStop`; se sono tutte ferme avvia solo quelle con `allStart`.
      Ogni pista si posteggia sullo stesso confine di `Quantize`
-     (`QuantizedStart` `:3023`), quindi parte insieme. Il pulsante è
-     abilitato solo con lo streaming aperto (`UpdateToggleText` `:2010`).
+     (`QuantizedStart` `:3044`), quindi parte insieme. Il pulsante è
+     abilitato solo con lo streaming aperto (`UpdateToggleText` `:2021`).
    - Griglia `Avvio di gruppo`: otto `BS_AUTOCHECKBOX` (`IDC_CHK_ALL_BASE + i`)
      = `Play:All Start` della pista; una volta c'erano sotto anche otto
      `BS_PUSHLIKE` `N:IMM`/`N:FADE`, sostituiti dalla riga `Parametri del
      canale` di questo stesso giro (vedi punto 10).
-   - `Fade` (`IDC_CMB_FADE = 2100`, combo `FillFadeTimeCombo` `:1692`) =
-     `Play:Fade Time`: 1/2/4/8 misure, `g_fadeMeasures` (`:550`).
+   - `Fade` (`IDC_CMB_FADE = 2100`, combo `FillFadeTimeCombo` `:1703`) =
+     `Play:Fade Time`: 1/2/4/8 misure, `g_fadeMeasures` (`:561`).
    - La dissolvenza non usa atomiche per campione: `MixerChannel::playFade` /
-     `fadeStep` (`:371-372`) sono un livello fisso 16.16 (`kUnity = 1<<24`,
-     `:151`) che `StartChannelMode` (`:3131`) arma a 0 con passo
-     `kUnity / frames + 1` e che `OnBufferSwitch` (`:1115`, rampa `:1240-1250`)
+     `fadeStep` (`:382-383`) sono un livello fisso 16.16 (`kUnity = 1<<24`,
+     `:151`) che `StartChannelMode` (`:3152`) arma a 0 con passo
+     `kUnity / frames + 1` e che `OnBufferSwitch` (`:1126`, rampa `:1246-1267`)
      scala e porta a unity, spegnendo il passo quando arriva.
 9. **Display di battuta/misura e tempo rimanente** (`Sys:Display` = `REMAIN`):
-   - `IDC_ST_POSITION = 1010` (`WM_CREATE` `src/main.cpp:5261`) è la prima riga
-     del testo sotto `Mixer`, aggiornata da `UpdatePosition()` (`:2538`) a ogni
-     `WM_TIMER` (`:5282`).
+   - `IDC_ST_POSITION = 1010` (`WM_CREATE` `src/main.cpp:5282`) è la riga di
+     testo sotto `Sessione`, aggiornata da `UpdatePosition()` (`:2549`) a ogni
+     `WM_TIMER` (`:5304`, chiamata `:5314`).
    - Tre stati onesti: senza streaming `Streaming fermo: il conteggio parte con
      AVVIA`; a riposo la durata di una take nuova (`una nuova ripresa dura X s`,
      il minimo dei `TakeFrameLimit` delle piste ferme, o `premi REC su un canale
      per iniziare`); in marcia `Misura B di M, battuta P` + cosa fa ogni pista
      (`1: registra, chiude tra 3.20 s`, `2: si ferma tra 1.45 s`, `3: riproduce
-     4.00 s`), con `g_posOrigin` (`:553`) che àncora il conteggio alla battuta
+     4.00 s`), con `g_posOrigin` (`:564`) che àncora il conteggio alla battuta
      del gruppo e va a 0 quando lo streaming si ferma.
-   - `TimeLeftSeconds()` (`:2508`) è l'unica fonte dei secondi rimanenti:
+   - `TimeLeftSeconds()` (`:2519`) è l'unica fonte dei secondi rimanenti:
      REC = `recLimitFrames - recPos`, PLAY/OVERDUB = `length - playPos`,
      posteggiato = `pendingAt - clock` o `stopAt - clock`, pista ferma = negativo.
 
 10. **Parametri per pista come sull'RC-505** (`Track:StartMode`,
     `Track:StopMode`, `Track:Reverse`, `Track:One-Shot`): la riga `Parametri del
-    canale` (`CreateTimingPanel` `:1811-1831`) sceglie la pista con otto pulsanti
-    `1`..`8` (`IDC_TAB_CH_BASE = 2080`, `g_trackTab` `:547`) e sotto ha le sue
+    canale` (`CreateTimingPanel` `:1822-1843`) sceglie la pista con otto pulsanti
+    `1`..`8` (`IDC_TAB_CH_BASE = 2080`, `g_trackTab` `:558`) e sotto ha le sue
     quattro impostazioni: `Partenza` (`IDC_CMB_STARTMODE = 2120`,
-    `FillStartModeCombo` `:1706`), `Arresto` (`2121`, `FillStopModeCombo` `:1717`),
+    `FillStartModeCombo` `:1717`), `Arresto` (`2121`, `FillStopModeCombo` `:1728`),
     `Reverse` (`2122`) e `One shot` (`2123`).
-    - I campi stanno in `MixerChannel`: `startMode` `:360`, `stopMode` `:365`,
-      `reverse` `:366`, `oneShot` `:367`; `stopAt`/`fadingOut` (`:376-377`) sono
+    - I campi stanno in `MixerChannel`: `startMode` `:371`, `stopMode` `:376`,
+      `reverse` `:377`, `oneShot` `:378`; `stopAt`/`fadingOut` (`:387-388`) sono
       l'arresto chiesto e non ancora raggiunto.
-    - Il giro: `ChannelStop` (`:3305`) con `FADE OUT` arma `ArmDeferredStop`
-      (`:3109`, durata `FadeFrames()` `:3062`) e con `FINE LOOP` arma
-      `ArmPhraseEnd` (`:3079`) che fissa `stopAt` alla fine del giro; una seconda
-      pressione ferma subito. `UpdateChannelStrip` (`:2381`) mostra `STOP ORA`
-      (`:2410`) finché l'arresto è in attesa.
-    - `reverse`/`oneShot` li legge il callback: `OnBufferSwitch` `:1224` legge il
-      buffer dall'ultimo campione all'indietro, `:1226` e `:1273` tagliano su
-      `stopAt` e spengono la pista quando ci arriva; `ChannelOverdub` (`:3369`)
-      e `:1190` rifiutano l'overdub di una take in reverse o one-shot, e una
+    - Il giro: `ChannelStop` (`:3326`) con `FADE OUT` arma `ArmDeferredStop`
+      (`:3130`, durata `FadeFrames()` `:3083`) e con `FINE LOOP` arma
+      `ArmPhraseEnd` (`:3100`) che fissa `stopAt` alla fine del giro; una seconda
+      pressione ferma subito. `UpdateChannelStrip` (`:2392`) mostra `STOP ORA`
+      (`:2421`) finché l'arresto è in attesa.
+    - `reverse`/`oneShot` li legge il callback: `OnBufferSwitch` `:1232` legge il
+      buffer dall'ultimo campione all'indietro, `:1237` e `:1285` tagliano su
+      `stopAt` e spengono la pista quando ci arriva; `ChannelOverdub` (`:3390`)
+      e `:1200` rifiutano l'overdub di una take in reverse o one-shot, e una
       one-shot che finisce va in PLAY invece che in OVERDUB.
-    - Persistenza: `SaveTimingSettings` `:841-861` e `LoadTimingSettings`
-      `:919-948` scrivono/leggono `Channel%dAllStart/StartMode/StopMode/Reverse/
+    - Persistenza: `SaveTimingSettings` `:856-870` e `LoadTimingSettings`
+      `:930-951` scrivono/leggono `Channel%dAllStart/StartMode/StopMode/Reverse/
       OneShot` con i valori fuori range riportati ai default; una striscia nuova
-      riprende le sue preferenze in `CreateChannelControls` `:2791-2802`
+      riprende le sue preferenze in `CreateChannelControls` `:2812-2823`
       (`g_stopPref`/`g_reversePref`/`g_oneShotPref`).
-    - `project.json` porta gli stessi campi (`ExportProject` `:3686`, `stopMode`
-      `:3768`; `ImportProject` `:4174`).
+    - `project.json` porta gli stessi campi (`ExportProject` `:3707`, `stopMode`
+      `:3789`; `ImportProject` `:4195`, `:4410`).
 11. **Il display in testo normale** (richiesta: "il display dell'RC-505 fa
     cacare a morte... possiamo avere un testo normale"): la terza riga di
     `IDC_ST_POSITION` elenca i parametri accesi scritti per nome invece delle
     pagine a cellanine — `reverse sul canale 2, one shot sul canale 2, partenza
     in dissolvenza sul canale 2`, singolare/plurale corretti, e
     `Nessun parametro attivo sui canali` quando sono tutti spenti
-    (`UpdatePosition` `:2645-2672`, `AppendReadout` `:2498`). Il controllo è alto
-    52 px per stare su tre righe (`:5261-5263`).
+    (`UpdatePosition` `:2650-2682`, `AppendReadout` `:2509`). Il controllo sta su
+    una banda sua: `kDisplayTop`/`kDisplayHeight` 48 px (`:174-175`), creato
+    `:5282-5284` — vedi punto 13, perché condivideva la banda del master.
 12. **Corretto un blocco della finestra** introdotto dalla riga parametri: gli
     otto selettori di pista erano `BS_AUTORADIOBUTTON | BS_PUSHLIKE`, e la classe
     radio di Windows passa da un fratello all'altro con
     `USER32!GetNextDlgTabItem` finché trova la fine del gruppo `WS_GROUP`; qui i
     gruppi non erano delimitati, quindi un clic (anche del mouse vero) lasciava
     il thread UI al 100% di CPU e la finestra non rispondeva più. Ora sono
-    `BS_AUTOCHECKBOX | BS_PUSHLIKE` (`:1818-1821`) e l'esclusiva la mantiene
-    `RefreshTimingControls` `:1869-1889`. Aggiungere `WS_GROUP` **non** bastava:
+    `BS_AUTOCHECKBOX | BS_PUSHLIKE` (`:1830-1832`) e l'esclusiva la mantiene
+    `RefreshTimingControls` `:1876-1899`. Aggiungere `WS_GROUP` **non** bastava:
     provato e scartato.
+13. **Finestra a due colonne** (richiesta: "l'interfaccia è malformata dove ti
+    ho cerchiato in rosso... è il caso di mettere i vari canali in una colonna a
+    destra?", e la scelta fra tre proposte: **colonna piste a destra**):
+    - A sinistra resta la **sessione**: i quattro pulsanti in alto, `AVVIA`,
+      `TUTTI AVVIA/STOP`, lo stato, il pannello `Tempo sessione`, l'etichetta
+      `Sessione` (prima era `Mixer`, `WM_CREATE` `src/main.cpp:5275`), il display
+      e la riga `Master`, tutto largo `kLeftWidth` 418 (`:187`).
+    - A destra la **colonna piste**: le strisce sono impilate orizzontali a
+      `kStripLeft` 430 (`:188`) partendo da `kStripTop` 10, e `Aggiungi canale`
+      (`IDC_BTN_ADD_CH`) chiude la colonna sotto l'ultima (`:5299`, spostato da
+      `LayoutMainWindow` `:2699`). Ogni controllo di `CreateChannelControls`
+      prende ora `x = kStripLeft` e `y = kStripTop + idx * kRowHeight`
+      (`:2809-2810`) invece di coordinate assolute.
+    - **Banda del display separata da quella del master**: il testo di tre righe
+      stava a `kTimingTop + kTimingHeight + 30` alto 52 px mentre il master
+      cominciava a `+58`, quindi le parole disegnavano sopra lo slider — è
+      l'area cerchiata. Ora `kDisplayTop`/`kDisplayHeight` (`:174-175`) e
+      `kMasterTop = kDisplayTop + kDisplayHeight + 10` (`:176`).
+    - **L'altezza è quella della colonna più alta**: `WindowHeightFor()`
+      (`:2692`) prende il max fra `kLeftBottom` (`:191`, fine del master) e
+      `kStripTop + n * kRowHeight + 40`; `LayoutMainWindow(n)` (`:2699`) muove
+      `Aggiungi canale`, abilita/disabilita il pulsante a 8 piste e ridimensiona
+      la finestra su `kWinWidth` 842 (`:190`).
+    - Con 4 piste la finestra è **840x644** (prima 424x989); con 8 è ~786 px
+      contro i ~1400 di prima, quindi `Aggiungi canale` resta sullo schermo.
+    - La prima striscia nasce **prima** di `ShowWindow` (`WinMain`
+      `src/main.cpp:5502-5503`): con il nuovo layout l'etichetta `Ch 1` era
+      creata a finestra già dipinta e restava bianca (il controllo esisteva,
+      `GetDlgItem` lo trovava al rettangolo giusto — era il figlio non ridipinto,
+      lo stesso difetto del punto 7).
 
 ## Fatto in questo giro (0.3.2)
 
@@ -216,56 +246,64 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 - Costanti: `kRates`/`kBeats`/`kTempoMin`/`kTempoMax`/`kMeasureAuto`/
   `kMeasureFree`/`kMaxGridMeasures` (`:124-138`), `kStartImmediate`/
   `kStartFadeIn`/`kStopImmediate`/`kStopFadeOut`/`kStopLoopEnd`/
-  `kFadeMeasures`/`kUnity` (`:141-151`), layout `kTimingTop`/`kTimingHeight`
-  (`:166`)/`kMasterTop` (`:173`)/`kChannelsTop` (`:175`), guida `kSplash*`
-  (`:185-190`) + `kSplashSteps[]` (`:194`) + `kSplashNoteBody` (`:223`),
-  `kAppVersion` (`:4563`).
-- Stato tempo: `g_tempo` (`:503`), `g_beatNum`, `g_loopFrames`, `g_loopRate`,
-  `g_loopLenPref`, `g_quantize`, `g_countInRec`, `g_countInPlay`,
-  `g_streamFrames` (`:503-519`), `g_measurePref[]` (`:536`),
+  `kFadeMeasures`/`kUnity` (`:141-151`), layout `kTimingTop` (`:164`),
+  `kTimingHeight` (`:165`), `kDisplayTop`/`kDisplayHeight` (`:174-175`),
+  `kMasterTop`/`kMasterHeight` (`:176-177`), `kRowHeight`/`kRowWidth`
+  (`:178-179`), `kLeftWidth`/`kStripLeft`/`kStripTop`/`kWinWidth`/`kLeftBottom`
+  (`:187-191`), guida `kSplash*` (`:193-199`) + `kSplashSteps[]` (`:205`) +
+  `kSplashNoteBody` (`:234`), `kAppVersion` (`:4584`).
+- Stato tempo: `g_tempo` (`:514`), `g_loopFrames` (`:518`), `g_loopRate`
+  (`:519`), `g_loopLenPref` (`:522`), `g_countInRec`/`g_countInPlay`
+  (`:526-527`), `g_streamFrames` (`:530`), `g_click` (`:542`),
+  `g_measurePref[]` (`:547`),
   `g_startPref`/`g_allStartPref`/`g_stopPref`/`g_reversePref`/`g_oneShotPref`
-  (`:540-545`), `g_trackTab` (`:547`),
-  `g_fadeMeasures` (`:550`), `g_posOrigin` (`:553`).
-- Canale: `struct MixerChannel` (`:340`) con `measure` (`:356`),
-  `startMode`/`allStart` (`:360-361`), `stopMode`/`reverse`/`oneShot`
-  (`:365-367`), la rampa `playFade`/`fadeStep` (`:371-372`),
-  `fadingOut`/`stopAt` (`:376-377`), `pendingMode`/`pendingAt`.
-- Griglia: `MeasureFrames` (`:557`), `SessionMeasureFrames` (`:563`),
-  `RecomputeSessionGrid` (`:580`), `ClearSessionGrid` (`:595`), `ClaimLoopGrid`
-  (`:606`), `ReleaseGridIfEmpty` (`:2994`).
-- Pannello tempo: `FillMeasureChoices` (`:1648`), `FillFadeTimeCombo` (`:1692`),
-  `FillStartModeCombo` (`:1706`), `FillStopModeCombo` (`:1717`),
-  `CreateTimingPanel` (`:1743`, riga `Parametri del canale` `:1811-1831`),
-  `InvalidateFreed` (`:1837`), `RefreshTimingControls` (`:1848`, selettore pista
-  `:1869-1889`), `TapTempo` (`:1912`), `UpdateToggleText` (`:2010`),
-  `ApplyTimingFromMain` (`:2091`, parametri per pista `:2213-2240`).
-  Notifiche in `MainProc` (`:5174`): combo `:5312`, `BN_CLICKED` di gruppo
-  `:5323`, selettori pista `:5330`, `TUTTI` `:5364`. In `WM_CREATE` (`:5237`):
-  pulsante `TUTTI` `:5251`, pannello `:5253`, riga display `:5261`; il
-  `WM_TIMER` (`:5282`) chiama `UpdatePosition()`.
-- Display: `AppendReadout` (`:2498`), `TimeLeftSeconds` (`:2508`),
-  `UpdatePosition` (`:2538`, elenco parametri accesi `:2645-2672`).
-- Mixer/pittura: `AddControl` (`:1478`, con `visible` opzionale),
-  `UpdateChannelStrip` (`:2381`, `STOP ORA` `:2410`), `CreateChannelControls`
-  (`:2787`, preferenze riapplicate `:2791-2802`), `AddMixerChannel` (`:2864`),
-  `ResetMixer` (`:3951`); `WS_CLIPCHILDREN` sullo stile della finestra
-  (`:5468`).
-- Audio: `OnBufferSwitch` (`:1115`) con orologio `g_streamFrames`, play reverse
-  (`:1224`), taglio su `stopAt` (`:1226`), rampa `playFade` (`:1240-1250`),
-  scadenza dell'arresto (`:1273-1279`), click del count-in;
-  `EnsureAsioDrivers` (`:653`) che pubblica `asioDrivers`.
-- Azioni canale: `EndOtherTakes` (`:2877`), `QuantizedStart` (`:3023`),
-  `CancelPendingStart` (`:3050`), `FadeFrames` (`:3062`), `StopPending`
-  (`:3072`), `ArmPhraseEnd` (`:3079`), `ArmDeferredStop` (`:3109`),
-  `StartChannelMode` (`:3131`), `QuantizeTakeEnd` (`:3179`), `TakeFrameLimit`
-  (`:3203`), `ChannelPlay` (`:3285`), `ChannelStop` (`:3305`), `AllStartStop`
-  (`:3343`), `ChannelOverdub` (`:3369`).
-- Persistenza/progetto: `SaveTimingSettings` (`:807`, chiavi per pista
-  `:841-861`), `LoadTimingSettings` (`:868`, `:919-948`), `ExportProject`
-  (`:3686`, `stopMode` `:3768`), `ImportProject` (`:4174`).
-- Opzioni/Splash: `ApplyOptionsFromDialog` (`:2263`), `OpenOptions` (`:2325`),
-  `PaintSplash` (`:5060`), `SplashProc` (`:5108`), `ShowSplash` (`:5144`),
-  `WinMain` (`:5414`, una striscia creata all'avvio).
+  (`:551-556`), `g_trackTab` (`:558`),
+  `g_fadeMeasures` (`:561`), `g_posOrigin` (`:564`).
+- Canale: `struct MixerChannel` (`:351`) con `measure` (`:367`),
+  `startMode`/`allStart` (`:371-372`), `stopMode`/`reverse`/`oneShot`
+  (`:376-378`), la rampa `playFade`/`fadeStep` (`:382-383`),
+  `fadingOut`/`stopAt` (`:387-388`), `pendingMode`/`pendingAt` (`:395-396`).
+- Griglia: `MeasureFrames` (`:568`), `SessionMeasureFrames` (`:574`),
+  `RecomputeSessionGrid` (`:591`), `ClearSessionGrid` (`:606`), `ClaimLoopGrid`
+  (`:617`), `ReleaseGridIfEmpty` (`:3015`).
+- Pannello tempo: `FillMeasureChoices` (`:1659`), `FillFadeTimeCombo` (`:1703`),
+  `FillStartModeCombo` (`:1717`), `FillStopModeCombo` (`:1728`),
+  `CreateTimingPanel` (`:1754`, gruppo `:1756`, riga `Parametri del canale`
+  `:1822-1843`), `InvalidateFreed` (`:1848`), `RefreshTimingControls` (`:1859`,
+  slot mostrati/nascosti `:1876-1891`, selettore pista `:1880` e `:1899`),
+  `TapTempo` (`:1923`), `UpdateToggleText` (`:2021`),
+  `ApplyTimingFromMain` (`:2102`, parametri per pista `:2216-2245`).
+  Notifiche in `MainProc` (`:5195`): combo `:5334`, `BN_CLICKED` di gruppo
+  `:5345`, selettori pista `:5352`, `TUTTI` `:5387`. In `WM_CREATE` (`:5258`):
+  pulsante `TUTTI` `:5271`, `CreateTimingPanel` `:5274`, etichetta `Sessione`
+  `:5275`, riga display `:5282`, riga master `:5287-5296`, `Aggiungi canale`
+  `:5299`; il `WM_TIMER` (`:5304`) chiama `UpdatePosition()` (`:5314`).
+- Display: `AppendReadout` (`:2509`), `TimeLeftSeconds` (`:2519`),
+  `UpdatePosition` (`:2549`, elenco parametri accesi `:2650-2682`).
+- Layout/mixer/pittura: `WindowHeightFor` (`:2692`), `LayoutMainWindow`
+  (`:2699`, chiamata da `AddMixerChannel` `:2891` e da `ImportProject` `:4304`
+  e `:4482`), `AddControl` (`:1489`, con `visible` opzionale),
+  `UpdateChannelStrip` (`:2392`, `STOP ORA` `:2421`), `CreateChannelControls`
+  (`:2807`, `x`/`y` ancorati alla colonna `:2809-2810`, preferenze riapplicate
+  `:2812-2823`), `AddMixerChannel` (`:2885`), `ResetMixer` (`:3972`);
+  `WS_CLIPCHILDREN` sullo stile della finestra (`:5490`); `WinMain` (`:5436`)
+  con rettolo iniziale `WindowHeightFor(1)` (`:5489`) e la prima striscia
+  creata **prima** di `ShowWindow` (`:5502-5503`).
+- Audio: `OnBufferSwitch` (`:1126`) con orologio `g_streamFrames`, play reverse
+  (`:1232`), taglio su `stopAt` (`:1237`), rampa `playFade` (`:1246-1267`),
+  scadenza dell'arresto (`:1285-1289`), click del count-in (`:1304-1331`);
+  `EnsureAsioDrivers` (`:664`) che pubblica `asioDrivers`.
+- Azioni canale: `EndOtherTakes` (`:2898`), `QuantizedStart` (`:3044`),
+  `CancelPendingStart` (`:3071`), `FadeFrames` (`:3083`), `StopPending`
+  (`:3093`), `ArmPhraseEnd` (`:3100`), `ArmDeferredStop` (`:3130`),
+  `StartChannelMode` (`:3152`), `QuantizeTakeEnd` (`:3200`), `TakeFrameLimit`
+  (`:3224`), `ChannelPlay` (`:3306`), `ChannelStop` (`:3326`), `AllStartStop`
+  (`:3364`), `ChannelOverdub` (`:3390`).
+- Persistenza/progetto: `SaveTimingSettings` (`:818`, chiavi per pista
+  `:856-870`), `LoadTimingSettings` (`:879`, `:930-951`), `ExportProject`
+  (`:3707`, `stopMode` `:3789`), `ImportProject` (`:4195`, `stopMode` `:4410`).
+- Opzioni/Splash: `ApplyOptionsFromDialog` (`:2274`), `OpenOptions` (`:2336`),
+  `PaintSplash` (`:5081`), `SplashProc` (`:5129`), `ShowSplash` (`:5165`).
 
 ## Test
 
@@ -313,16 +351,23 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   edit di una combo (si seleziona dalla lista e si notifica `CBN_SELCHANGE`),
   mentre per i pulsanti funziona `BM_CLICK` — ed e proprio un `BM_CLICK` sul
   selettore di pista che ha fatto uscire il blocco del punto 12.
-  Salva `tests/out/timing-panel.png` (424x951) e `tests/out/tempo-ui.log`.
+  Salva `tests/out/timing-panel.png` (840x673 con 4 piste) e
+  `tests/out/tempo-ui.log`.
 - **Cattura dallo schermo** (l'unica che vede i pixel veri): `powershell -File
   tests/window-shot.ps1 -Channels 3` preme `Aggiungi canale` tre volte a finestra
   gia visibile e salva `tests/out/main-screen.png` e
-  `tests/out/sliders-zoom.png`. Lo zoom non usa piu una coordinata fissa:
-  `Shot::TopOf(parent, IDC_MASTER_SLIDER)` calcola da dove comincia la riga
-  master, quindi il ritaglio segue il layout. Ultima prova: 4 piste con i
-  cursori disegnati, `Avvio di gruppo`, `Parametri del canale` e le tre righe
-  di display sopra il mixer. Lo script cambia il numero di piste
-  nell'ini: rimettere a posto `tests/out/cindylooper.ini.bak` dopo.
+  `tests/out/sliders-zoom.png`. Lo zoom non usa una coordinata fissa:
+  `Shot::LeftOf`/`Shot::TopOf` chiedono a `GetDlgItem` + `GetWindowRect` dove sta
+  il primo fader di pista (`IDC_CH_SLIDER_BASE = 3200`) e il ritaglio parte da
+  li, quindi segue il layout; l'ultima prova stampa `colonna piste a (485,40)`.
+  Ultima prova: 4 piste (`slot1..slot4=True`) con i cursori disegnati, le
+  etichette `Ch 1`..`Ch 4`, `REC/PLAY/STOP/MUTE/OVERDUB/AZZERA`,
+  `UNDO/REDO/FINE: PLAY` e `Aggiungi canale` in fondo alla colonna; a sinistra
+  `Avvio di gruppo`, `Parametri del canale` e le tre righe di display sopra
+  `Master`, senza sovrapposizioni. Provate anche 8 piste (`-Channels 7`):
+  `slot1..slot8=True`, la colonna arriva in fondo senza tagli. Lo script cambia
+  il numero di piste nell'ini: rimettere a posto
+  `tests/out/cindylooper.ini.keep` dopo (ultima verifica: `ini invariato`).
 - **Screenshot guida**: `tests/splash-shot.ps1` -> `tests/out/splash.png`
   (nasconde l'ini per simulare il primo avvio, verifica `Ho capito` e `?`, e
   **rimette a posto l'ini**); l'ultima prova mostra tutti e cinque i passi e la
@@ -367,7 +412,17 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   `g_timingUiSyncInProgress`, altrimenti il ripopolamento si ri-applica da solo.
 - Il trackbar di una pista si crea **nascosto**, si da range e posizione, e solo
   poi si mostra: creato visibile su una finestra gia mostrata resta disegnato
-  senza cursore finche non ci si clicca sopra.
+  senza cursore finche non ci si clicca sopra. La **prima** striscia va creata
+  prima di `ShowWindow`/`UpdateWindow` (`WinMain` `:5502-5503`) per lo stesso
+  motivo — vale per ogni figlio dipinto a mano, ed e cosi che `Ch 1` era
+  sparito.
+- La finestra ha due colonne e la sua altezza e **quella della colonna piu
+  alta** (`WindowHeightFor` `:2692`): la sinistra finisce sotto il master
+  (`kLeftBottom` `:191`), la destra sotto `Aggiungi canale`. `kChannelsTop` non
+  esiste piu e nessuna coordinata delle strisce e assoluta: tutto parte da
+  `kStripLeft`/`kStripTop` (`:188-189`) e da `kRowHeight`. Il display e il
+  master occupano bande separate perche condividerle significava il testo sopra lo
+  slider (`:174-176`).
 - `WS_CLIPCHILDREN` protegge i figli dalla pittura del padre, ma non cancella i
   pixel di un figlio nascosto: ogni `ShowWindow(SW_HIDE)` di uno slot della
   griglia (misure **e** gruppo) deve essere seguito da `InvalidateFreed`, e lo
@@ -425,9 +480,15 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   pannello `Tempo sessione`, non sulla striscia: la striscia resta di nove
   pulsanti.
 - Il pannello ha un costo fisso: 354 px e otto slot creati una volta (quattro
-  per riga), quindi la finestra e 424x951 con 3 piste e circa 1360 px
-  con 8: su uno schermo da 1080 `Aggiungi canale` finisce sotto il bordo. Se da
-  fastidio, la via e un pannello che cresce con i canali e sposta il mixer.
+  per riga), e occupa la colonna di sinistra. Dalla rimessa a due colonne il
+  prezzo lo paga solo la larghezza (842 px, `kWinWidth` `:190`): 4 piste stanno
+  in 840x673 e 8 piste in ~786 px di altezza, quindi `Aggiungi canale` resta
+  visibile anche su uno schermo da 1080. Su un netbook stretto i 430 px di
+  colonna piste sono pero il vincolo nuovo.
+- Il nuovo layout a due colonne e giudicato dagli screenshot automatici (finestra
+  sua, `window-shot.ps1`) e non dall'uso: le proporzioni fra le due colonne
+  (`kLeftWidth` 418 / `kStripLeft` 430) sono una scelta mia, e lui le deve
+  vedere sul suo schermo prima che diventi la forma definitiva.
 - La cronologia undo/redo non entra in `project.json`: dopo import/export i loop
   restano ma il contatore riparte da 1.
 - Con GCC manca la protezione SEH attorno a `ASIOExit`/`removeCurrentDriver`.

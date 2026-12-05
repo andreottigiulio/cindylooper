@@ -159,7 +159,6 @@ constexpr int    kMaxLoopSeconds   = 30;   // per-channel recording length cap
 // Undo snapshots only keep the audio of one take, so 64 MB per channel holds
 // dozens of levels on a normal loop and drops the oldest when it is exceeded.
 constexpr size_t kMaxHistoryBytes  = 64u * 1024u * 1024u;
-constexpr int    kWinWidth         = 418;   // fits the nine buttons per strip
 // The session tempo belongs to the looper, not to the audio driver, so its
 // panel lives on the main window between the status line and the mixer.
 constexpr int    kTimingTop        = 150;
@@ -169,15 +168,27 @@ constexpr int    kTimingPitch      = 96;    // four channel slots per grid row
 constexpr int    kTimingSlotWidth  = 88;    // wide enough for AUTO/FREE/32
 constexpr int    kGroupPitch       = 48;    // eight slots: all-start / start mode
 constexpr int    kGroupWidth       = 44;
-// The master row leaves room for the measure/beat readout above it.
-constexpr int    kMasterTop        = kTimingTop + kTimingHeight + 58;
+// The readout under the panel is three lines of words, so it owns a band of its
+// own and the master row starts below it: sharing the band made the text draw
+// over the master fader.
+constexpr int    kDisplayTop       = kTimingTop + kTimingHeight + 30;
+constexpr int    kDisplayHeight    = 48;    // three wrapped lines
+constexpr int    kMasterTop        = kDisplayTop + kDisplayHeight + 10;
 constexpr int    kMasterHeight     = 44;
-constexpr int    kChannelsTop      = kMasterTop + kMasterHeight;
 constexpr int    kRowHeight        = 92;   // two button rows per strip
 constexpr int    kRowWidth         = 392;
 constexpr int    kMeterWidth       = 108;
 constexpr int    kMeterHeight      = 14;
 constexpr int    kMeterX           = 236;
+// Two columns: the session column on the left (options, transport, timing
+// panel, display, master) and the mixer column on the right (the strips,
+// stacked). Stacking the strips under the panel made the window 1400 px tall
+// with eight of them, which no screen shows at once.
+constexpr int    kLeftWidth        = 418;   // session column content width
+constexpr int    kStripLeft        = 430;   // left edge of a strip frame
+constexpr int    kStripTop         = 10;    // first strip, aligned with the top buttons
+constexpr int    kWinWidth         = kStripLeft + kRowWidth + 12;
+constexpr int    kLeftBottom       = kMasterTop + kMasterHeight + 8;
 
 // First-run guide window ("splash"). Pure GDI text, so the exe needs no .rc.
 // 420 px: five steps plus the version note have to fit without the note
@@ -1743,7 +1754,7 @@ void FillCountInCombo(HWND h, int value)
 void CreateTimingPanel(HWND h)
 {
   AddControl(h, "BUTTON", "Tempo sessione", BS_GROUPBOX,
-             8, kTimingTop, kWinWidth - 16, kTimingHeight, 0);
+             8, kTimingTop, kLeftWidth - 16, kTimingHeight, 0);
 
   const int labelA = kTimingTop + 14, ctlA = kTimingTop + 30;
   const int labelB = kTimingTop + 60, ctlB = kTimingTop + 76;
@@ -2676,18 +2687,26 @@ void UpdatePosition()
   if (std::strcmp(current, text) != 0) SetWindowTextA(st, text);
 }
 
+// The window is as tall as the taller of its two columns: the session column
+// ends under the master row, the mixer column ends under its Aggiungi canale.
+int WindowHeightFor(int strips)
+{
+  const int stripsBottom = kStripTop + strips * kRowHeight + 40;
+  return stripsBottom > kLeftBottom ? stripsBottom : kLeftBottom;
+}
+
 // Repositions the "Aggiungi canale" button and resizes the window for n rows.
 void LayoutMainWindow(int n)
 {
-  const int addY = kChannelsTop + n * kRowHeight + 4;
+  const int addY = kStripTop + n * kRowHeight + 4;
 
   HWND add = GetDlgItem(g_main, IDC_BTN_ADD_CH);
   if (add) {
-    SetWindowPos(add, nullptr, 10, addY, 160, 26, SWP_NOZORDER);
+    SetWindowPos(add, nullptr, kStripLeft, addY, 160, 26, SWP_NOZORDER);
     EnableWindow(add, n < kMaxMixerChannels);
   }
 
-  RECT rc{0, 0, kWinWidth, addY + 36};
+  RECT rc{0, 0, kWinWidth, WindowHeightFor(n)};
   const DWORD style = static_cast<DWORD>(GetWindowLongA(g_main, GWL_STYLE));
   AdjustWindowRect(&rc, style, FALSE);
   SetWindowPos(g_main, nullptr, 0, 0, rc.right - rc.left, rc.bottom - rc.top,
@@ -2783,10 +2802,12 @@ void UpdateMeters()
 }
 
 // Creates one channel strip: label, volume trackbar, transport and take
-// buttons. Two rows keep the nine buttons usable at kRowWidth.
+// buttons. Two rows keep the nine buttons usable at kRowWidth, and the whole
+// strip lives in the mixer column at x = kStripLeft.
 void CreateChannelControls(int idx)
 {
-  const int y = kChannelsTop + idx * kRowHeight;
+  const int y = kStripTop + idx * kRowHeight;
+  const int x = kStripLeft;
   // A fresh strip recovers the measure setting saved for its slot.
   g_mixer.ch[idx].measure.store(g_measurePref[idx] ? g_measurePref[idx] : kMeasureAuto,
                                 std::memory_order_relaxed);
@@ -2802,12 +2823,12 @@ void CreateChannelControls(int idx)
   g_mixer.ch[idx].fadeStep.store(0, std::memory_order_relaxed);
 
   g_mixer.ch[idx].frame = AddControl(g_main, "STATIC", "",
-                                     SS_LEFT | WS_BORDER, 10, y, kRowWidth, 86, 0);
+                                     SS_LEFT | WS_BORDER, x, y, kRowWidth, 86, 0);
 
   char label[32];
   sprintf(label, "Ch %d", idx + 1);
   g_mixer.ch[idx].label = AddControl(g_main, "STATIC", label, SS_LEFT,
-                                     18, y + 6, 40, 18, 0);
+                                     x + 8, y + 6, 40, 18, 0);
 
   // The trackbar is created hidden: its first paint happens before the range
   // and position exist, and a strip added to a shown window keeps that
@@ -2815,7 +2836,7 @@ void CreateChannelControls(int idx)
   // defect because it is built while the window is still hidden.
   HWND slider = AddControl(g_main, "msctls_trackbar32", "",
                            TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-                           62, y + 4, 166, 26, IDC_CH_SLIDER_BASE + idx, false);
+                           x + 52, y + 4, 166, 26, IDC_CH_SLIDER_BASE + idx, false);
   SendMessageA(slider, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
   SendMessageA(slider, TBM_SETPOS, TRUE, 80);
   ShowWindow(slider, SW_SHOW);
@@ -2823,40 +2844,40 @@ void CreateChannelControls(int idx)
 
   g_meterVal[idx] = 0.0f;
   g_mixer.ch[idx].meter = AddControl(g_main, kMeterClass, "", 0,
-                                     kMeterX, y + 10, kMeterWidth, kMeterHeight,
+                                     x + kMeterX - 10, y + 10, kMeterWidth, kMeterHeight,
                                      IDC_CH_METER_BASE + idx);
 
   g_mixer.ch[idx].rec = AddControl(g_main, "BUTTON", "REC",
                                    BS_PUSHBUTTON | WS_TABSTOP,
-                                   16, y + 34, 60, 24, IDC_CH_REC_BASE + idx);
+                                   x + 6, y + 34, 60, 24, IDC_CH_REC_BASE + idx);
   g_mixer.ch[idx].play = AddControl(g_main, "BUTTON", "PLAY",
                                     BS_PUSHBUTTON | WS_TABSTOP,
-                                    80, y + 34, 48, 24, IDC_CH_PLAY_BASE + idx);
+                                    x + 70, y + 34, 48, 24, IDC_CH_PLAY_BASE + idx);
   g_mixer.ch[idx].stop = AddControl(g_main, "BUTTON", "STOP",
                                     BS_PUSHBUTTON | WS_TABSTOP,
-                                    132, y + 34, 48, 24, IDC_CH_STOP_BASE + idx);
+                                    x + 122, y + 34, 48, 24, IDC_CH_STOP_BASE + idx);
   g_mixer.ch[idx].muteBtn = AddControl(g_main, "BUTTON", "MUTE",
                                        BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
-                                       184, y + 34, 46, 24, IDC_CH_MUTE_BASE + idx);
+                                       x + 174, y + 34, 46, 24, IDC_CH_MUTE_BASE + idx);
   g_mixer.ch[idx].overdub = AddControl(g_main, "BUTTON", "OVERDUB",
-                                       BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
-                                       234, y + 34, 72, 24, IDC_CH_OVD_BASE + idx);
+                                        BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
+                                        x + 224, y + 34, 72, 24, IDC_CH_OVD_BASE + idx);
   g_mixer.ch[idx].clear = AddControl(g_main, "BUTTON", "AZZERA",
                                      BS_PUSHBUTTON | WS_TABSTOP,
-                                     310, y + 34, 62, 24, IDC_CH_CLR_BASE + idx);
+                                     x + 300, y + 34, 62, 24, IDC_CH_CLR_BASE + idx);
 
   g_mixer.ch[idx].undo = AddControl(g_main, "BUTTON", "UNDO",
                                     BS_PUSHBUTTON | WS_TABSTOP,
-                                    16, y + 62, 60, 24, IDC_CH_UNDO_BASE + idx);
+                                    x + 6, y + 62, 60, 24, IDC_CH_UNDO_BASE + idx);
   g_mixer.ch[idx].redo = AddControl(g_main, "BUTTON", "REDO",
                                     BS_PUSHBUTTON | WS_TABSTOP,
-                                    80, y + 62, 60, 24, IDC_CH_REDO_BASE + idx);
+                                    x + 70, y + 62, 60, 24, IDC_CH_REDO_BASE + idx);
   g_mixer.ch[idx].endBtn = AddControl(g_main, "BUTTON", "FINE: PLAY",
                                       BS_PUSHBUTTON | WS_TABSTOP,
-                                      144, y + 62, 118, 24, IDC_CH_END_BASE + idx);
+                                      x + 134, y + 62, 118, 24, IDC_CH_END_BASE + idx);
   g_mixer.ch[idx].takeLabel = AddControl(g_main, "STATIC", "",
                                          SS_CENTER | WS_BORDER,
-                                         272, y + 62, 100, 24, IDC_CH_TAKE_BASE + idx);
+                                         x + 262, y + 62, 100, 24, IDC_CH_TAKE_BASE + idx);
   UpdateChannelStrip(idx);
 }
 
@@ -5249,18 +5270,18 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       // marked for it, the next one stops them again.
       AddControl(h, "BUTTON", "TUTTI AVVIA/STOP", BS_PUSHBUTTON | WS_TABSTOP,
                  196, 44, 212, 40, IDC_BTN_ALL);
-      AddControl(h, "STATIC", "", SS_LEFT, 10, 88, kWinWidth - 24, 56, IDC_ST_STATUS);
+      AddControl(h, "STATIC", "", SS_LEFT, 10, 88, kLeftWidth - 24, 56, IDC_ST_STATUS);
       CreateTimingPanel(h);
-      AddControl(h, "STATIC", "Mixer", SS_LEFT, 10, kTimingTop + kTimingHeight + 8,
+      AddControl(h, "STATIC", "Sessione", SS_LEFT, 10, kTimingTop + kTimingHeight + 8,
                  120, 18, 0);
       AddControl(h, "STATIC", "", SS_LEFT | SS_RIGHT, 150, kTimingTop + kTimingHeight + 8,
-                 kWinWidth - 160, 18, IDC_ST_LOOP);
+                 kLeftWidth - 160, 18, IDC_ST_LOOP);
       // Measure/beat of the session, the state of every live channel and the
       // track parameters that are switched on, in words instead of the cell
       // display of the unit.
       AddControl(h, "STATIC", "", SS_LEFT,
-                 10, kTimingTop + kTimingHeight + 30,
-                 kWinWidth - 24, 52, IDC_ST_POSITION);
+                 10, kDisplayTop,
+                 kLeftWidth - 24, kDisplayHeight, IDC_ST_POSITION);
 
       // Master row: one fader and one meter for the whole output bus.
       AddControl(h, "STATIC", "", SS_LEFT | WS_BORDER, 10, kMasterTop,
@@ -5274,8 +5295,9 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       g_masterMeter = AddControl(h, kMeterClass, "", 0, kMeterX, kMasterTop + 15,
                                  kMeterWidth, kMeterHeight, IDC_MASTER_METER);
 
+      // The button closes the mixer column, under the last strip.
       AddControl(h, "BUTTON", "Aggiungi canale", BS_PUSHBUTTON | WS_TABSTOP,
-                 10, kChannelsTop + 4, 160, 26, IDC_BTN_ADD_CH);
+                 kStripLeft, kStripTop + kRowHeight + 4, 160, 26, IDC_BTN_ADD_CH);
       ApplyMeterRefresh(h);
       StartUpdateCheck(h);
       break;
@@ -5464,7 +5486,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
   icc.dwICC = ICC_BAR_CLASSES;   // registers msctls_trackbar32
   InitCommonControlsEx(&icc);
 
-  RECT rc{0, 0, kWinWidth, kChannelsTop + kRowHeight + 40};
+  RECT rc{0, 0, kWinWidth, WindowHeightFor(1)};
   DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
   AdjustWindowRect(&rc, style, FALSE);
   char title[64];
@@ -5474,10 +5496,12 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
                            rc.right - rc.left, rc.bottom - rc.top,
                            nullptr, nullptr, hInst, nullptr);
   if (!g_main) { CoUninitialize(); return 1; }
+  // The first strip is built while the window is still hidden, like the master
+  // row: a control created on an already-painted window can keep an unpainted
+  // label, which is what made "Ch 1" disappear.
+  AddMixerChannel();
   ShowWindow(g_main, show);
   UpdateWindow(g_main);
-
-  AddMixerChannel();   // start with one channel strip
 
   // The timing was read from the ini before the window existed.
   RefreshTimingControls();
