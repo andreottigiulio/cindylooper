@@ -1,13 +1,14 @@
-# Handoff — CindyLooper 0.3.3 (in corso)
+# Handoff — CindyLooper 0.3.3 (rilasciato)
 
 Stato al 2026-12-05. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
 estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
 italiano, stringhe letterali solo ASCII (le chiamate `*A` le interpreta in
-CP1252, non UTF-8). Base rilasciata: `v0.3.2` (tempo/beat/misure RC-505, guida
-al primo avvio); il lavoro qui sotto non è ancora rilasciato.
+CP1252, non UTF-8). Base rilasciata: **`v0.3.3`** (tag + GitHub release + zip
+`cindylooper-0.3.3-win64.zip`); prima di essa `v0.3.2` (tempo/beat/misure
+RC-505, guida al primo avvio).
 
-## Fatto in questo giro (0.3.3, in corso)
+## Fatto in questo giro (0.3.3, rilasciato)
 
 1. **Il tempo esce dalle Opzioni audio**: BPM+TAP, `Beat`, `Misure del loop`,
    `Quantize`, `Count-in REC`/`PLAY` e le `Misure per canale` stanno in un
@@ -311,7 +312,7 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   `#define WinMain ...`, driver finto, guida `OnBufferSwitch`). Eseguirlo con
   `powershell -NoProfile -ExecutionPolicy Bypass -File tests/run-timing-test.ps1`
   (compila con il g++ portatile in `work/tools`, poi lancia). **192 controlli
-  verdi** (`TUTTI I TEST PASSATI`) sull'ultima build. Copre: griglia dal primo
+  verdi** (`TUTTI I TEST PASSATI`, 0 falliti) sulla build rilasciata. Copre: griglia dal primo
   take, cap sui successivi, `FINE REC` anticipato, `FREE`, misure per canale,
   quantize su misura/battuta, count-in REC e PLAY, TAP/tempo, cambio rate,
   undo/redo multilivello, "una lunghezza fissa e un'impostazione, non una
@@ -329,7 +330,8 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   tests/options-alive-probe.ps1` -> `alive after start: True`,
   `title: CindyLooper 0.3.3`, `alive after options: True`.
 - **Prova del timing dalla UI**: `powershell -File tests/tempo-ui.ps1` — **84
-  controlli verdi, 0 falliti** (`==> tempo panel: tutto ok`) sull'ultima build.
+  controlli verdi, 0 falliti** (`==> tempo panel: tutto ok`) sulla build
+  rilasciata.
   All'inizio salva `bin/cindylooper.ini` in `tests/out/cindylooper.ini.bak` e
   **azzera solo la sezione `[Timing]`** (le asserzioni descrivono lo stato di
   fabbrica), alla fine rimette a posto l'ini. Verifica: i sette controlli del
@@ -372,6 +374,18 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   (nasconde l'ini per simulare il primo avvio, verifica `Ho capito` e `?`, e
   **rimette a posto l'ini**); l'ultima prova mostra tutti e cinque i passi e la
   nota versione senza tagli. Output in `tests/out/` (ignorato da git).
+- **Artifact della release**: `scripts/make-zip.ps1 0.3.3` mette nello zip solo
+  `cindylooper.exe` e `README.md`, **mai** `cindylooper.ini`, quindi niente
+  percorsi della macchina di build. Verifica sul binario rilasciato: nessuna
+  stringa `labor`, `C:\Users`, `.pdb`, share `\\server\` o `winlibs`
+  (`grep -a` sull'exe, risultato vuoto) e import limitato alle DLL di sistema
+  (`WININET`, `WINMM`, `MFPlat`, `ole32`, `SHELL32`, `GDI32`, `USER32`,
+  `COMCTL32`, `ADVAPI32`, `KERNEL32` + le `api-ms-win-crt-*`).
+- **Aggiornamento automatico**: `StartUpdateCheck` confronta il tag di
+  `releases/latest` con `kAppVersion` (`:4918`), quindi un 0.3.2 già installato
+  chiede l'aggiornamento **solo dopo** che la release `v0.3.3` esiste su
+  GitHub; prima di questa release non chiedeva nulla perché l'ultima release
+  pubblicata era ancora `v0.3.2`.
 
 ## Semantica da non rompere
 
