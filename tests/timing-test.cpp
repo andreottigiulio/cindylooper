@@ -145,6 +145,9 @@ static void ResetSession()
     ch.stopMode.store(kStopImmediate);
     ch.reverse.store(0);
     ch.oneShot.store(0);
+    // The factory state of the unit: every track follows the loop length.
+    ch.loopSync.store(1);
+    g_loopSyncPref[i] = 1;
     ch.stopAt.store(0);
     ch.fadingOut.store(0);
     ch.playFade.store(kUnity);
@@ -389,27 +392,30 @@ int main()
   Check(LenOf(0) == 2 * mf && IsPlay(0), "Measure 2 chiude il take da solo");
   Check(g_gridMeasures.load() == 2, "la griglia del giro prende 2 misure");
 
-  // --------------------------------- 18: FREE keeps exactly what was played
+  // ------ 18: FREE outside Loop Sync keeps exactly what was played (free track)
   ResetSession();
   AlignBar();
+  g_mixer.ch[0].loopSync.store(0, std::memory_order_relaxed);
   g_mixer.ch[0].measure.store(kMeasureFree, std::memory_order_relaxed);
   ChannelRec(0);
   LetTakeStart(0);
   RunSilence(50);
   ChannelRec(0);
-  Check(LenOf(0) == 50, "FREE: il loop dura 50 frame, non viene quantizzato");
+  Check(LenOf(0) == 50, "FREE senza sync: il loop dura 50 frame, non viene quantizzato");
   Check(g_gridMeasures.load() == 1 && g_loopFrames.load() == mf,
         "la griglia del giro nasce comunque a misura intera");
+  g_mixer.ch[1].loopSync.store(0, std::memory_order_relaxed);
   g_mixer.ch[1].measure.store(kMeasureFree, std::memory_order_relaxed);
   ChannelRec(1);
   LetTakeStart(1);
   RunSilence(static_cast<int>(mf) + 44);
-  Check(IsRec(1), "FREE: la griglia non ferma la registrazione");
+  Check(IsRec(1), "FREE senza sync: la griglia non ferma la registrazione");
   ChannelRec(1);
-  Check(LenOf(1) == mf + 44, "FREE: anche la chiusura manuale lascia 9644");
+  Check(LenOf(1) == mf + 44, "FREE senza sync: anche la chiusura manuale lascia 9644");
 
   // ------------------------------ 19: the grid still caps the AUTO channels
   AlignBar();
+  g_mixer.ch[0].loopSync.store(1, std::memory_order_relaxed);   // back to the default
   g_mixer.ch[0].measure.store(kMeasureAuto, std::memory_order_relaxed);
   ChannelStop(0);
   ChannelStop(1);
@@ -834,6 +840,121 @@ int main()
   ChannelStop(1);
   Check(ModeOf(1) == static_cast<int>(LooperMode::STOPPED) && IsPlay(0),
         "arresto: il modo e per pista, ch2 si ferma e ch1 continua");
+
+  // ------------- 37: Loop Sync ON (the factory default) binds takes to the loop
+  ResetSession();
+  g_mixer.ch[0].measure.store(kMeasureFree, std::memory_order_relaxed);
+  g_mixer.ch[1].measure.store(kMeasureFree, std::memory_order_relaxed);
+  AlignBar();
+  Record(0, 4000);
+  Check(g_gridMeasures.load() == 1, "loop sync: la prima frase definisce la Loop Length");
+  Check(LenOf(0) == mf, "loop sync: la frase corta viene allungata alla Loop Length");
+  bool syncPad = true;
+  for (unsigned i = 4000; i < mf; ++i)
+    if (std::fabs(Data(0)[i]) > 1e-6f) syncPad = false;
+  Check(syncPad, "loop sync: la coda aggiunta e silenzio");
+
+  AlignBar();
+  const float syncBase = 0.1f, syncStep = 0.5f / static_cast<float>(mf);
+  Record(1, 2 * mf, syncBase, syncStep);
+  Check(LenOf(1) == mf, "loop sync: la seconda frase viene chiusa alla Loop Length");
+  bool syncKept = true;
+  for (unsigned i = 0; i < mf; ++i)
+    if (std::fabs(Data(1)[i] - (syncBase + static_cast<float>(i) * syncStep))
+        > 1e-5f) syncKept = false;
+  Check(syncKept, "loop sync: la parte tenuta all'inizio della frase resta intatta");
+  ChannelStop(0); ChannelStop(1);
+  ChannelPlay(0); ChannelPlay(1);
+  LetTakeStart(0); LetTakeStart(1);
+  bool sameLoop = true;
+  for (unsigned i = 0; i < mf; ++i) {
+    Block(0.0f);
+    const float a = g_mixer.ch[0].playPos.load();
+    const float b = g_mixer.ch[1].playPos.load();
+    if (a != b) sameLoop = false;
+  }
+  Check(sameLoop, "loop sync: le due piste restano in fase per tutto il giro");
+
+  // ----------------------- 38: Loop Sync OFF keeps the length the player gave
+  ResetSession();
+  g_mixer.ch[0].measure.store(kMeasureFree, std::memory_order_relaxed);
+  g_mixer.ch[1].measure.store(kMeasureFree, std::memory_order_relaxed);
+  AlignBar();
+  Record(0, mf);
+  Check(LenOf(0) == mf && g_loopFrames.load() == mf, "sync OFF: la pista 1 fissa il giro");
+  g_mixer.ch[1].loopSync.store(0, std::memory_order_relaxed);
+  AlignBar();
+  Record(1, 13000, syncBase, syncStep);
+  Check(LenOf(1) == 13000, "sync OFF: la pista tiene la sua durata, non viene tagliata");
+  Check(g_loopFrames.load() == mf && g_gridMeasures.load() == 1,
+        "sync OFF: la griglia di sessione non cambia");
+  AlignBar();
+  Record(0, 700);
+  Check(LenOf(0) == mf, "sync ON: una ripresa successiva torna comunque alla Loop Length");
+
+  // The cut is remembered, not thrown away: with the sync off again the track
+  // loops at the length of its own phrase, like the unit.
+  SetTrackLoopSync(g_mixer.ch[1], 1);
+  Check(LenOf(1) == mf, "sync acceso: la frase da 13000 si chiude a 9600");
+  Check(g_mixer.ch[1].phraseFrames.load() == 13000,
+        "sync acceso: la durata propria della frase resta ricordata");
+  SetTrackLoopSync(g_mixer.ch[1], 0);
+  Check(LenOf(1) == 13000, "sync spento: la frase riprende la sua durata");
+  bool tailKept = true;
+  for (unsigned i = mf; i < 13000; ++i)
+    if (std::fabs(Data(1)[i] - (syncBase + static_cast<float>(i) * syncStep)) > 1e-5f)
+      tailKept = false;
+  Check(tailKept, "sync spento: la coda oltre il giro non era stata cancellata");
+
+  // ------------------ 39: with Loop Sync OFF the Measure of the track is inert
+  ResetSession();
+  AlignBar();
+  Record(0, mf);
+  Check(g_gridMeasures.load() == 1 && g_loopFrames.load() == mf,
+        "sync OFF: la griglia la fa da padrone solo alle piste syncate");
+  g_mixer.ch[1].loopSync.store(0, std::memory_order_relaxed);
+  g_mixer.ch[1].measure.store(1, std::memory_order_relaxed);
+  ChannelRec(1);
+  LetTakeStart(1);
+  RunSilence(static_cast<int>(mf) + 400);
+  Check(IsRec(1), "sync OFF: la misura 1 non chiude il take da sola");
+  ChannelRec(1);
+  Check(LenOf(1) == mf + 400, "sync OFF: il take chiuso a mano resta piu lungo della misura");
+  Check(g_gridMeasures.load() == 1 && g_loopFrames.load() == mf && LenOf(1) > g_loopFrames.load(),
+        "sync OFF: la griglia non cambia, la pista suona fuori dal giro");
+
+  // ------- 40: the settings live in the ini and a missing key keeps the default
+  ResetSession();
+  char tempDir[MAX_PATH] = {};
+  GetTempPathA(sizeof(tempDir), tempDir);
+  char savedIni[MAX_PATH];
+  std::memcpy(savedIni, g_iniPath, sizeof(savedIni));
+  std::sprintf(g_iniPath, "%sctindylooper-loopsync.ini", tempDir);
+  DeleteFileA(g_iniPath);
+
+  // Nothing saved yet: the track starts where the unit starts.
+  LoadTimingSettings();
+  Check(g_mixer.ch[1].loopSync.load() == 1, "ini vuoto: Loop Sync ON come il 505");
+  Check(g_mixer.ch[1].measure.load() == kMeasureFree, "ini vuoto: Measure FREE come il 505");
+  Check(g_loopSyncPref[1] == 1 && g_measurePref[1] == kMeasureFree,
+        "ini vuoto: anche lo slot vuoto parte dai default del 505");
+
+  g_mixer.ch[1].loopSync.store(0, std::memory_order_relaxed);
+  g_mixer.ch[1].measure.store(3, std::memory_order_relaxed);
+  SaveTimingSettings();
+  char key[24], value[16];
+  std::sprintf(key, "Channel%dLoopSync", 2);
+  GetPrivateProfileStringA(kIniSectionTiming, key, "?", value, sizeof(value), g_iniPath);
+  Check(std::strcmp(value, "0") == 0, "ini: Channel2LoopSync scritto a 0");
+  g_mixer.ch[1].loopSync.store(1, std::memory_order_relaxed);
+  LoadTimingSettings();
+  Check(g_mixer.ch[1].loopSync.load() == 0 && g_loopSyncPref[1] == 0,
+        "ini: Channel2LoopSync torna letta come 0");
+  Check(g_mixer.ch[0].loopSync.load() == 1, "ini: le altre piste restano syncate");
+  Check(g_mixer.ch[1].measure.load() == 3, "ini: la Measure della pista resta salvata");
+
+  DeleteFileA(g_iniPath);
+  std::memcpy(g_iniPath, savedIni, sizeof(g_iniPath));
 
   std::printf("\n");
   if (g_failures == 0) std::printf("TUTTI I TEST PASSATI\n");

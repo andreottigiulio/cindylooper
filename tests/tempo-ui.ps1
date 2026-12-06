@@ -171,6 +171,9 @@ Check "Partenza di default" ((SelText1 $h 2120) -eq 'IMMEDIATA') (SelText1 $h 21
 Check "Arresto di default" ((SelText1 $h 2121) -eq 'IMMEDIATO') (SelText1 $h 2121)
 Check "Reverse di default" ([W2]::GetCheck([W2]::GetDlgItem($h, 2122)) -eq 0) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2122)))
 Check "One shot di default" ([W2]::GetCheck([W2]::GetDlgItem($h, 2123)) -eq 0) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2123)))
+# The RC-505 ships with Track:Loop Sync ON, so a fresh CindyLooper starts synced.
+Check "Loop sync attivo di default" ([W2]::GetCheck([W2]::GetDlgItem($h, 2124)) -eq 1) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2124)))
+Check "misura ch1 attiva col sync" ([W2]::Enabled([W2]::GetDlgItem($h, 2020))) ("enabled=" + [W2]::Enabled([W2]::GetDlgItem($h, 2020)))
 
 # The parameters belong to one channel: switch the selector to 2 and set all four
 # there, then go back to 1 and confirm it was left alone.
@@ -185,8 +188,14 @@ Pick "ch2 Arresto FINE LOOP" 2121 "FINE LOOP"
 Start-Sleep -Milliseconds 250
 [W2]::Click([W2]::GetDlgItem($h, 2123))      # One shot
 Start-Sleep -Milliseconds 250
+[W2]::Click([W2]::GetDlgItem($h, 2124))      # Loop sync off
+Start-Sleep -Milliseconds 250
 Check "ch2 reverse" ([W2]::GetCheck([W2]::GetDlgItem($h, 2122)) -eq 1) ([W2]::Txt([W2]::GetDlgItem($h, 2122)))
 Check "ch2 one shot" ([W2]::GetCheck([W2]::GetDlgItem($h, 2123)) -eq 1) ([W2]::Txt([W2]::GetDlgItem($h, 2123)))
+Check "ch2 sync spento" ([W2]::GetCheck([W2]::GetDlgItem($h, 2124)) -eq 0) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2124)))
+# Track:Measure esiste solo con Loop Sync ON: la cella della pista si grigia.
+Check "misura ch2 spenta col sync" (-not [W2]::Enabled([W2]::GetDlgItem($h, 2021))) ("enabled=" + [W2]::Enabled([W2]::GetDlgItem($h, 2021)))
+Check "misura ch3 non toccata" ([W2]::Enabled([W2]::GetDlgItem($h, 2022))) ("enabled=" + [W2]::Enabled([W2]::GetDlgItem($h, 2022)))
 
 [W2]::Click([W2]::GetDlgItem($h, 2080))      # back to channel 1
 Start-Sleep -Milliseconds 300
@@ -194,6 +203,8 @@ Check "ch1 Partenza intatta" ((SelText1 $h 2120) -eq 'IMMEDIATA') (SelText1 $h 2
 Check "ch1 Arresto intatto" ((SelText1 $h 2121) -eq 'IMMEDIATO') (SelText1 $h 2121)
 Check "ch1 Reverse intatto" ([W2]::GetCheck([W2]::GetDlgItem($h, 2122)) -eq 0) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2122)))
 Check "ch1 One shot intatto" ([W2]::GetCheck([W2]::GetDlgItem($h, 2123)) -eq 0) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2123)))
+Check "ch1 Loop sync intatto" ([W2]::GetCheck([W2]::GetDlgItem($h, 2124)) -eq 1) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2124)))
+Check "misura ch1 di nuovo attiva" ([W2]::Enabled([W2]::GetDlgItem($h, 2020))) ("enabled=" + [W2]::Enabled([W2]::GetDlgItem($h, 2020)))
 [W2]::Click([W2]::GetDlgItem($h, 2061))      # ch2 fuori da TUTTI
 Start-Sleep -Milliseconds 300
 Check "ch2 esclusa da TUTTI" ([W2]::GetCheck([W2]::GetDlgItem($h, 2061)) -eq 0) ([W2]::Txt([W2]::GetDlgItem($h, 2061)))
@@ -310,6 +321,8 @@ Check "Partenza ripristinata" ((SelText1 $h2 2120) -eq 'FADE IN') (SelText1 $h2 
 Check "Arresto ripristinato" ((SelText1 $h2 2121) -eq 'FINE LOOP') (SelText1 $h2 2121)
 Check "Reverse ripristinato" ([W2]::GetCheck([W2]::GetDlgItem($h2, 2122)) -eq 1) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h2, 2122)))
 Check "One shot ripristinato" ([W2]::GetCheck([W2]::GetDlgItem($h2, 2123)) -eq 1) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h2, 2123)))
+Check "Loop sync ripristinato" ([W2]::GetCheck([W2]::GetDlgItem($h2, 2124)) -eq 0) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h2, 2124)))
+Check "misura ch2 ancora spenta" (-not [W2]::Enabled([W2]::GetDlgItem($h2, 2021))) ("enabled=" + [W2]::Enabled([W2]::GetDlgItem($h2, 2021)))
 Check "display ripristinato" (([W2]::Txt([W2]::GetDlgItem($h2, 1010))) -match 'one shot su(l|i) canal(e|i) 2') (([W2]::Txt([W2]::GetDlgItem($h2, 1010))) -replace "`r`n", " || ")
 Write-Output ("readout dopo il riavvio: " + [W2]::Txt([W2]::GetDlgItem($h2, 1010)))
 

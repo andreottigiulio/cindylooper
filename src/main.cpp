@@ -101,6 +101,7 @@ enum : int {
   IDC_CMB_STOPMODE     = 2121,   // Track:StopMode of the selected channel
   IDC_CHK_REVERSE      = 2122,   // Track:Reverse of the selected channel
   IDC_CHK_ONESHOT      = 2123,   // Track:One-Shot of the selected channel
+  IDC_CHK_LOOPSYNC     = 2124,   // Track:Loop Sync of the selected channel
 
   // One control block per mixer channel index (base + channel).
   IDC_CH_REC_BASE    = 3000,
@@ -162,7 +163,7 @@ constexpr size_t kMaxHistoryBytes  = 64u * 1024u * 1024u;
 // The session tempo belongs to the looper, not to the audio driver, so its
 // panel lives on the main window between the status line and the mixer.
 constexpr int    kTimingTop        = 150;
-constexpr int    kTimingHeight     = 354;
+constexpr int    kTimingHeight     = 398;
 constexpr int    kTimingLeft       = 18;    // first column of the panel
 constexpr int    kTimingPitch      = 96;    // four channel slots per grid row
 constexpr int    kTimingSlotWidth  = 88;    // wide enough for AUTO/FREE/32
@@ -363,8 +364,18 @@ struct MixerChannel {
   std::atomic<int>      takeVersion{0};   // 1 after the first take, +1 per take
   // RC-505 "Measure" of the track: kMeasureAuto follows the session, kMeasureFree
   // records as long as the player wants, 1..32 closes the take by itself after
-  // that many measures. UI writes it between takes.
-  std::atomic<int>      measure{kMeasureAuto};
+  // that many measures. The unit ships with FREE, and the manual only offers the
+  // parameter while Loop Sync is ON, so a synced track is the one that reads it.
+  std::atomic<int>      measure{kMeasureFree};
+  // RC-505 Track:Loop Sync, ON by default like the unit. With ON the phrase is
+  // bound to the session Loop Length: the take is closed on it and playback wraps
+  // there, so every synced track repeats the first one's duration and stays in
+  // phase with it. With OFF the track keeps exactly what it played.
+  std::atomic<int>      loopSync{1};
+  // The length the phrase had before Loop Sync closed it on the Loop Length.
+  // With the sync turned off again the track goes back to looping at the length
+  // of its own phrase, which is what the manual says OFF means.
+  std::atomic<unsigned> phraseFrames{0};
   // RC-505 Track:StartMode (0 = IMMEDIATE, 1 = FADE IN) and Play:All Start
   // (1 = the [ALL START/STOP] button plays this track). Both are per track and
   // live in the phrase memory on the unit; here they are saved in [Timing].
@@ -543,17 +554,19 @@ ClickState g_click;
 
 // Measure setting of each channel slot, kept even while the strip does not
 // exist yet, so a channel added after a restart recovers its own value.
-// 0 means "never set" and behaves as AUTO.
+// 0 means "never set" and behaves as FREE, the factory default of the unit.
 int g_measurePref[kMaxMixerChannels] = {};
 
 // Same for the two group-start settings, so a strip added after a restart
 // recovers the values saved for its slot.
 int g_startPref[kMaxMixerChannels] = {};
 int g_allStartPref[kMaxMixerChannels] = {};
-// StopMode / Reverse / One-Shot of each slot, same reason.
+// StopMode / Reverse / One-Shot / Loop Sync of each slot, same reason. Loop Sync
+// has an ON default, so the slot array is pre-filled instead of using 0.
 int g_stopPref[kMaxMixerChannels] = {};
 int g_reversePref[kMaxMixerChannels] = {};
 int g_oneShotPref[kMaxMixerChannels] = {};
+int g_loopSyncPref[kMaxMixerChannels] = { 1, 1, 1, 1, 1, 1, 1, 1 };
 // Which channel the per-track block of the panel edits. UI thread only.
 int g_trackTab = 0;
 // Play:Fade Time, in measures (the unit offers 1..64; the useful range for a
@@ -695,6 +708,10 @@ unsigned TakeFrameLimit(const MixerChannel& ch, double rate);
 void CancelPendingStart(MixerChannel& ch);
 void StartChannelMode(MixerChannel& ch, int mode, bool recording);
 void QuantizeTakeEnd(MixerChannel& ch);
+// Loop Sync: bind a recorded phrase to the session Loop Length.
+void SnapToLoopLength(MixerChannel& ch);
+// Track:Loop Sync of one track, with the phrase it already holds.
+void SetTrackLoopSync(MixerChannel& ch, int sync);
 void UpdateChannelStrip(int idx);
 void UpdateChannelStrips();
 void UpdateLoopInfo();
@@ -841,7 +858,7 @@ void SaveTimingSettings()
   for (int i = 0; i < kMaxMixerChannels; ++i) {
     char key[24];
     std::sprintf(key, "Channel%dMeasures", i + 1);
-    std::sprintf(value, "%d", g_measurePref[i] ? g_measurePref[i] : kMeasureAuto);
+    std::sprintf(value, "%d", g_measurePref[i] ? g_measurePref[i] : kMeasureFree);
     WritePrivateProfileStringA(kIniSectionTiming, key, value, g_iniPath);
   }
 
@@ -854,6 +871,7 @@ void SaveTimingSettings()
     g_stopPref[i] = ch.stopMode.load(std::memory_order_relaxed);
     g_reversePref[i] = ch.reverse.load(std::memory_order_relaxed);
     g_oneShotPref[i] = ch.oneShot.load(std::memory_order_relaxed);
+    g_loopSyncPref[i] = ch.loopSync.load(std::memory_order_relaxed);
   }
   for (int i = 0; i < kMaxMixerChannels; ++i) {
     char key[24];
@@ -871,6 +889,9 @@ void SaveTimingSettings()
     WritePrivateProfileStringA(kIniSectionTiming, key, value, g_iniPath);
     std::sprintf(key, "Channel%dOneShot", i + 1);
     std::sprintf(value, "%d", g_oneShotPref[i]);
+    WritePrivateProfileStringA(kIniSectionTiming, key, value, g_iniPath);
+    std::sprintf(key, "Channel%dLoopSync", i + 1);
+    std::sprintf(value, "%d", g_loopSyncPref[i]);
     WritePrivateProfileStringA(kIniSectionTiming, key, value, g_iniPath);
   }
 }
@@ -916,7 +937,7 @@ void LoadTimingSettings()
     char key[24];
     std::sprintf(key, "Channel%dMeasures", i + 1);
     char value[16];
-    GetPrivateProfileStringA(kIniSectionTiming, key, "-2", value, sizeof(value), g_iniPath);
+    GetPrivateProfileStringA(kIniSectionTiming, key, "-1", value, sizeof(value), g_iniPath);
     const int m = std::atoi(value);
     if (m != kMeasureAuto && m != kMeasureFree && !(m >= 1 && m <= kMaxGridMeasures)) continue;
     g_measurePref[i] = m;
@@ -961,6 +982,13 @@ void LoadTimingSettings()
     const int shot = std::atoi(value) ? 1 : 0;
     g_oneShotPref[i] = shot;
     if (i < channels) g_mixer.ch[i].oneShot.store(shot, std::memory_order_relaxed);
+
+    // ON is the factory state of the unit, so a missing key keeps the sync on.
+    std::sprintf(key, "Channel%dLoopSync", i + 1);
+    GetPrivateProfileStringA(kIniSectionTiming, key, "1", value, sizeof(value), g_iniPath);
+    const int sync = std::atoi(value) ? 1 : 0;
+    g_loopSyncPref[i] = sync;
+    if (i < channels) g_mixer.ch[i].loopSync.store(sync, std::memory_order_relaxed);
   }
   RecomputeSessionGrid();
 }
@@ -1164,8 +1192,8 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
     modes[c] = g_mixer.ch[c].mode.load(std::memory_order_acquire);
 
   // Recording pass: append the input to channels recording a fresh loop. Once
-  // the session grid exists a recording stops on it, so no loop can end up
-  // longer than the first one; nothing is ever cut from what was recorded.
+  // the session grid exists an AUTO recording stops on it, and a synced FREE
+  // take is closed on it by SnapToLoopLength when the player stops it.
   for (int c = 0; c < n; ++c) {
     if (modes[c] != static_cast<int>(LooperMode::REC)) continue;
     MixerChannel& ch = g_mixer.ch[c];
@@ -1785,8 +1813,8 @@ void CreateTimingPanel(HWND h)
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
              col3, ctlB, 96, 200, IDC_CMB_CIN_PLAY);
 
-  AddControl(h, "STATIC", "Misure per canale (AUTO/FREE/1-32):",
-             SS_LEFT, col1, labelC, 250, 14, 0);
+  AddControl(h, "STATIC", "Misure per canale (AUTO/FREE/1-32, con Loop sync):",
+             SS_LEFT, col1, labelC, 330, 14, 0);
   for (int i = 0; i < kMaxMixerChannels; ++i) {
     const int x = col1 + (i % 4) * kTimingPitch;
     const int ctl = (i < 4) ? ctlC1 : ctlC2;
@@ -1819,6 +1847,9 @@ void CreateTimingPanel(HWND h)
   // picks the channel and the settings below are ordinary labelled controls.
   const int labelE = kTimingTop + 262, ctlE = kTimingTop + 278;
   const int labelF = kTimingTop + 306, ctlF = kTimingTop + 322;
+  // The three ON/OFF track settings share the last row: they are the same kind
+  // of choice, and the two combos above need the full width to stay readable.
+  const int ctlG = kTimingTop + 366;
   AddControl(h, "STATIC", "Parametri del canale:", SS_LEFT, col1, labelE, 200, 14, 0);
   for (int i = 0; i < kMaxMixerChannels; ++i) {
     const int x = col1 + i * kGroupPitch;
@@ -1837,10 +1868,12 @@ void CreateTimingPanel(HWND h)
   AddControl(h, "STATIC", "Arresto:", SS_LEFT, 118, labelF, 112, 14, 0);
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
              118, ctlF, 112, 200, IDC_CMB_STOPMODE);
+  AddControl(h, "BUTTON", "Loop sync", BS_AUTOCHECKBOX | WS_TABSTOP,
+             col1, ctlG, 86, 20, IDC_CHK_LOOPSYNC);
   AddControl(h, "BUTTON", "Reverse", BS_AUTOCHECKBOX | WS_TABSTOP,
-             240, ctlF - 1, 70, 20, IDC_CHK_REVERSE);
+             112, ctlG, 74, 20, IDC_CHK_REVERSE);
   AddControl(h, "BUTTON", "One shot", BS_AUTOCHECKBOX | WS_TABSTOP,
-             314, ctlF - 1, 78, 20, IDC_CHK_ONESHOT);
+             194, ctlG, 84, 20, IDC_CHK_ONESHOT);
 }
 
 // WS_CLIPCHILDREN keeps the parent from wiping the controls, but hiding a slot
@@ -1891,6 +1924,9 @@ void RefreshTimingControls()
     }
     if (i >= channels) continue;
     FillChannelMeasureCombo(cmb, i);
+    // Track:Measure only exists while that track is synced to the loop length,
+    // so the cell of an unsynced track is greyed out rather than misleading.
+    EnableWindow(cmb, g_mixer.ch[i].loopSync.load(std::memory_order_relaxed) ? TRUE : FALSE);
     // "All Start" of the track, and which track the block below edits.
     SendMessageA(chk, BM_SETCHECK,
                  g_mixer.ch[i].allStart.load(std::memory_order_relaxed)
@@ -1901,6 +1937,9 @@ void RefreshTimingControls()
   MixerChannel& sel = g_mixer.ch[g_trackTab];
   FillStartModeCombo(GetDlgItem(g_main, IDC_CMB_STARTMODE));
   FillStopModeCombo(GetDlgItem(g_main, IDC_CMB_STOPMODE));
+  SendMessageA(GetDlgItem(g_main, IDC_CHK_LOOPSYNC), BM_SETCHECK,
+               sel.loopSync.load(std::memory_order_relaxed) ? BST_CHECKED
+                                                            : BST_UNCHECKED, 0);
   SendMessageA(GetDlgItem(g_main, IDC_CHK_REVERSE), BM_SETCHECK,
                sel.reverse.load(std::memory_order_relaxed) ? BST_CHECKED
                                                            : BST_UNCHECKED, 0);
@@ -1909,6 +1948,7 @@ void RefreshTimingControls()
                                                            : BST_UNCHECKED, 0);
   EnableWindow(GetDlgItem(g_main, IDC_CMB_STARTMODE), channels > 0);
   EnableWindow(GetDlgItem(g_main, IDC_CMB_STOPMODE), channels > 0);
+  EnableWindow(GetDlgItem(g_main, IDC_CHK_LOOPSYNC), channels > 0);
   EnableWindow(GetDlgItem(g_main, IDC_CHK_REVERSE), channels > 0);
   EnableWindow(GetDlgItem(g_main, IDC_CHK_ONESHOT), channels > 0);
   g_timingUiSyncInProgress = false;
@@ -2213,7 +2253,8 @@ void ApplyTimingFromMain(HWND h)
     }
   }
 
-  // Track:StartMode / StopMode / Reverse / One-Shot of the selected channel.
+  // Track:Loop Sync / Reverse / One-Shot and the start/stop modes of the
+  // selected channel.
   if (channelCount > 0) {
     MixerChannel& ch = g_mixer.ch[g_trackTab];
     const int start = static_cast<int>(
@@ -2230,6 +2271,18 @@ void ApplyTimingFromMain(HWND h)
     if (stop != ch.stopMode.load(std::memory_order_relaxed)) {
       ch.stopMode.store(stop, std::memory_order_relaxed);
       g_stopPref[g_trackTab] = stop;
+      timingChanged = true;
+    }
+    const int sync = SendMessageA(GetDlgItem(h, IDC_CHK_LOOPSYNC), BM_GETCHECK, 0, 0)
+                         == BST_CHECKED ? 1 : 0;
+    if (sync != ch.loopSync.load(std::memory_order_relaxed)) {
+      g_loopSyncPref[g_trackTab] = sync;
+      // Syncing a phrase already in the buffer brings it to the Loop Length on
+      // the spot; releasing it gives back the length the player had reached,
+      // which is what the track loops at with the sync off.
+      SetTrackLoopSync(ch, sync);
+      // Measure only means something to a synced track: the cell follows.
+      EnableWindow(GetDlgItem(h, IDC_CMB_MEASURE_BASE + g_trackTab), sync ? TRUE : FALSE);
       timingChanged = true;
     }
     const int rev = SendMessageA(GetDlgItem(h, IDC_CHK_REVERSE), BM_GETCHECK, 0, 0)
@@ -2809,7 +2862,7 @@ void CreateChannelControls(int idx)
   const int y = kStripTop + idx * kRowHeight;
   const int x = kStripLeft;
   // A fresh strip recovers the measure setting saved for its slot.
-  g_mixer.ch[idx].measure.store(g_measurePref[idx] ? g_measurePref[idx] : kMeasureAuto,
+  g_mixer.ch[idx].measure.store(g_measurePref[idx] ? g_measurePref[idx] : kMeasureFree,
                                 std::memory_order_relaxed);
   g_mixer.ch[idx].startMode.store(g_startPref[idx] ? kStartFadeIn : kStartImmediate,
                                   std::memory_order_relaxed);
@@ -2817,6 +2870,7 @@ void CreateChannelControls(int idx)
   g_mixer.ch[idx].stopMode.store(g_stopPref[idx], std::memory_order_relaxed);
   g_mixer.ch[idx].reverse.store(g_reversePref[idx] ? 1 : 0, std::memory_order_relaxed);
   g_mixer.ch[idx].oneShot.store(g_oneShotPref[idx] ? 1 : 0, std::memory_order_relaxed);
+  g_mixer.ch[idx].loopSync.store(g_loopSyncPref[idx] ? 1 : 0, std::memory_order_relaxed);
   g_mixer.ch[idx].stopAt.store(0, std::memory_order_relaxed);
   g_mixer.ch[idx].fadingOut.store(0, std::memory_order_relaxed);
   g_mixer.ch[idx].playFade.store(kUnity, std::memory_order_relaxed);
@@ -2909,6 +2963,7 @@ void EndOtherTakes(int keep)
       QuantizeTakeEnd(ch);
       ClaimLoopGrid(ch.length.load(std::memory_order_relaxed),
                     ch.recordRate.load(std::memory_order_relaxed));
+      SnapToLoopLength(ch);
       ch.recLimitFrames.store(0, std::memory_order_relaxed);
       ch.playPos.store(0, std::memory_order_relaxed);
       ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
@@ -3008,6 +3063,9 @@ void StepHistory(MixerChannel& ch, std::vector<TakeState>& from,
   ch.length.store(next.len, std::memory_order_relaxed);
   ch.recordRate.store(next.rate, std::memory_order_relaxed);
   ch.takeVersion.store(next.version, std::memory_order_relaxed);
+  // The state that comes back has its own length: nothing is waiting to be
+  // un-snapped.
+  ch.phraseFrames.store(0, std::memory_order_relaxed);
 }
 
 // With no loop left anywhere the session has no timing: the next recording
@@ -3199,7 +3257,9 @@ void StartChannelMode(MixerChannel& ch, int mode, bool recording)
 // with silence: the frames after what was recorded are stale buffer content.
 void QuantizeTakeEnd(MixerChannel& ch)
 {
-  // FREE is the channel that keeps exactly what was played, grid aside.
+  // A track outside the loop grid keeps exactly what was played. So does FREE,
+  // which is the channel that records without a length to fit.
+  if (!ch.loopSync.load(std::memory_order_relaxed)) return;
   if (ch.measure.load(std::memory_order_relaxed) == kMeasureFree) return;
   const double mf = SessionMeasureFrames(SessionRate());
   if (mf <= 0.0) return;
@@ -3218,6 +3278,65 @@ void QuantizeTakeEnd(MixerChannel& ch)
   ch.recordPos.store(snapped, std::memory_order_relaxed);
 }
 
+// Track:Loop Sync ON binds the phrase to the session Loop Length: what was
+// recorded is closed there, padded with silence when shorter and cut when
+// longer, so every synced track repeats the first loop's duration and stays in
+// phase with it. Sync OFF leaves the take exactly as played.
+void SnapToLoopLength(MixerChannel& ch)
+{
+  if (!ch.loopSync.load(std::memory_order_relaxed)) return;
+  const unsigned len = ch.length.load(std::memory_order_relaxed);
+  unsigned grid = g_loopFrames.load(std::memory_order_relaxed);
+  if (len == 0 || grid == 0) return;
+
+  // The grid counts frames of the rate it was claimed on. A take recorded after
+  // the sample rate changed has to reach the same duration, not the same frames.
+  const double rate = ch.recordRate.load(std::memory_order_relaxed);
+  const double gridRate = g_loopRate.load(std::memory_order_relaxed);
+  if (rate > 0.0 && gridRate > 0.0 && rate != gridRate)
+    grid = static_cast<unsigned>(std::llround(grid * (rate / gridRate)));
+  const unsigned maxFrames = ch.maxFrames.load(std::memory_order_relaxed);
+  if (grid > maxFrames) grid = maxFrames;
+  if (grid == 0 || grid == len) return;
+
+  float* data = ch.data.load(std::memory_order_acquire);
+  if (!data) return;
+  // The pad is written before the new end is published: the callback only reads
+  // up to length, so it never sees the stale frames the buffer still holds.
+  if (grid > len)
+    std::memset(data + len, 0, static_cast<size_t>(grid - len) * sizeof(float));
+  // What the player actually played stays remembered: switching the sync off
+  // gives the phrase its own length back, the frames past the cut are untouched.
+  ch.phraseFrames.store(len, std::memory_order_relaxed);
+  ch.length.store(grid, std::memory_order_release);
+  ch.recordPos.store(grid, std::memory_order_relaxed);
+  // A phrase cut below the position playback had reached starts over, which is
+  // where the synced loop begins anyway.
+  if (ch.playPos.load(std::memory_order_relaxed) >= grid)
+    ch.playPos.store(0, std::memory_order_relaxed);
+}
+
+// Turns Track:Loop Sync on or off for a track that may already hold a phrase.
+// ON closes the phrase on the Loop Length; OFF returns to the length it had
+// before that snap, because with the sync off the track loops at its own length.
+void SetTrackLoopSync(MixerChannel& ch, int sync)
+{
+  ch.loopSync.store(sync, std::memory_order_relaxed);
+  if (sync) {
+    SnapToLoopLength(ch);
+    return;
+  }
+  const unsigned own = ch.phraseFrames.load(std::memory_order_relaxed);
+  const unsigned maxFrames = ch.maxFrames.load(std::memory_order_relaxed);
+  if (own > ch.length.load(std::memory_order_relaxed) && own <= maxFrames) {
+    ch.length.store(own, std::memory_order_release);
+    ch.recordPos.store(own, std::memory_order_relaxed);
+    if (ch.playPos.load(std::memory_order_relaxed) >= own)
+      ch.playPos.store(0, std::memory_order_relaxed);
+  }
+  ch.phraseFrames.store(0, std::memory_order_relaxed);
+}
+
 // The frame cap a take of this channel stops on: AUTO follows the session grid
 // (0 tells the callback to use it), FREE ignores the grid and stops only on the
 // buffer, and a fixed Measure closes the take after that many bars.
@@ -3225,6 +3344,9 @@ unsigned TakeFrameLimit(const MixerChannel& ch, double rate)
 {
   const int m = ch.measure.load(std::memory_order_relaxed);
   const unsigned cap = ch.maxFrames.load(std::memory_order_relaxed);
+  // With Loop Sync OFF the track has no grid at all, so nothing but the buffer
+  // ends the take: the manual leaves Measure unavailable in that state.
+  if (!ch.loopSync.load(std::memory_order_relaxed)) return cap;
   if (m == kMeasureAuto) return 0;
   if (m == kMeasureFree) return cap;
   const double mf = MeasureFrames(rate, g_tempo.load(std::memory_order_relaxed),
@@ -3249,6 +3371,7 @@ void ChannelRec(int idx)
     QuantizeTakeEnd(ch);
     ClaimLoopGrid(ch.length.load(std::memory_order_relaxed),
                   ch.recordRate.load(std::memory_order_relaxed));
+    SnapToLoopLength(ch);
     ch.recLimitFrames.store(0, std::memory_order_relaxed);
     ch.playPos.store(0, std::memory_order_relaxed);
     ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
@@ -3295,6 +3418,7 @@ void ChannelRec(int idx)
   EndOtherTakes(idx);
   BeginTakeHistory(ch);
   ch.length.store(0, std::memory_order_relaxed);
+  ch.phraseFrames.store(0, std::memory_order_relaxed);
   ch.recordPos.store(0, std::memory_order_relaxed);
   ch.playPos.store(0, std::memory_order_relaxed);
   ch.recordRate.store(sr, std::memory_order_relaxed);
@@ -3347,6 +3471,7 @@ void ChannelStop(int idx)
     QuantizeTakeEnd(ch);
     ClaimLoopGrid(ch.length.load(std::memory_order_relaxed),
                   ch.recordRate.load(std::memory_order_relaxed));
+    SnapToLoopLength(ch);
   }
   ch.recLimitFrames.store(0, std::memory_order_relaxed);
   ch.playFade.store(kUnity, std::memory_order_relaxed);
@@ -3427,6 +3552,7 @@ void ChannelClear(int idx)
   ch.fadeStep.store(0, std::memory_order_relaxed);
   ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_release);
   ch.length.store(0, std::memory_order_relaxed);
+  ch.phraseFrames.store(0, std::memory_order_relaxed);
   ch.recordPos.store(0, std::memory_order_relaxed);
   ch.playPos.store(0, std::memory_order_relaxed);
   ch.recordRate.store(0.0, std::memory_order_relaxed);
@@ -3793,7 +3919,8 @@ void ExportProject(HWND parent)
                  "\"loopSeconds\": %.3f, \"sampleRate\": %.0f, "
                  "\"endOfLoop\": \"%s\", \"measures\": \"%s\", "
                  "\"startMode\": \"%s\", \"stopMode\": \"%s\", "
-                 "\"reverse\": %d, \"oneShot\": %d, \"allStart\": %d, \"file\": %s}",
+                 "\"reverse\": %d, \"oneShot\": %d, \"loopSync\": %d, "
+                 "\"allStart\": %d, \"file\": %s}",
                  channelsJson.empty() ? "" : ",\n",
                  c + 1, c + 1,
                  ch.gain.load(std::memory_order_relaxed),
@@ -3810,6 +3937,7 @@ void ExportProject(HWND parent)
                      : stopMode == kStopLoopEnd ? "loop-end" : "immediate",
                  ch.reverse.load(std::memory_order_relaxed) ? 1 : 0,
                  ch.oneShot.load(std::memory_order_relaxed) ? 1 : 0,
+                 ch.loopSync.load(std::memory_order_relaxed) ? 1 : 0,
                  ch.allStart.load(std::memory_order_relaxed) ? 1 : 0,
                  fileJson);
     channelsJson += entry;
@@ -4000,7 +4128,7 @@ void ResetMixer()
     ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_relaxed);
     ch.gain.store(0.8f, std::memory_order_relaxed);
     ch.mute.store(0, std::memory_order_relaxed);
-    ch.measure.store(kMeasureAuto, std::memory_order_relaxed);
+    ch.measure.store(kMeasureFree, std::memory_order_relaxed);
     ch.recLimitFrames.store(0, std::memory_order_relaxed);
     ch.playFade.store(kUnity, std::memory_order_relaxed);
     ch.fadeStep.store(0, std::memory_order_relaxed);
@@ -4384,12 +4512,15 @@ void ImportProject(HWND parent)
       if (const json::Value* v = entry->Find("endOfLoop"))
         ch.endMode.store(v->Str() == "overdub" ? 1 : 0, std::memory_order_relaxed);
       if (const json::Value* v = entry->Find("measures")) {
-        int m = kMeasureAuto;
+        // A project without the field means the factory state: FREE.
+        int m = kMeasureFree;
         if (v->type == json::Value::Type::Number) {
           const int n = static_cast<int>(v->Num());
           if (n >= 1 && n <= kMaxGridMeasures) m = n;
         } else if (v->Str() == "FREE") {
           m = kMeasureFree;
+        } else if (v->Str() == "AUTO") {
+          m = kMeasureAuto;
         } else {
           const int n = std::atoi(v->Str().c_str());
           if (n >= 1 && n <= kMaxGridMeasures) m = n;
@@ -4424,6 +4555,13 @@ void ImportProject(HWND parent)
         ch.oneShot.store(os, std::memory_order_relaxed);
         g_oneShotPref[i] = os;
         ch.stopAt.store(0, std::memory_order_relaxed);
+      }
+      // Absent in a project written before the parameter existed: the unit's
+      // default, which is what those loops were recorded to follow.
+      if (const json::Value* v = entry->Find("loopSync")) {
+        const int sy = v->Num() != 0.0 ? 1 : 0;
+        ch.loopSync.store(sy, std::memory_order_relaxed);
+        g_loopSyncPref[i] = sy;
       }
     }
 
@@ -5344,7 +5482,8 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       // The per-channel boxes toggle on the click itself.
       if (note == BN_CLICKED &&
           ((id >= IDC_CHK_ALL_BASE && id < IDC_CHK_ALL_BASE + kMaxMixerChannels) ||
-           id == IDC_CHK_REVERSE || id == IDC_CHK_ONESHOT)) {
+           id == IDC_CHK_LOOPSYNC || id == IDC_CHK_REVERSE ||
+           id == IDC_CHK_ONESHOT)) {
         if (!g_timingUiSyncInProgress) ApplyTimingFromMain(h);
         break;
       }
