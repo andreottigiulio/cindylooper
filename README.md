@@ -10,6 +10,44 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 > usabili; il mixer ha ancora funzioni essenziali
 > (vedi [Limiti noti](#limiti-noti)).
 
+## Novità 0.3.4
+
+- **Ogni striscia ha tre comandi, come sul 505**: il pulsante rotondo `▶/●`,
+  il pulsante `STOP` quadrato e la levetta. Via i nove pulsanti `REC`/`PLAY`/
+  `MUTE`/`AZZERA`/`UNDO`/`REDO` per canale: la striscia è una riga da 64 px e
+  la finestra resta 840×717 anche con otto piste.
+- **Il pulsante rotondo fa il ciclo dell'unità**: la prima pressione avvia
+  quello che decide `Azione Rec` (`REC`, `REC e PLAY`, `PLAY`, `DUB`), poi
+  `OVERDUB` e `PLAY` si alternano, e da fermo con una frase registrata riparte
+  in riproduzione. Il colore del LED dice lo stato: rosso reg, giallo dub,
+  verde play.
+- **`STOP` per canale**: la pressione arresta la pista secondo `Arresto`
+  (fade, stop improvviso o fine loop) senza cancellare nulla; una seconda
+  pressione durante l'arresto in coda lo chiude subito. **Tenendolo due
+  secondi la pista si cancella**, come sull'RC-505. Durante l'arresto in attesa
+  il pulsante lampeggia in verde finché la pista non è ferma.
+- **`UNDO`/`REDO` è un selettore armato globale**: il pulsante `UNDO/REDO`
+  sotto l'ultima striscia arma la scelta e i pulsanti rotondi lampeggiano
+  (verde = undo, rosso = redo); la pressione su una pista scala di un take la
+  sua cronologia. La riga alta della striscia continua a dire il take corrente.
+- **`Azione Rec` e `Fine: dub`** sono nel riquadro `Parametri del canale`:
+  il primo è `Rec:Rec Action`, il secondo decide se a fine griglia il take va
+  in riproduzione o continua in overdub.
+- **Tutta la pista si pilota da tastiera**: ogni canale ha una colonna di
+  quattro tasti, dall'alto in basso `cycle / stop / undo / redo` —
+  `1qaz`, `2wsx`, `3edc`, `4rfv`, `5tgb`, `6yhn`, `7ujm`, `8ik,`. Il tasto `+`
+  aggiunge un canale. La ripetizione automatica di un tasto premuto a lungo non
+  ripete il comando, e i tasti di una pista non ancora creata non fanno nulla.
+- **La guida iniziale disegna la tastiera**: sotto i tre passi d'uso c'è la
+  mappa dei tasti disegnata con le righe staggionate come su una tastiera vera,
+  quindi una pista si legge in diagonale. La finestra della guida si allarga da
+  sola se il testo e il disegno non stanno nell'altezza di default, e il
+  pulsante `OK` segue il bordo della finestra.
+- **Test**: la sezione 43 della prova senza interfaccia verifica i 32 tasti,
+  la ripetizione ignorata e i tasti di una pista assente; la sonda con
+  interfaccia controlla la mappa, che ogni striscia esponga il pulsante rotondo
+  e il suo `STOP`, e che il disegno della guida non venga tagliato.
+
 ## Novità 0.3.3
 
 - **Il tempo non sta più nelle Opzioni audio**: BPM e TAP, `Beat`, `Misure del
@@ -290,33 +328,36 @@ obj/                oggetti di build MSVC (ignorata da git)
    produttore. Conferma con `OK`.
 3. `AVVIA` avvia lo streaming, `FERMA` lo interrompe. I parametri si possono cambiare
    solo a stream fermo.
-4. Il mixer parte con un canale. `Aggiungi canale` crea nuove strisce (massimo 8);
-   l'ingresso selezionato viene sempre monitorato in uscita. La riga `Master`
-   sopra i canali ha la levetta che regola il volume dell'intera uscita e il
-   meter del picco del mix.
-5. Ogni striscia ha l'etichetta `Ch N`, la barra del volume, un meter a
-   segmenti (verde/giallo/rosso) che mostra il picco del canale e nove
-   pulsanti su due righe:
-   - `REC` registra un loop nuovo; durante la registrazione diventa `FINE REC` e
-     chiude la registrazione facendo partire il loop.
-   - `PLAY` riproduce il loop registrato (quando il canale è fermo): riparte
-     sempre dal primo campione.
-   - `STOP` ferma registrazione, riproduzione e overdub senza cancellare il loop.
-   - `MUTE` è un interruttore: zittisce il canale sull'uscita senza fermare il
-     loop e senza toccare l'audio registrato.
-   - `OVERDUB` è un interruttore: mentre è attivo il loop continua a suonare e
-     l'ingresso viene sommato nel buffer del loop, così si sovraincide.
-   - `AZZERA` cancella il loop registrato e riporta il canale a fermo.
-   - `UNDO n` / `REDO n`: la cronologia del canale è multilivello. Il numero sul
-     pulsante è il take su cui agisce: `UNDO 3` toglie il take 3 e riporta al 2,
-     `REDO 3` riapplica il take 3 annullato. La casella a destra mostra il take
-     corrente (`Take 3`); il conteggio riparte da `AZZERA`, che cancella anche
-     tutta la cronologia del canale.
-   - `FINE: PLAY` / `FINE: DUB` sceglie l'azione a fine loop: avviare la
-     riproduzione oppure continuare in overdub.
-   I pulsanti non applicabili sono disabilitati (es. `PLAY` e `OVERDUB` senza loop,
-   `UNDO`/`REDO` durante un take). Un solo canale alla volta registra o
-   sovraincide: premere `REC` su un altro canale chiude il take in corso.
+4. Il mixer parte con un canale. `Aggiungi canale` — o il tasto `+` — crea nuove
+   strisce (massimo 8); l'ingresso selezionato viene sempre monitorato in uscita.
+   La riga `Master` sopra i canali ha la levetta che regola il volume dell'intera
+   uscita e il meter del picco del mix.
+5. Ogni striscia ha l'etichetta `Ch N`, una riga di stato (`Registrazione, take 2`,
+   `Arresto alla fine, take 3`, `Traccia vuota`), un meter a segmenti
+   (verde/giallo/rosso) sul picco del canale e tre comandi, gli stessi
+   dell'unità per pista:
+   - Il pulsante rotondo `▶/●`: la prima pressione avvia quello che decide
+     `Azione Rec` (`REC`, `REC e PLAY`, `PLAY`, `DUB`), poi passa da
+     `OVERDUB` a `PLAY` e viceversa; da fermo, con una frase registrata, riparte
+     in riproduzione. Il colore del LED dice la prossima azione: rosso
+     registrazione, giallo sovraincisione, verde riproduzione.
+   - `STOP` ferma la pista secondo `Arresto` (uscita in fade, stop improvviso o
+     fine loop) senza cancellare il loop; durante un arresto in coda una seconda
+     pressione lo chiude subito. **Tenendolo premuto due secondi la pista viene
+     cancellata**, cronologia inclusa, come sull'RC-505.
+   - La levetta regola il livello del canale sull'uscita.
+   Sotto l'ultima striscia ci sono `Aggiungi canale` e `UNDO/REDO`, il selettore
+   armato dell'unità: premuto, fa lampeggiare i pulsanti rotondi delle piste che
+   hanno una storia da scalare (verde = undo, rosso = redo) e la pressione su una
+   pista sposta di un take la sua cronologia. Il take corrente si legge nella riga
+   di stato.
+   Da tastiera ogni pista ha una colonna di quattro tasti, dall'alto in basso
+   `cycle / stop / undo / redo`: `1qaz` per la pista 1, `2wsx` per la 2, `3edc`
+   per la 3 e così fino a `8ik,` per l'8. `+` aggiunge un canale. Un tasto tenuto
+   premuto non ripete il comando, e i tasti di una pista non ancora creata non
+   fanno nulla.
+   Un solo canale alla volta registra o sovraincide: premere il pulsante rotondo
+   su un altro canale chiude il take in corso.
 6. Il tempo della sessione sta nel pannello **Tempo sessione** della finestra
    principale, sopra il mixer: `Tempo` (si può digitare o scegliere nella lista,
    `TAP` calcola il BPM dalle pressioni), `Beat`, e `Misure del loop` (`AUTO` o
@@ -325,7 +366,12 @@ obj/                oggetti di build MSVC (ignorata da git)
    riga); `Quantize` decide se la chiusura di un take va al confine di `MISURA`
    o di `BATTUTA`, e `Count-in REC` / `Count-in PLAY` inseriscono una misura di
    click prima di partire. Le scelte si applicano appena le cambi. Il `Beat`
-   non si può cambiare mentre esiste un loop.
+   non si può cambiare mentre esiste un loop. La riga `Parametri del canale`
+   sceglie la pista su cui lavorano i comandi sotto: `Partenza` e `Arresto`
+   (`Track:Start Mode` / `Stop Mode`), `Azione Rec` (`Rec:Rec Action`, l'ordine
+   che il pulsante rotondo percorre alla prima pressione) e, sulla riga finale,
+   `Loop sync`, `Reverse`, `One shot` e `Fine: dub` (a fine griglia riproduce,
+   oppure resta in overdub).
 7. `Importa progetto` carica una cartella esportata in precedenza e sostituisce
    la sessione attuale (impostazioni audio, canali, volumi e loop); `Esporta
    progetto` salva l'intera sessione in una cartella vuota: `project.json` con
@@ -342,13 +388,13 @@ obj/                oggetti di build MSVC (ignorata da git)
 
 Note d'uso: ingresso e uscita devono stare nello stesso driver; ogni canale è mono e
 registra lo stesso canale di ingresso; il loop dura al massimo 30 secondi alla
-frequenza corrente (buffer allocato al primo `REC`); i formati campione supportati
-sono int16, int24, int32 e float32 LSB. `REC` richiede lo streaming attivo; in
+frequenza corrente (buffer allocato alla prima registrazione); i formati campione supportati
+sono int16, int24, int32 e float32 LSB. Registrare richiede lo streaming attivo; in
 overdub il campione memorizzato viene limitato a ±1 per evitare accumuli fuori scala.
 Il primo loop completato fissa la durata della sessione: gli altri si fermano su
 quella lunghezza (o prima, chiudendoli a mano) e non vengono mai tagliati. Con
 `Misure del loop` fisse, invece, la griglia la decide l'impostazione e resta
-anche dopo `AZZERA`.
+anche dopo aver cancellato la pista (il `STOP` tenuto due secondi).
 
 Chiavi in `cindylooper.ini`:
 
@@ -461,7 +507,8 @@ versione senza questi campi viene importato lo stesso e usa i default.
   differisce da quella della sessione, risamplati (interpolazione lineare) a
   quella corrente. Volume, mute e modo di fine loop (`endOfLoop`) di ogni canale
   vengono ripristinati.
-- I canali importati partono in `STOP`: premere `PLAY` per ascoltarli. Il campo
+- I canali importati partono fermi: premere il pulsante rotondo della pista per
+  ascoltarli. Il campo
   `mode` di `project.json` viene ignorato all'import.
 - Oltre gli 8 canali gli extra vengono ignorati; percorsi che escono dalla
   cartella del progetto e FLAC illeggibili vengono saltati. Il messaggio finale
@@ -542,14 +589,15 @@ glielo si chiede.
   Il meter è un picco (non RMS) su scala dB da -48 dB a 0 dB, aggiornato
   all'intervallo scelto in `Opzioni audio` (default 50 ms), e non c'è meter
   sull'ingresso monitorato.
-- **Loop mono e di durata fissa**: il buffer è allocato al primo `REC` per almeno
+- **Loop mono e di durata fissa**: il buffer è allocato alla prima registrazione per almeno
   30 secondi alla frequenza in uso; cambiare frequenza dopo non ridimensiona i
   buffer già allocati.
 - **Stato non persistito**: canali, volumi, master e loop vivono solo in memoria e si
   perdono alla chiusura; per conservarli si esporta il progetto.
 - **Undo multilivello ma solo in RAM**: la cronologia di ogni canale conserva i
   take con un tetto di 64 MB per canale (oltre si perdono i più vecchi); non
-  sopravvive a `AZZERA` (che la cancella) né alla chiusura del programma.
+  sopravvive alla cancellazione della pista (il `STOP` tenuto due secondi, che la
+  azzera) né alla chiusura del programma.
   Un take in corso non è annullabile: `UNDO`/`REDO` agiscono solo a take chiuso.
 - **Tempo senza display di battute**: il BPM e la durata del loop si vedono, ma
   non c'è un contatore `battuta/misura` durante la riproduzione. Il click del
@@ -557,8 +605,8 @@ glielo si chiede.
   beat), non è un audio dell'RC-505 e il suo livello non è regolabile; il
   count-in dura una sola misura e viene saltato quando qualche canale sta già
   suonando. Non esiste sincronia MIDI né un rhythm pattern. L'overdub è
-  cumulativo: ogni passata aggiunge l'ingresso al loop e si annulla con `UNDO`
-  o `AZZERA`.
+  cumulativo: ogni passata aggiunge l'ingresso al loop e si annulla con il
+  selettore `UNDO/REDO` o cancellando la pista.
 - **Riavvio**: fermando e riavviando lo streaming i canali mantengono il proprio
   stato; una registrazione interrotta da `FERMA` riprende all'avvio successivo.
 - **Aggiornamenti**: il controllo usa l'API GitHub senza token (limite 60
@@ -590,11 +638,13 @@ allocazione e nessun mutex nel callback; lo stato condiviso passa solo da atomic
   ASIO4ALL (pulsante `Installa ASIO4ALL` in `Opzioni audio`) oppure installare il
   driver del produttore. Al termine l'elenco viene riletto da solo; se la
   finestra è chiusa, riaprire `Opzioni audio`.
-- **`REC` risponde "Avvia lo streaming prima di registrare"**: è voluto; i canali
+- **Il pulsante rotondo risponde "Avvia lo streaming prima di registrare"**: è
+  voluto; i canali
   registrano solo a stream attivo.
 - **"Il Beat non si puo cambiare dopo aver registrato un loop"**: come
-  sull'RC-505 il tempo di battuta è bloccato finché esiste un loop; `AZZERA` i
-  canali (o importa un progetto senza loop) e poi cambia il `Beat`.
+  sull'RC-505 il tempo di battuta è bloccato finché esiste un loop; cancella le
+  piste (il `STOP` tenuto due secondi per ciascuna) o importa un progetto senza
+  loop, e poi cambia il `Beat`.
 - **Il take non si chiude sulla misura**: `Quantize` su `REC END` non sposta
   niente, la chiusura resta dove l'hai premuta; scegli `MISURA` o `BATTUTA` nel
   pannello `Tempo sessione`.
@@ -611,8 +661,11 @@ allocazione e nessun mutex nel callback; lo stato condiviso passa solo da atomic
 - **L'import avvisa che il driver del progetto non è stato trovato**: quel
   driver non è installato su questa macchina. Canali e loop vengono caricati lo
   stesso; apri `Opzioni audio`, scegli un driver e conferma, poi premi `AVVIA`.
-- **Un loop importato non si sente**: i canali importati partono in `STOP` e con
-  il volume salvato; premi `PLAY` e controlla la barra del volume.
+- **Un loop importato non si sente**: i canali importati partono fermi e con
+  il volume salvato; premi il pulsante rotondo della pista e controlla la
+  levetta. Se il progetto era stato salvato con il canale mutato (il campo
+  `mute` di `project.json`, che nell'interfaccia non ha più un pulsante `MUTE`),
+  la pista resta muta finché non la cancelli col `STOP` tenuto due secondi.
 
 ## Roadmap
 

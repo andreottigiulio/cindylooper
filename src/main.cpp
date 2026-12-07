@@ -54,6 +54,8 @@ namespace {
 constexpr const char* kAppClass = "CindyLooperMain";
 constexpr const char* kOptClass = "CindyLooperOptions";
 constexpr const char* kMeterClass = "CindyLooperMeter";
+constexpr const char* kBtnClass = "CindyLooperTrackBtn";
+constexpr const char* kStopClass = "CindyLooperStopBtn";
 constexpr const char* kSplashClass = "CindyLooperSplash";
 constexpr const char* kAppTitle = "CindyLooper";
 constexpr const char* kIniSectionAudio = "Audio";
@@ -103,21 +105,24 @@ enum : int {
   IDC_CHK_ONESHOT      = 2123,   // Track:One-Shot of the selected channel
   IDC_CHK_LOOPSYNC     = 2124,   // Track:Loop Sync of the selected channel
 
-  // One control block per mixer channel index (base + channel).
-  IDC_CH_REC_BASE    = 3000,
-  IDC_CH_PLAY_BASE   = 3100,
+  // One control block per mixer channel index (base + channel). The strip has
+  // the three controls the unit has per track - the round [play/record] button,
+  // the [stop] button and the volume slider - plus the level meter and the
+  // readout line.
+  IDC_CH_BTN_BASE    = 3000,
+  IDC_CH_STOP_BASE   = 3050,
   IDC_CH_SLIDER_BASE = 3200,
-  IDC_CH_STOP_BASE   = 3300,
-  IDC_CH_OVD_BASE    = 3400,
-  IDC_CH_CLR_BASE    = 3500,
   IDC_CH_METER_BASE  = 3600,
   IDC_MASTER_METER   = 3700,
   IDC_MASTER_SLIDER  = 3701,
-  IDC_CH_MUTE_BASE   = 3800,
-  IDC_CH_END_BASE    = 3900,
-  IDC_CH_UNDO_BASE   = 4000,
-  IDC_CH_REDO_BASE   = 4100,
-  IDC_CH_TAKE_BASE   = 4200,
+  IDC_CH_STATUS_BASE = 4200,
+
+  // The global [UNDO/REDO] armed selector of the unit, next to the strips.
+  IDC_BTN_UNDO_REDO  = 4400,
+  // Rec:Rec Action (the order the track button cycles through) and the
+  // per-track choice of what a take does when it reaches the grid end.
+  IDC_CMB_RECACTION  = 4401,
+  IDC_CHK_ENDMODE    = 4402,
 };
 
 enum class LooperMode { STOPPED, REC, PLAY, OVERDUB };
@@ -148,6 +153,9 @@ constexpr int kStopFadeOut   = 1;
 constexpr int kStopLoopEnd   = 2;
 constexpr int kFadeMeasures[] = { 1, 2, 4, 8 };
 constexpr int kNumFadeMeasures = static_cast<int>(sizeof(kFadeMeasures) / sizeof(kFadeMeasures[0]));
+// Rec:Rec Action, the order the round track button walks through after REC.
+constexpr int kRecActionOverdub = 0;
+constexpr int kRecActionPlay    = 1;
 // Fixed point used by the level ramps: 2^24 keeps a whole gain step in an int.
 constexpr unsigned kUnity = 1u << 24;
 constexpr int    kMaxDrivers  = 64;
@@ -176,8 +184,18 @@ constexpr int    kDisplayTop       = kTimingTop + kTimingHeight + 30;
 constexpr int    kDisplayHeight    = 48;    // three wrapped lines
 constexpr int    kMasterTop        = kDisplayTop + kDisplayHeight + 10;
 constexpr int    kMasterHeight     = 44;
-constexpr int    kRowHeight        = 92;   // two button rows per strip
+constexpr int    kRowHeight        = 64;   // two buttons + one fader per strip
 constexpr int    kRowWidth         = 392;
+constexpr int    kBtnSize          = 36;    // the round [play/record] button
+constexpr int    kStopSize         = 28;     // the square [stop] button
+constexpr int    kBtnLeft          = 8;     // offsets inside a strip
+constexpr int    kBtnTop           = 20;
+constexpr int    kStopLeft         = 52;
+constexpr int    kStopTop          = 24;    // both buttons share the same centre
+constexpr int    kStripTextLeft    = 8;     // the readout line runs over them
+constexpr int    kFaderLeft        = 88;    // the fader starts beside the buttons
+constexpr int    kHoldClearMs      = 2000;  // the unit clears a track held 2 s
+constexpr int    kBlinkMs          = 300;   // the track buttons blink when armed
 constexpr int    kMeterWidth       = 108;
 constexpr int    kMeterHeight      = 14;
 constexpr int    kMeterX           = 236;
@@ -213,17 +231,23 @@ const char* const kSplashSteps[] = {
   "il BPM, il tempo di battuta e la lunghezza del loop; finche' non c'e' un "
   "take dice che le misure si prendono al primo REC.",
 
-  "3.  Ogni pista ha REC (durante la registrazione diventa FINE REC), PLAY, "
-  "STOP, MUTE, OVERDUB per sovraincere, AZZERA per cancellare il take e "
-  "UNDO / REDO per riavvolgere le versioni. FINE: decide come si chiude la "
-  "pista. Aggiungi canale porta il mixer fino a 8 piste.",
+  "3.  Ogni pista ha i due tasti della macchina: quello rotondo passa da "
+  "registrazione (rosso) a sovraincisione (giallo) a riproduzione (verde) e "
+  "su una pista arrestata rimette in riproduzione la frase gia' presa; "
+  "l'altro e' STOP, che arresta la pista come vuole il parametro Arresto e, "
+  "se lo tieni premuto due secondi, cancella la pista. Il disegno qui sotto "
+  "dà i tasti da tastiera: ogni pista ha la sua colonna di quattro chiavi, "
+  "dalla piu' in alto alla piu' in basso. UNDO/REDO sotto le piste arma il "
+  "selettore: i tasti lampeggiano (verde = annulla, rosso = ripristina) e il "
+  "prossimo che premi e' la pista su cui lavorare.",
 
   "4.  Con la griglia AUTO il primo take che chiudi decide la lunghezza del "
   "loop e tutte le piste si allineano a quella misura. Nel pannello Tempo "
   "sessione, sotto AVVIA, fissi il BPM (anche a TAP), il Beat, le misure del "
   "loop, il Quantize, il Count-in e le misure di ogni pista. Nella riga "
   "Parametri del canale scegli 1..8 e imposti per quella pista Partenza, "
-  "Arresto, Reverse e One shot: sotto, il display dice in parole cosa e attivo.",
+  "Arresto, Loop sync, Reverse, One shot e Fine: dub; Azione Rec decide "
+  "l'ordine del tasto rotondo. Sotto, il display dice in parole cosa e attivo.",
 
   "5.  Esporta progetto salva audio e impostazioni in un unico file, Importa "
   "progetto rimette giu' tutto. Il pulsante [?] in alto a destra riapre "
@@ -235,6 +259,16 @@ constexpr int kSplashStepCount = static_cast<int>(sizeof(kSplashSteps) / sizeof(
 const char* const kSplashNoteBody =
   "Base looping in stile RC-505: tempo, misure e quantize. Effetti e altre "
   "estensioni nelle prossime versioni.";
+
+// The keyboard map of the guide: one column per track and four rows of keys,
+// so the mapping is a drawing instead of a paragraph of text.
+constexpr int kKeyCellW          = 26;
+constexpr int kKeyCellH          = 20;   // a keycap is wider than it is tall
+constexpr int kKeyGap            = 3;    // between the columns
+constexpr int kKeyRowGap         = 6;    // between the rows
+constexpr int kKeyLabelW         = 96;   // the row names on the left
+constexpr int kKeyGridX          = kSplashTextL + kKeyLabelW;
+constexpr int kSplashKeysHeight  = 158;  // title, headers, four rows, note
 
 // ---------------------------------------------------- ASIOSampleRate shim
 // With IEEE754_64FLOAT defined, ASIOSampleRate is a simple typedef to double.
@@ -416,16 +450,14 @@ struct MixerChannel {
   HWND label = nullptr;
   HWND slider = nullptr;
   HWND meter = nullptr;
-  HWND rec = nullptr;
-  HWND play = nullptr;
+  HWND btn = nullptr;
   HWND stop = nullptr;
-  HWND muteBtn = nullptr;
-  HWND overdub = nullptr;
-  HWND clear = nullptr;
-  HWND undo = nullptr;
-  HWND redo = nullptr;
-  HWND endBtn = nullptr;
-  HWND takeLabel = nullptr;
+  HWND status = nullptr;
+  // The colour the round button paints with, and the blink of the armed
+  // [UNDO/REDO] selector or of a track waiting for its stop. Both are
+  // recomputed by UpdateChannelStrip.
+  int led = 0;      // 0 spento, 1 rosso, 2 giallo, 3 verde
+  int blink = 0;    // 0 nessuna, 1 verde (undo), 2 rosso (redo), 3 verde (arresto)
 };
 
 struct MixerState {
@@ -569,6 +601,14 @@ int g_oneShotPref[kMaxMixerChannels] = {};
 int g_loopSyncPref[kMaxMixerChannels] = { 1, 1, 1, 1, 1, 1, 1, 1 };
 // Which channel the per-track block of the panel edits. UI thread only.
 int g_trackTab = 0;
+// Rec:Rec Action, the order the round track button walks through: 0 =
+// registrazione -> sovraincisione -> riproduzione (what the unit ships with),
+// 1 = registrazione -> riproduzione -> sovraincisione.
+std::atomic<int> g_recAction{kRecActionOverdub};
+// The [UNDO/REDO] selector of the unit is armed: while it is on, the track
+// buttons blink and pressing one applies undo or redo to that track.
+int g_undoArm = 0;
+int g_blinkOn = 0;
 // Play:Fade Time, in measures (the unit offers 1..64; the useful range for a
 // loop station fit in these four steps).
 std::atomic<int> g_fadeMeasures{1};
@@ -851,6 +891,8 @@ void SaveTimingSettings()
   WritePrivateProfileStringA(kIniSectionTiming, "CountInRec", value, g_iniPath);
   std::sprintf(value, "%d", g_countInPlay.load(std::memory_order_relaxed));
   WritePrivateProfileStringA(kIniSectionTiming, "CountInPlay", value, g_iniPath);
+  std::sprintf(value, "%d", g_recAction.load(std::memory_order_relaxed));
+  WritePrivateProfileStringA(kIniSectionTiming, "RecAction", value, g_iniPath);
 
   const int channels = g_mixer.count.load(std::memory_order_acquire);
   for (int i = 0; i < channels && i < kMaxMixerChannels; ++i)
@@ -931,6 +973,10 @@ void LoadTimingSettings()
     g_quantize.store(1);
   g_countInRec.store(GetPrivateProfileIntA(kIniSectionTiming, "CountInRec", 0, g_iniPath) ? 1 : 0);
   g_countInPlay.store(GetPrivateProfileIntA(kIniSectionTiming, "CountInPlay", 0, g_iniPath) ? 1 : 0);
+  g_recAction.store(GetPrivateProfileIntA(kIniSectionTiming, "RecAction", kRecActionOverdub,
+                                          g_iniPath) == kRecActionPlay
+                        ? kRecActionPlay
+                        : kRecActionOverdub);
 
   const int channels = g_mixer.count.load(std::memory_order_acquire);
   for (int i = 0; i < kMaxMixerChannels; ++i) {
@@ -1766,6 +1812,18 @@ void FillStopModeCombo(HWND h)
   SelectComboItemByData(h, g_mixer.ch[g_trackTab].stopMode.load(std::memory_order_relaxed));
 }
 
+// Rec:Rec Action, the order the round track button walks through after REC.
+void FillRecActionCombo(HWND h)
+{
+  if (!h) return;
+  SendMessageA(h, CB_RESETCONTENT, 0, 0);
+  LRESULT i = SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("REC > OVERDUB"));
+  SendMessageA(h, CB_SETITEMDATA, i, kRecActionOverdub);
+  i = SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("REC > PLAY"));
+  SendMessageA(h, CB_SETITEMDATA, i, kRecActionPlay);
+  SelectComboItemByData(h, g_recAction.load(std::memory_order_relaxed));
+}
+
 void FillCountInCombo(HWND h, int value)
 {
   SendMessageA(h, CB_RESETCONTENT, 0, 0);
@@ -1868,12 +1926,19 @@ void CreateTimingPanel(HWND h)
   AddControl(h, "STATIC", "Arresto:", SS_LEFT, 118, labelF, 112, 14, 0);
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
              118, ctlF, 112, 200, IDC_CMB_STOPMODE);
+  // Rec:Rec Action, the order the round button of every track walks through.
+  AddControl(h, "STATIC", "Azione Rec:", SS_LEFT, 236, labelF, 160, 14, 0);
+  AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
+             236, ctlF, 160, 160, IDC_CMB_RECACTION);
   AddControl(h, "BUTTON", "Loop sync", BS_AUTOCHECKBOX | WS_TABSTOP,
              col1, ctlG, 86, 20, IDC_CHK_LOOPSYNC);
   AddControl(h, "BUTTON", "Reverse", BS_AUTOCHECKBOX | WS_TABSTOP,
              112, ctlG, 74, 20, IDC_CHK_REVERSE);
   AddControl(h, "BUTTON", "One shot", BS_AUTOCHECKBOX | WS_TABSTOP,
              194, ctlG, 84, 20, IDC_CHK_ONESHOT);
+  // What the take does when it reaches the grid end: play, or keep dubbing.
+  AddControl(h, "BUTTON", "Fine: dub", BS_AUTOCHECKBOX | WS_TABSTOP,
+             286, ctlG, 110, 20, IDC_CHK_ENDMODE);
 }
 
 // WS_CLIPCHILDREN keeps the parent from wiping the controls, but hiding a slot
@@ -1937,6 +2002,10 @@ void RefreshTimingControls()
   MixerChannel& sel = g_mixer.ch[g_trackTab];
   FillStartModeCombo(GetDlgItem(g_main, IDC_CMB_STARTMODE));
   FillStopModeCombo(GetDlgItem(g_main, IDC_CMB_STOPMODE));
+  FillRecActionCombo(GetDlgItem(g_main, IDC_CMB_RECACTION));
+  SendMessageA(GetDlgItem(g_main, IDC_CHK_ENDMODE), BM_SETCHECK,
+               sel.endMode.load(std::memory_order_relaxed) ? BST_CHECKED
+                                                            : BST_UNCHECKED, 0);
   SendMessageA(GetDlgItem(g_main, IDC_CHK_LOOPSYNC), BM_SETCHECK,
                sel.loopSync.load(std::memory_order_relaxed) ? BST_CHECKED
                                                             : BST_UNCHECKED, 0);
@@ -1951,6 +2020,7 @@ void RefreshTimingControls()
   EnableWindow(GetDlgItem(g_main, IDC_CHK_LOOPSYNC), channels > 0);
   EnableWindow(GetDlgItem(g_main, IDC_CHK_REVERSE), channels > 0);
   EnableWindow(GetDlgItem(g_main, IDC_CHK_ONESHOT), channels > 0);
+  EnableWindow(GetDlgItem(g_main, IDC_CHK_ENDMODE), channels > 0);
   g_timingUiSyncInProgress = false;
 }
 
@@ -2240,6 +2310,15 @@ void ApplyTimingFromMain(HWND h)
     timingChanged = true;
   }
 
+  // Rec:Rec Action, the order the round track button walks through.
+  const int action = static_cast<int>(
+      SelectedComboData(GetDlgItem(h, IDC_CMB_RECACTION),
+                        g_recAction.load(std::memory_order_relaxed)));
+  if (action != g_recAction.load(std::memory_order_relaxed)) {
+    g_recAction.store(action, std::memory_order_relaxed);
+    timingChanged = true;
+  }
+
   // Play:All Start, one box per channel.
   for (int i = 0; i < channelCount; ++i) {
     HWND chk = GetDlgItem(h, IDC_CHK_ALL_BASE + i);
@@ -2310,6 +2389,12 @@ void ApplyTimingFromMain(HWND h)
         ArmPhraseEnd(ch);
       else if (!shot)
         ch.stopAt.store(0, std::memory_order_relaxed);
+      timingChanged = true;
+    }
+    const int dub = SendMessageA(GetDlgItem(h, IDC_CHK_ENDMODE), BM_GETCHECK, 0, 0)
+                        == BST_CHECKED ? 1 : 0;
+    if (dub != ch.endMode.load(std::memory_order_relaxed)) {
+      ch.endMode.store(dub, std::memory_order_relaxed);
       timingChanged = true;
     }
   }
@@ -2441,89 +2526,65 @@ void OpenOptions()
 }
 
 // --------------------------------------------------------------- mixer strips
-// Re-syncs one strip: REC label, enabled buttons and overdub toggle state.
+// Writes a strip line only when its text really changed: the refresh runs on
+// every indicator tick and SetWindowText repaints unconditionally.
+void SetTextIfChanged(HWND w, const char* text)
+{
+  if (!w) return;
+  char current[64] = {};
+  GetWindowTextA(w, current, sizeof(current));
+  if (std::strcmp(current, text) != 0) SetWindowTextA(w, text);
+}
+
+// Re-syncs one strip: the colour of the round button, the blink the armed
+// [UNDO/REDO] selector asks for, and the readout line of the track.
 void UpdateChannelStrip(int idx)
 {
   MixerChannel& ch = g_mixer.ch[idx];
   const int mode = ch.mode.load(std::memory_order_acquire);
   const unsigned len = ch.length.load(std::memory_order_relaxed);
   // A take that is waiting on the count-in or on the quantize grid already
-  // reads as in progress, so pressing it again cancels it.
+  // reads as in progress, so pressing the button again cancels it.
   const int pending = ch.pendingMode.load(std::memory_order_acquire);
-  const int shown = (mode == static_cast<int>(LooperMode::STOPPED) && pending >= 0)
-                        ? pending
-                        : mode;
+  const bool waiting = mode == static_cast<int>(LooperMode::STOPPED) && pending >= 0;
+  const int shown = waiting ? pending : mode;
 
-  if (ch.rec) {
-    const char* text = (shown == static_cast<int>(LooperMode::REC)) ? "FINE REC" : "REC";
-    char current[32] = {};
-    GetWindowTextA(ch.rec, current, sizeof(current));
-    if (std::strcmp(current, text) != 0) SetWindowTextA(ch.rec, text);
-  }
-  if (ch.play)
-    // One-Shot keeps the button live during the phrase: pressing it again
-    // retriggers the playback from the first sample.
-    EnableWindow(ch.play,
-                 len > 0 && (shown == static_cast<int>(LooperMode::STOPPED) ||
-                              (ch.oneShot.load(std::memory_order_relaxed) &&
-                               shown == static_cast<int>(LooperMode::PLAY))));
-  if (ch.stop) {
-    EnableWindow(ch.stop, shown != static_cast<int>(LooperMode::STOPPED));
-    // The unit blinks its indicator while a Stop Mode waits for the loop end;
-    // a button can say it in words, and the second press stops on the spot.
-    const char* text = StopPending(ch) ? "STOP ORA" : "STOP";
-    char current[32] = {};
-    GetWindowTextA(ch.stop, current, sizeof(current));
-    if (std::strcmp(current, text) != 0) SetWindowTextA(ch.stop, text);
-  }
-  if (ch.muteBtn)
-    SendMessageA(ch.muteBtn, BM_SETCHECK,
-                 ch.mute.load(std::memory_order_relaxed) ? BST_CHECKED : BST_UNCHECKED, 0);
-  if (ch.overdub) {
-    // No overdub on a reversed phrase or while a Stop Mode is still running out.
-    const bool blocked = ch.reverse.load(std::memory_order_relaxed) || StopPending(ch);
-    EnableWindow(ch.overdub,
-                 len > 0 && !blocked && shown != static_cast<int>(LooperMode::REC));
-    SendMessageA(ch.overdub, BM_SETCHECK,
-                 shown == static_cast<int>(LooperMode::OVERDUB) ? BST_CHECKED : BST_UNCHECKED, 0);
-  }
-  if (ch.clear)
-    EnableWindow(ch.clear, len > 0);
-  if (ch.endBtn) {
-    const char* text = ch.endMode.load(std::memory_order_relaxed) ? "FINE: DUB" : "FINE: PLAY";
-    char current[32] = {};
-    GetWindowTextA(ch.endBtn, current, sizeof(current));
-    if (std::strcmp(current, text) != 0) SetWindowTextA(ch.endBtn, text);
-  }
+  // The LED says what the next press does, in the colours of the legend:
+  // rosso registrazione, giallo sovraincisione, verde riproduzione,
+  // spento arrestato.
+  int led = 0;
+  if (shown == static_cast<int>(LooperMode::REC)) led = 1;
+  else if (shown == static_cast<int>(LooperMode::OVERDUB)) led = 2;
+  else if (shown == static_cast<int>(LooperMode::PLAY)) led = 3;
+
+  // Only a track that is writing has nothing to step through: playing ones do,
+  // exactly like the unit where the selector works while the loop runs.
   const bool writing = shown == static_cast<int>(LooperMode::REC) ||
                        shown == static_cast<int>(LooperMode::OVERDUB);
-  const int version = ch.takeVersion.load(std::memory_order_relaxed);
-  const bool canUndo = !writing && !ch.undoStack.empty();
-  const bool canRedo = !writing && !ch.redoStack.empty();
-  // The number on each button is the take it acts on: UNDO drops the current
-  // take, REDO re-applies the take that was undone.
-  char text[32];
-  if (ch.undo) {
-    EnableWindow(ch.undo, canUndo);
-    std::snprintf(text, sizeof(text), canUndo ? "UNDO %d" : "UNDO", version);
-    char current[32] = {};
-    GetWindowTextA(ch.undo, current, sizeof(current));
-    if (std::strcmp(current, text) != 0) SetWindowTextA(ch.undo, text);
+  int blink = 0;
+  if (g_undoArm && !writing) {
+    if (!ch.undoStack.empty()) blink = 1;
+    else if (!ch.redoStack.empty()) blink = 2;
+  } else if (StopPending(ch)) {
+    // The unit keeps the track LED blinking until the arrest is reached.
+    blink = 3;
   }
-  if (ch.redo) {
-    EnableWindow(ch.redo, canRedo);
-    std::snprintf(text, sizeof(text), canRedo ? "REDO %d" : "REDO",
-                  canRedo ? ch.redoStack.back().version : 0);
-    char current[32] = {};
-    GetWindowTextA(ch.redo, current, sizeof(current));
-    if (std::strcmp(current, text) != 0) SetWindowTextA(ch.redo, text);
+  if (led != ch.led || blink != ch.blink) {
+    ch.led = led;
+    ch.blink = blink;
+    if (ch.btn) InvalidateRect(ch.btn, nullptr, FALSE);
   }
-  if (ch.takeLabel) {
-    std::snprintf(text, sizeof(text), version > 0 ? "Take %d" : "", version);
-    char current[32] = {};
-    GetWindowTextA(ch.takeLabel, current, sizeof(current));
-    if (std::strcmp(current, text) != 0) SetWindowTextA(ch.takeLabel, text);
-  }
+
+  const char* name = "Arrestata";
+  if (led == 1) name = "Registrazione";
+  else if (led == 2) name = "Sovraincisione";
+  else if (led == 3) name = StopPending(ch) ? "Arresto alla fine" : "Riproduzione";
+  char text[64];
+  if (len == 0 && led == 0 && !waiting) std::snprintf(text, sizeof(text), "Traccia vuota");
+  else std::snprintf(text, sizeof(text), "%s%s, take %d", name,
+                     waiting ? " in attesa" : "",
+                     ch.takeVersion.load(std::memory_order_relaxed));
+  SetTextIfChanged(ch.status, text);
 }
 
 void UpdateChannelStrips()
@@ -2697,7 +2758,8 @@ void UpdatePosition()
     if (best > 0.0)
       std::snprintf(part, sizeof(part), "\r\nuna nuova ripresa dura %.2f s", best);
     else
-      std::snprintf(part, sizeof(part), "\r\npremi REC su un canale per iniziare");
+      std::snprintf(part, sizeof(part),
+                    "\r\npremi il tasto di un canale, o il suo numero sulla tastiera");
     AppendReadout(text, sizeof(text), part);
   }
 
@@ -2748,7 +2810,8 @@ int WindowHeightFor(int strips)
   return stripsBottom > kLeftBottom ? stripsBottom : kLeftBottom;
 }
 
-// Repositions the "Aggiungi canale" button and resizes the window for n rows.
+// Repositions the buttons that close the mixer column and resizes the window
+// for n rows.
 void LayoutMainWindow(int n)
 {
   const int addY = kStripTop + n * kRowHeight + 4;
@@ -2758,6 +2821,8 @@ void LayoutMainWindow(int n)
     SetWindowPos(add, nullptr, kStripLeft, addY, 160, 26, SWP_NOZORDER);
     EnableWindow(add, n < kMaxMixerChannels);
   }
+  HWND arm = GetDlgItem(g_main, IDC_BTN_UNDO_REDO);
+  if (arm) SetWindowPos(arm, nullptr, kStripLeft + 168, addY, 160, 26, SWP_NOZORDER);
 
   RECT rc{0, 0, kWinWidth, WindowHeightFor(n)};
   const DWORD style = static_cast<DWORD>(GetWindowLongA(g_main, GWL_STYLE));
@@ -2854,9 +2919,10 @@ void UpdateMeters()
               g_masterMeter);
 }
 
-// Creates one channel strip: label, volume trackbar, transport and take
-// buttons. Two rows keep the nine buttons usable at kRowWidth, and the whole
-// strip lives in the mixer column at x = kStripLeft.
+// Creates one channel strip. The unit has three controls per track - the round
+// [play/record] button, the [stop] button and the volume fader - and this has
+// the same three, plus the level meter and the readout line that stand for what
+// the display shows.
 void CreateChannelControls(int idx)
 {
   const int y = kStripTop + idx * kRowHeight;
@@ -2877,62 +2943,51 @@ void CreateChannelControls(int idx)
   g_mixer.ch[idx].fadeStep.store(0, std::memory_order_relaxed);
 
   g_mixer.ch[idx].frame = AddControl(g_main, "STATIC", "",
-                                     SS_LEFT | WS_BORDER, x, y, kRowWidth, 86, 0);
+                                     SS_LEFT | WS_BORDER, x, y, kRowWidth, 58, 0);
 
   char label[32];
   sprintf(label, "Ch %d", idx + 1);
   g_mixer.ch[idx].label = AddControl(g_main, "STATIC", label, SS_LEFT,
-                                     x + 8, y + 6, 40, 18, 0);
+                                     x + kStripTextLeft, y + 4, 40, 14, 0);
 
+  g_mixer.ch[idx].status = AddControl(g_main, "STATIC", "", SS_LEFT,
+                                      x + kStripTextLeft + 44, y + 4, 176, 14,
+                                      IDC_CH_STATUS_BASE + idx);
+
+  g_mixer.ch[idx].btn = AddControl(g_main, kBtnClass, "", WS_TABSTOP,
+                                   x + kBtnLeft, y + kBtnTop, kBtnSize, kBtnSize,
+                                   IDC_CH_BTN_BASE + idx);
+
+  g_mixer.ch[idx].stop = AddControl(g_main, kStopClass, "", WS_TABSTOP,
+                                    x + kStopLeft, y + kStopTop, kStopSize, kStopSize,
+                                    IDC_CH_STOP_BASE + idx);
+
+  g_meterVal[idx] = 0.0f;
+  g_mixer.ch[idx].meter = AddControl(g_main, kMeterClass, "", 0,
+                                     x + kMeterX, y + 6, kMeterWidth, kMeterHeight,
+                                     IDC_CH_METER_BASE + idx);
+
+  // The fader of the track, beside its two buttons.
+  //
   // The trackbar is created hidden: its first paint happens before the range
   // and position exist, and a strip added to a shown window keeps that
   // thumb-less picture until it is clicked. The master fader never shows the
   // defect because it is built while the window is still hidden.
   HWND slider = AddControl(g_main, "msctls_trackbar32", "",
                            TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-                           x + 52, y + 4, 166, 26, IDC_CH_SLIDER_BASE + idx, false);
+                           x + kFaderLeft, y + 27, kRowWidth - kFaderLeft - 8,
+                           22, IDC_CH_SLIDER_BASE + idx, false);
   SendMessageA(slider, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
   SendMessageA(slider, TBM_SETPOS, TRUE, 80);
   ShowWindow(slider, SW_SHOW);
   g_mixer.ch[idx].slider = slider;
 
-  g_meterVal[idx] = 0.0f;
-  g_mixer.ch[idx].meter = AddControl(g_main, kMeterClass, "", 0,
-                                     x + kMeterX - 10, y + 10, kMeterWidth, kMeterHeight,
-                                     IDC_CH_METER_BASE + idx);
-
-  g_mixer.ch[idx].rec = AddControl(g_main, "BUTTON", "REC",
-                                   BS_PUSHBUTTON | WS_TABSTOP,
-                                   x + 6, y + 34, 60, 24, IDC_CH_REC_BASE + idx);
-  g_mixer.ch[idx].play = AddControl(g_main, "BUTTON", "PLAY",
-                                    BS_PUSHBUTTON | WS_TABSTOP,
-                                    x + 70, y + 34, 48, 24, IDC_CH_PLAY_BASE + idx);
-  g_mixer.ch[idx].stop = AddControl(g_main, "BUTTON", "STOP",
-                                    BS_PUSHBUTTON | WS_TABSTOP,
-                                    x + 122, y + 34, 48, 24, IDC_CH_STOP_BASE + idx);
-  g_mixer.ch[idx].muteBtn = AddControl(g_main, "BUTTON", "MUTE",
-                                       BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
-                                       x + 174, y + 34, 46, 24, IDC_CH_MUTE_BASE + idx);
-  g_mixer.ch[idx].overdub = AddControl(g_main, "BUTTON", "OVERDUB",
-                                        BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
-                                        x + 224, y + 34, 72, 24, IDC_CH_OVD_BASE + idx);
-  g_mixer.ch[idx].clear = AddControl(g_main, "BUTTON", "AZZERA",
-                                     BS_PUSHBUTTON | WS_TABSTOP,
-                                     x + 300, y + 34, 62, 24, IDC_CH_CLR_BASE + idx);
-
-  g_mixer.ch[idx].undo = AddControl(g_main, "BUTTON", "UNDO",
-                                    BS_PUSHBUTTON | WS_TABSTOP,
-                                    x + 6, y + 62, 60, 24, IDC_CH_UNDO_BASE + idx);
-  g_mixer.ch[idx].redo = AddControl(g_main, "BUTTON", "REDO",
-                                    BS_PUSHBUTTON | WS_TABSTOP,
-                                    x + 70, y + 62, 60, 24, IDC_CH_REDO_BASE + idx);
-  g_mixer.ch[idx].endBtn = AddControl(g_main, "BUTTON", "FINE: PLAY",
-                                      BS_PUSHBUTTON | WS_TABSTOP,
-                                      x + 134, y + 62, 118, 24, IDC_CH_END_BASE + idx);
-  g_mixer.ch[idx].takeLabel = AddControl(g_main, "STATIC", "",
-                                         SS_CENTER | WS_BORDER,
-                                         x + 262, y + 62, 100, 24, IDC_CH_TAKE_BASE + idx);
   UpdateChannelStrip(idx);
+  // A strip built under an already visible window inherits the pixels the
+  // frame static painted before its own text existed, so the two text lines
+  // are repainted once the whole strip is there.
+  InvalidateRect(g_mixer.ch[idx].label, nullptr, TRUE);
+  InvalidateRect(g_mixer.ch[idx].status, nullptr, TRUE);
 }
 
 // Publishes a new channel to the audio thread and grows the window.
@@ -3570,17 +3625,6 @@ void ChannelClear(int idx)
   UpdateChannelStrip(idx);
 }
 
-// Silences one channel without stopping its loop or touching the recorded audio.
-void ChannelMute(int idx)
-{
-  const int n = g_mixer.count.load(std::memory_order_acquire);
-  if (idx < 0 || idx >= n) return;
-  MixerChannel& ch = g_mixer.ch[idx];
-  ch.mute.store(ch.mute.load(std::memory_order_relaxed) ? 0 : 1,
-                std::memory_order_release);
-  UpdateChannelStrip(idx);
-}
-
 // Steps one state back through the channel history (multi level).
 void ChannelUndo(int idx)
 {
@@ -3628,16 +3672,290 @@ void ChannelRedo(int idx)
   UpdateChannelStrip(idx);
 }
 
-// Chooses what the channel does when its recording reaches the session grid:
-// start playing (default) or keep overdubbing, like the RC-505 "REC->OVERDUB".
-void ChannelEndMode(int idx)
+// ------------------------------------------------- the round track button
+// The unit puts one round [play/record] button and one fader on every track and
+// does everything else with the global buttons, so the strip does the same.
+
+// The one press of the button walks the modes in the order Rec:Rec Action
+// picked; an arrested track plays its phrase and an empty one records.
+void ChannelCycle(int idx)
 {
   const int n = g_mixer.count.load(std::memory_order_acquire);
   if (idx < 0 || idx >= n) return;
   MixerChannel& ch = g_mixer.ch[idx];
-  ch.endMode.store(ch.endMode.load(std::memory_order_relaxed) ? 0 : 1,
-                   std::memory_order_release);
-  UpdateChannelStrip(idx);
+  const int pending = ch.pendingMode.load(std::memory_order_acquire);
+  // A take still waiting on the count-in or on the quantize grid is dropped by
+  // the same press that would have moved the track to the next mode.
+  if (pending == static_cast<int>(LooperMode::REC)) { ChannelRec(idx); return; }
+  if (pending == static_cast<int>(LooperMode::OVERDUB)) { ChannelOverdub(idx); return; }
+
+  const int mode = ch.mode.load(std::memory_order_acquire);
+  if (mode == static_cast<int>(LooperMode::REC)) {
+    ChannelRec(idx);          // the take closes on the press point and loops
+    if (g_recAction.load(std::memory_order_relaxed) == kRecActionOverdub &&
+        ch.mode.load(std::memory_order_acquire) == static_cast<int>(LooperMode::PLAY))
+      ChannelOverdub(idx);    // registrazione -> sovraincisione
+    return;
+  }
+  if (mode == static_cast<int>(LooperMode::PLAY) ||
+      mode == static_cast<int>(LooperMode::OVERDUB)) {
+    ChannelOverdub(idx);      // the two play modes toggle each other
+    return;
+  }
+  if (ch.length.load(std::memory_order_relaxed) > 0) ChannelPlay(idx);
+  else ChannelRec(idx);
+}
+
+// While [UNDO/REDO] is armed the blinking buttons are the only way into the
+// history: green steps back, red steps forward, a dark one has nothing to do.
+void ApplyArmedHistory(int idx)
+{
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  if (idx < 0 || idx >= n) return;
+  const MixerChannel& ch = g_mixer.ch[idx];
+  if (ch.blink == 1) ChannelUndo(idx);
+  else if (ch.blink == 2) ChannelRedo(idx);
+}
+
+// Repaints every round button, which is how the blink reaches the screen.
+void InvalidateTrackButtons()
+{
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  for (int i = 0; i < n && i < kMaxMixerChannels; ++i)
+    if (g_mixer.ch[i].btn) InvalidateRect(g_mixer.ch[i].btn, nullptr, FALSE);
+}
+
+// The [UNDO/REDO] button of the unit: one press arms the selector, the next
+// one leaves it again.
+void ToggleUndoArm(HWND h)
+{
+  g_undoArm = g_undoArm ? 0 : 1;
+  g_blinkOn = 0;
+  SendMessageA(GetDlgItem(h, IDC_BTN_UNDO_REDO), BM_SETCHECK,
+               g_undoArm ? BST_CHECKED : BST_UNCHECKED, 0);
+  if (g_undoArm) SetTimer(h, 2, kBlinkMs, nullptr);
+  else KillTimer(h, 2);
+  UpdateChannelStrips();
+  InvalidateTrackButtons();
+}
+
+void DisarmUndoRedo()
+{
+  if (!g_undoArm) return;
+  g_undoArm = 0;
+  g_blinkOn = 0;
+  if (g_main) {
+    KillTimer(g_main, 2);
+    HWND b = GetDlgItem(g_main, IDC_BTN_UNDO_REDO);
+    if (b) SendMessageA(b, BM_SETCHECK, BST_UNCHECKED, 0);
+  }
+  UpdateChannelStrips();
+}
+
+// The LED of the button, in the colours the unit prints in its legend:
+// rosso registrazione, giallo sovraincisione, verde riproduzione, spento
+// arrestato.
+COLORREF TrackLedColor(int led)
+{
+  switch (led) {
+    case 1: return RGB(216, 56, 46);
+    case 2: return RGB(236, 172, 44);
+    case 3: return RGB(62, 196, 104);
+    default: return RGB(78, 80, 86);
+  }
+}
+
+LRESULT CALLBACK TrackButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+  const int idx = GetDlgCtrlID(h) - IDC_CH_BTN_BASE;
+  const bool valid = idx >= 0 && idx < kMaxMixerChannels;
+  switch (m) {
+    case WM_ERASEBKGND:
+      return 1;                       // WM_PAINT covers the whole area
+    case WM_LBUTTONDOWN: {
+      if (!valid) return 0;
+      SetCapture(h);
+      // The unit reacts on the press: this button only moves the track to the
+      // next mode, the erase gesture belongs to [stop].
+      if (g_undoArm) ApplyArmedHistory(idx);
+      else ChannelCycle(idx);
+      InvalidateRect(h, nullptr, FALSE);
+      return 0;
+    }
+    case WM_LBUTTONUP:
+      if (GetCapture() == h) ReleaseCapture();
+      InvalidateRect(h, nullptr, FALSE);
+      return 0;
+    case WM_PAINT: {
+      PAINTSTRUCT ps{};
+      HDC dc = BeginPaint(h, &ps);
+      RECT rc{};
+      GetClientRect(h, &rc);
+      FillRect(dc, &rc, static_cast<HBRUSH>(GetSysColorBrush(COLOR_BTNFACE)));
+
+      int led = 0;
+      int blink = 0;
+      if (valid) {
+        led = g_mixer.ch[idx].led;
+        blink = g_mixer.ch[idx].blink;
+      }
+      COLORREF col = TrackLedColor(led);
+      // Green for undo and for a stop still running out, red for redo.
+      if (blink) col = g_blinkOn ? TrackLedColor(blink == 2 ? 1 : 3) : TrackLedColor(0);
+
+      const int d = ((rc.right < rc.bottom ? rc.right : rc.bottom) - 6) & ~1;
+      const int left = (rc.right - d) / 2;
+      const int top = (rc.bottom - d) / 2;
+      HBRUSH body = CreateSolidBrush(col);
+      HPEN ring = CreatePen(PS_SOLID, 1, RGB(30, 31, 35));
+      HGDIOBJ oldBrush = SelectObject(dc, body);
+      HGDIOBJ oldPen = SelectObject(dc, ring);
+      Ellipse(dc, left, top, left + d, top + d);
+
+      // The play/record marking printed on the button of the unit.
+      SelectObject(dc, GetStockObject(NULL_PEN));
+      HBRUSH ink = CreateSolidBrush(RGB(242, 242, 244));
+      SelectObject(dc, ink);
+      const int cx = left + d / 2;
+      const int cy = top + d / 2;
+      const int t = d / 5;
+      POINT tri[3] = { { cx - t, cy - t }, { cx - t, cy + t }, { cx - t / 3, cy } };
+      Polygon(dc, tri, 3);
+      const int r = d / 11;
+      const int dotx = cx + t / 2;
+      Ellipse(dc, dotx - r, cy - r, dotx + r, cy + r);
+
+      SelectObject(dc, oldBrush);
+      SelectObject(dc, oldPen);
+      DeleteObject(ink);
+      DeleteObject(body);
+      DeleteObject(ring);
+      EndPaint(h, &ps);
+      return 0;
+    }
+    case WM_GETDLGCODE:
+      return DLGC_BUTTON;
+    default:
+      return DefWindowProcA(h, m, w, l);
+  }
+}
+
+// The square [stop] button of the track: a press arrests it, following
+// Track:Stop Mode, and holding it for two seconds erases the phrase, which is
+// the gesture the unit prints next to the button.
+LRESULT CALLBACK StopButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+  const int idx = GetDlgCtrlID(h) - IDC_CH_STOP_BASE;
+  const bool valid = idx >= 0 && idx < kMaxMixerChannels;
+  switch (m) {
+    case WM_ERASEBKGND:
+      return 1;                       // WM_PAINT covers the whole area
+    case WM_LBUTTONDOWN: {
+      if (!valid) return 0;
+      SetCapture(h);
+      // The unit reacts on the press, so the track stops here and the erase
+      // gesture only has to survive two seconds with the same finger down.
+      SetTimer(h, 1, kHoldClearMs, nullptr);
+      ChannelStop(idx);
+      InvalidateRect(h, nullptr, FALSE);
+      return 0;
+    }
+    case WM_LBUTTONUP:
+      KillTimer(h, 1);
+      if (GetCapture() == h) ReleaseCapture();
+      InvalidateRect(h, nullptr, FALSE);
+      return 0;
+    case WM_TIMER:
+      KillTimer(h, 1);                // the erase happens once per hold
+      ChannelClear(idx);
+      return 0;
+    case WM_PAINT: {
+      PAINTSTRUCT ps{};
+      HDC dc = BeginPaint(h, &ps);
+      RECT rc{};
+      GetClientRect(h, &rc);
+      FillRect(dc, &rc, static_cast<HBRUSH>(GetSysColorBrush(COLOR_BTNFACE)));
+
+      const int inset = 2;
+      RECT body{inset, inset, rc.right - inset, rc.bottom - inset};
+      HBRUSH fill = CreateSolidBrush(RGB(78, 80, 86));
+      HPEN ring = CreatePen(PS_SOLID, 1, RGB(30, 31, 35));
+      HGDIOBJ oldBrush = SelectObject(dc, fill);
+      HGDIOBJ oldPen = SelectObject(dc, ring);
+      RoundRect(dc, body.left, body.top, body.right, body.bottom, 6, 6);
+
+      // The square printed on the button of the unit.
+      SelectObject(dc, GetStockObject(NULL_PEN));
+      HBRUSH ink = CreateSolidBrush(RGB(242, 242, 244));
+      SelectObject(dc, ink);
+      const int s = ((rc.right < rc.bottom ? rc.right : rc.bottom) - inset * 2) / 3;
+      const int cx = (rc.left + rc.right) / 2;
+      const int cy = (rc.top + rc.bottom) / 2;
+      Rectangle(dc, cx - s / 2, cy - s / 2, cx + s / 2, cy + s / 2);
+
+      SelectObject(dc, oldBrush);
+      SelectObject(dc, oldPen);
+      DeleteObject(ink);
+      DeleteObject(fill);
+      DeleteObject(ring);
+      EndPaint(h, &ps);
+      return 0;
+    }
+    case WM_GETDLGCODE:
+      return DLGC_BUTTON;
+    default:
+      return DefWindowProcA(h, m, w, l);
+  }
+}
+
+// ------------------------------------------------------------- track keys
+// Every track owns one column of the keyboard: its four keys are the round
+// button, [stop], undo and redo, so the whole mixer never needs more than the
+// eight keys of a row. Channel 1 is 1/q/a/z, channel 2 is 2/w/s/x and every
+// next channel moves one key to the right.
+constexpr int kKeyCycle = 0, kKeyStop = 1, kKeyUndo = 2, kKeyRedo = 3;
+const BYTE kTrackKeys[4][kMaxMixerChannels] = {
+  {'1', '2', '3', '4', '5', '6', '7', '8'},
+  {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I'},
+  {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K'},
+  {'Z', 'X', 'C', 'V', 'B', 'N', 'M', VK_OEM_COMMA},
+};
+
+// Resolves a key into the channel it belongs to and the action it stands for.
+bool TrackKeyFor(WPARAM key, int& idx, int& action)
+{
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < kMaxMixerChannels; ++c)
+      if (key == static_cast<WPARAM>(kTrackKeys[r][c])) {
+        idx = c;
+        action = r;
+        return true;
+      }
+  return false;
+}
+
+// The keys of the mixer, plus "+" for Aggiungi canale. A key held down is one
+// press: the unit's buttons do not run through the modes on their own either.
+bool HandleTrackKey(WPARAM key, LPARAM lparam)
+{
+  if (lparam & 0x40000000) return false;        // auto-repeat
+  // VK_OEM_PLUS is the US "=" key and VK_OEM_3 the Italian "e/+" one: the two
+  // physical positions a layout puts a plus on. Keys here are virtual codes, so
+  // the row above works the same on any layout.
+  if (key == VK_OEM_PLUS || key == VK_OEM_3 || key == VK_ADD) {
+    AddMixerChannel();
+    return true;
+  }
+  int idx = 0, action = 0;
+  if (!TrackKeyFor(key, idx, action)) return false;
+  if (idx >= g_mixer.count.load(std::memory_order_acquire)) return true;
+  switch (action) {
+    case kKeyCycle: ChannelCycle(idx); break;
+    case kKeyStop:  ChannelStop(idx);  break;
+    case kKeyUndo:  ChannelUndo(idx);  break;
+    default:        ChannelRedo(idx);  break;
+  }
+  return true;
 }
 
 // ------------------------------------------------------- project export/import
@@ -4099,17 +4417,16 @@ bool IsSafeRelativePath(const std::string& p)
 // stopped: the audio callback must not see a buffer being freed.
 void ResetMixer()
 {
+  DisarmUndoRedo();
   g_mixer.count.store(0, std::memory_order_release);
   for (int i = 0; i < kMaxMixerChannels; ++i) {
     MixerChannel& ch = g_mixer.ch[i];
-    HWND controls[] = {ch.frame, ch.label, ch.slider, ch.meter, ch.rec,
-                       ch.play, ch.stop, ch.muteBtn, ch.overdub, ch.clear,
-                       ch.undo, ch.redo, ch.endBtn, ch.takeLabel};
+    HWND controls[] = {ch.frame, ch.label, ch.btn, ch.stop, ch.status, ch.slider, ch.meter};
     for (HWND w : controls)
       if (w) DestroyWindow(w);
-    ch.frame = ch.label = ch.slider = ch.meter = ch.rec = nullptr;
-    ch.play = ch.stop = ch.muteBtn = ch.overdub = ch.clear = nullptr;
-    ch.undo = ch.redo = ch.endBtn = ch.takeLabel = nullptr;
+    ch.frame = ch.label = ch.btn = ch.stop = ch.status = ch.slider = ch.meter = nullptr;
+    ch.led = 0;
+    ch.blink = 0;
 
     // With the stream stopped no callback can see the buffers, so the live one
     // and every history snapshot can be released together.
@@ -4719,7 +5036,7 @@ LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
 // the program. Only system DLLs are used and nothing but the exe is replaced,
 // so cindylooper.ini and exported projects always survive an update.
 
-constexpr const char* kAppVersion = "0.3.3";
+constexpr const char* kAppVersion = "0.3.4";
 constexpr const char* kIniSectionUpdate = "Update";
 constexpr const char* kReleaseUrl =
     "https://api.github.com/repos/andreottigiulio/cindylooper/releases/latest";
@@ -5214,6 +5531,99 @@ void RunUpdateHelper(DWORD oldPid)
 }
 
 // ------------------------------------------------------------------- splash
+// The character printed on the key cap, in lower case like the keyboard.
+const char* KeyNameFor(BYTE vk)
+{
+  static char name[8];
+  if (vk >= 'A' && vk <= 'Z') { name[0] = static_cast<char>(vk - 'A' + 'a'); name[1] = 0; }
+  else if (vk >= '0' && vk <= '9') { name[0] = static_cast<char>(vk); name[1] = 0; }
+  else if (vk == VK_OEM_COMMA) std::strcpy(name, ",");
+  else std::strcpy(name, "?");
+  return name;
+}
+
+// Draws the map of the track keys: every track owns one column, read from the
+// round button down to redo. The rows are staggered the way a real keyboard
+// staggers them - the Q row starts half a key after the digits, the A row
+// three quarters and the Z row one and a quarter - so the picture matches the
+// keys the user is looking at, and a track column is a slant, not a line.
+void PaintSplashKeys(HDC dc, int top)
+{
+  const char* const rowNames[4] = {"rotondo", "stop", "undo", "redo"};
+  // Row offsets in tenths of a key pitch.
+  const int rowShift[4] = {0, 5, 8, 13};
+  const int pitch = kKeyCellW + kKeyGap;
+
+  SetTextColor(dc, RGB(40, 40, 40));
+  RECT head{ kSplashTextL, top, kSplashTextL + kSplashTextW, top + 14 };
+  DrawTextA(dc, "Tasti di una pista, dall'alto in basso:", -1, &head, DT_LEFT);
+
+  // The track numbers, over the row that starts furthest to the left.
+  for (int c = 0; c < kMaxMixerChannels; ++c) {
+    const int cx = kKeyGridX + c * pitch;
+    RECT num{ cx, top + 20, cx + kKeyCellW, top + 32 };
+    DrawTextA(dc, KeyNameFor(kTrackKeys[0][c]), -1, &num, DT_CENTER | DT_SINGLELINE);
+  }
+
+  HBRUSH face = CreateSolidBrush(RGB(255, 255, 255));
+  HBRUSH shade = CreateSolidBrush(RGB(206, 206, 202));
+  HPEN edge = CreatePen(PS_SOLID, 1, RGB(150, 150, 148));
+  // A bigger legend than the text around it, so a comma is not read as a dot.
+  HFONT caps = CreateFontA(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                           DEFAULT_QUALITY, DEFAULT_PITCH | FF_SWISS, "Segoe UI");
+  HGDIOBJ oldFont = SelectObject(dc, caps);
+  HGDIOBJ oldBrush = SelectObject(dc, face);
+  HGDIOBJ oldPen = SelectObject(dc, edge);
+  for (int r = 0; r < 4; ++r) {
+    const int ry = top + 34 + r * (kKeyCellH + kKeyRowGap);
+    const int rx = kKeyGridX + (pitch * rowShift[r]) / 10;
+    SetTextColor(dc, RGB(70, 70, 66));
+    RECT name{ kSplashTextL, ry, rx - 6, ry + kKeyCellH };
+    DrawTextA(dc, rowNames[r], -1, &name, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+    SetTextColor(dc, RGB(40, 40, 40));
+    for (int c = 0; c < kMaxMixerChannels; ++c) {
+      const int cx = rx + c * pitch;
+      // The cap sits on a shadow one pixel down, like a real key.
+      SelectObject(dc, shade);
+      RoundRect(dc, cx, ry + 1, cx + kKeyCellW, ry + kKeyCellH + 1, 6, 6);
+      SelectObject(dc, face);
+      RoundRect(dc, cx, ry, cx + kKeyCellW, ry + kKeyCellH, 6, 6);
+      RECT cell{ cx, ry, cx + kKeyCellW, ry + kKeyCellH };
+      DrawTextA(dc, KeyNameFor(kTrackKeys[r][c]), -1, &cell, DT_CENTER | DT_SINGLELINE);
+    }
+  }
+  SelectObject(dc, oldBrush);
+  SelectObject(dc, oldPen);
+  SelectObject(dc, oldFont);
+  DeleteObject(caps);
+  DeleteObject(face);
+  DeleteObject(shade);
+  DeleteObject(edge);
+
+  SetTextColor(dc, RGB(70, 70, 66));
+  RECT plus{ kSplashTextL, top + 34 + 4 * (kKeyCellH + kKeyRowGap),
+             kSplashTextL + kSplashTextW, top + kSplashKeysHeight };
+  DrawTextA(dc, "+  =  Aggiungi canale (fino a 8 piste)", -1, &plus, DT_LEFT);
+}
+
+// The height the guide needs: the steps as they wrap, the map of the keys and
+// the note, so the window is sized to its content instead of cutting it.
+int SplashNeededHeight(HWND h)
+{
+  HDC dc = GetDC(h);
+  HFONT old = static_cast<HFONT>(SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT)));
+  int y = kSplashBodyTop;
+  for (int i = 0; i < kSplashStepCount; ++i) {
+    RECT box{ kSplashTextL, y, kSplashTextL + kSplashTextW, y };
+    y += DrawTextA(dc, kSplashSteps[i], -1, &box, DT_LEFT | DT_WORDBREAK | DT_CALCRECT) +
+       kSplashStepGap;
+  }
+  SelectObject(dc, old);
+  ReleaseDC(h, dc);
+  return y + kSplashKeysHeight + 70;
+}
+
 // The guide is painted with DrawText (word-wrapped, measured with DT_CALCRECT)
 // so the layout adapts when the step text changes and needs no .rc resource.
 void PaintSplash(HWND h)
@@ -5251,6 +5661,9 @@ void PaintSplash(HWND h)
     y += tall + kSplashStepGap;
   }
 
+  PaintSplashKeys(dc, y);
+  y += kSplashKeysHeight + kSplashStepGap;
+
   SetTextColor(dc, RGB(110, 110, 105));
   char note[256];
   std::snprintf(note, sizeof(note), "Versione %s - %s", kAppVersion, kSplashNoteBody);
@@ -5275,6 +5688,13 @@ LRESULT CALLBACK SplashProc(HWND h, UINT m, WPARAM w, LPARAM l)
       AddControl(h, "BUTTON", "Ho capito", BS_PUSHBUTTON | WS_TABSTOP,
                  kSplashWidth - 112, kSplashHeight - 40, 90, 26, IDC_BTN_SPLASH_OK);
       break;
+    }
+    case WM_SIZE: {
+      // The window is as tall as its content, so the button follows the bottom
+      // edge of the client area instead of a constant.
+      HWND ok = GetDlgItem(h, IDC_BTN_SPLASH_OK);
+      if (ok) SetWindowPos(ok, nullptr, LOWORD(l) - 112, HIWORD(l) - 40, 90, 26, SWP_NOZORDER);
+      return 0;
     }
     case WM_PAINT:
       PaintSplash(h);
@@ -5303,11 +5723,27 @@ LRESULT CALLBACK SplashProc(HWND h, UINT m, WPARAM w, LPARAM l)
 void ShowSplash()
 {
   if (!g_splash) {
-    RECT rc{ 0, 0, kSplashWidth, kSplashHeight };
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+    RECT rc{ 0, 0, kSplashWidth, kSplashHeight };
     AdjustWindowRect(&rc, style, FALSE);
     const int w = rc.right - rc.left;
-    const int h = rc.bottom - rc.top;
+    int h = rc.bottom - rc.top;
+    g_splash = CreateWindowExA(0, kSplashClass, kAppTitle, style,
+                               CW_USEDEFAULT, CW_USEDEFAULT, w, h,
+                               g_main, nullptr, g_hInst, nullptr);
+    if (!g_splash) return;
+
+    // Measured once, after creation: the steps wrap with the text and the
+    // keyboard map has to stay inside the window.
+    const int need = SplashNeededHeight(g_splash);
+    if (need > kSplashHeight) {
+      RECT grown{ 0, 0, kSplashWidth, need };
+      AdjustWindowRect(&grown, style, FALSE);
+      h = grown.bottom - grown.top;
+    }
+    const int screenH = GetSystemMetrics(SM_CYSCREEN);
+    if (h > screenH - 20) h = screenH - 20;
+
     int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
     if (g_main) {
       RECT owner{};
@@ -5317,12 +5753,10 @@ void ShowSplash()
         x = Clamp(static_cast<int>(owner.left) + (ow - w) / 2,
                   0, GetSystemMetrics(SM_CXSCREEN) - w);
         y = Clamp(static_cast<int>(owner.top) + (oh - h) / 2,
-                  0, GetSystemMetrics(SM_CYSCREEN) - h);
+                  0, screenH - h);
       }
     }
-    g_splash = CreateWindowExA(0, kSplashClass, kAppTitle, style, x, y, w, h,
-                               g_main, nullptr, g_hInst, nullptr);
-    if (!g_splash) return;
+    SetWindowPos(g_splash, nullptr, x, y, w, h, SWP_NOZORDER);
   }
   ShowWindow(g_splash, SW_SHOW);
   UpdateWindow(g_splash);
@@ -5436,10 +5870,22 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       // The button closes the mixer column, under the last strip.
       AddControl(h, "BUTTON", "Aggiungi canale", BS_PUSHBUTTON | WS_TABSTOP,
                  kStripLeft, kStripTop + kRowHeight + 4, 160, 26, IDC_BTN_ADD_CH);
+      // The [UNDO/REDO] selector of the unit: armed, the track buttons blink
+      // and one press steps that track's history.
+      AddControl(h, "BUTTON", "UNDO/REDO", BS_CHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
+                 kStripLeft + 168, kStripTop + kRowHeight + 4, 160, 26,
+                 IDC_BTN_UNDO_REDO);
       ApplyMeterRefresh(h);
       StartUpdateCheck(h);
       break;
     case WM_TIMER:
+      if (w == 2) {
+        // The armed selector blinks its track buttons: the phase only moves
+        // pixels, the state itself is what UpdateChannelStrip decides.
+        g_blinkOn = g_blinkOn ? 0 : 1;
+        InvalidateTrackButtons();
+        break;
+      }
       if (g_resetRequested.exchange(false) && g_drv.started) {
         StopStream();
         UpdateToggleText();
@@ -5475,6 +5921,7 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
             id == IDC_CMB_QUANTIZE || id == IDC_CMB_CIN_REC ||
             id == IDC_CMB_CIN_PLAY || id == IDC_CMB_FADE ||
             id == IDC_CMB_STARTMODE || id == IDC_CMB_STOPMODE ||
+            id == IDC_CMB_RECACTION ||
             (id >= IDC_CMB_MEASURE_BASE && id < IDC_CMB_MEASURE_BASE + kMaxMixerChannels);
         if (timing && !g_timingUiSyncInProgress) ApplyTimingFromMain(h);
         break;
@@ -5483,7 +5930,7 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       if (note == BN_CLICKED &&
           ((id >= IDC_CHK_ALL_BASE && id < IDC_CHK_ALL_BASE + kMaxMixerChannels) ||
            id == IDC_CHK_LOOPSYNC || id == IDC_CHK_REVERSE ||
-           id == IDC_CHK_ONESHOT)) {
+           id == IDC_CHK_ONESHOT || id == IDC_CHK_ENDMODE)) {
         if (!g_timingUiSyncInProgress) ApplyTimingFromMain(h);
         break;
       }
@@ -5528,29 +5975,14 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         AddMixerChannel();
       } else if (id == IDC_BTN_HELP) {
         ShowSplash();
-      } else if (id >= IDC_CH_REC_BASE && id < IDC_CH_REC_BASE + kMaxMixerChannels) {
-        ChannelRec(id - IDC_CH_REC_BASE);
-      } else if (id >= IDC_CH_PLAY_BASE && id < IDC_CH_PLAY_BASE + kMaxMixerChannels) {
-        ChannelPlay(id - IDC_CH_PLAY_BASE);
-      } else if (id >= IDC_CH_STOP_BASE && id < IDC_CH_STOP_BASE + kMaxMixerChannels) {
-        ChannelStop(id - IDC_CH_STOP_BASE);
-      } else if (id >= IDC_CH_MUTE_BASE && id < IDC_CH_MUTE_BASE + kMaxMixerChannels) {
-        ChannelMute(id - IDC_CH_MUTE_BASE);
-      } else if (id >= IDC_CH_OVD_BASE && id < IDC_CH_OVD_BASE + kMaxMixerChannels) {
-        ChannelOverdub(id - IDC_CH_OVD_BASE);
-      } else if (id >= IDC_CH_CLR_BASE && id < IDC_CH_CLR_BASE + kMaxMixerChannels) {
-        ChannelClear(id - IDC_CH_CLR_BASE);
-      } else if (id >= IDC_CH_UNDO_BASE && id < IDC_CH_UNDO_BASE + kMaxMixerChannels) {
-        ChannelUndo(id - IDC_CH_UNDO_BASE);
-      } else if (id >= IDC_CH_REDO_BASE && id < IDC_CH_REDO_BASE + kMaxMixerChannels) {
-        ChannelRedo(id - IDC_CH_REDO_BASE);
-      } else if (id >= IDC_CH_END_BASE && id < IDC_CH_END_BASE + kMaxMixerChannels) {
-        ChannelEndMode(id - IDC_CH_END_BASE);
+      } else if (id == IDC_BTN_UNDO_REDO) {
+        ToggleUndoArm(h);
       }
       break;
     }
     case WM_DESTROY:
       KillTimer(h, 1);
+      KillTimer(h, 2);
       if (g_timerPeriodRaised) {
         timeEndPeriod(1);
         g_timerPeriodRaised = false;
@@ -5612,6 +6044,19 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
   mc.hCursor       = LoadCursor(nullptr, IDC_ARROW);
   RegisterClassA(&mc);
 
+  WNDCLASSA bc{};
+  bc.hInstance     = hInst;
+  bc.lpfnWndProc   = &TrackButtonProc;
+  bc.lpszClassName = kBtnClass;
+  bc.hCursor       = LoadCursor(nullptr, IDC_ARROW);
+  bc.hbrBackground = nullptr;   // WM_PAINT owns the whole button
+  RegisterClassA(&bc);
+
+  WNDCLASSA sc = bc;
+  sc.lpfnWndProc   = &StopButtonProc;
+  sc.lpszClassName = kStopClass;
+  RegisterClassA(&sc);
+
   wc.lpfnWndProc   = &SplashProc;
   wc.lpszClassName = kSplashClass;
   wc.hbrBackground = nullptr;   // PaintSplash owns the background
@@ -5652,6 +6097,12 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
 
   MSG msg;
   while (GetMessageA(&msg, nullptr, 0, 0) > 0) {
+    // The mixer keys are read here, before the control under focus gets them:
+    // the keys belong to the tracks, not to whatever the window has selected.
+    // While another of our windows is up, they stay out of the way.
+    if (msg.message == WM_KEYDOWN && GetActiveWindow() == g_main &&
+        HandleTrackKey(msg.wParam, msg.lParam))
+      continue;
     TranslateMessage(&msg);
     DispatchMessageA(&msg);
   }

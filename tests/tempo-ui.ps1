@@ -44,6 +44,24 @@ public class W2 {
   public static string Item(IntPtr cmb,int i){ var sb=new StringBuilder(64); SendA(cmb,0x148,(IntPtr)i,sb); return sb.ToString(); } // CB_GETLBTEXT
   public static int CurSel(IntPtr cmb){ return (int)SendMessageW(cmb,0x147,IntPtr.Zero,IntPtr.Zero); }
   public static int GetCheck(IntPtr c){ return c==IntPtr.Zero ? -1 : (int)SendMessageW(c,0xF0,IntPtr.Zero,IntPtr.Zero); } // BM_GETCHECK
+  // The mixer keys are read in the message loop, so a probe has to put a real
+  // WM_KEYDOWN in the queue and let it drain: SendMessage straight to the
+  // window would skip the path the keyboard of the user goes through.
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h,uint m,IntPtr w,IntPtr l);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  public static void Key(IntPtr h,int vk,int repeat){
+    PostMessageW(h,0x100,(IntPtr)vk,(IntPtr)(repeat<<30)); } // WM_KEYDOWN
+  public static string Cls(IntPtr h){ var sb=new StringBuilder(64); GetClassNameW(h,sb,64); return sb.ToString(); }
+  // Il centro di un controllo nello spazio della finestra: il saggio di colore
+  // deve seguire il rect del controllo, non un offset di pixel fisso.
+  public static int CenterX(IntPtr parent, int id){
+    IntPtr c = GetDlgItem(parent, id); if (c == IntPtr.Zero) return -1;
+    RECT cr; GetWindowRect(c, out cr); RECT pr; GetWindowRect(parent, out pr);
+    return (cr.L + cr.R)/2 - pr.L; }
+  public static int CenterY(IntPtr parent, int id){
+    IntPtr c = GetDlgItem(parent, id); if (c == IntPtr.Zero) return -1;
+    RECT cr; GetWindowRect(c, out cr); RECT pr; GetWindowRect(parent, out pr);
+    return (cr.T + cr.B)/2 - pr.T; }
   public static Bitmap Grab(IntPtr h){ RECT r; GetWindowRect(h,out r); int w=r.R-r.L, hh=r.B-r.T;
     var bmp=new Bitmap(w,hh,PixelFormat.Format32bppArgb); using(Graphics g=Graphics.FromImage(bmp)){ IntPtr dc=g.GetHdc(); PrintWindow(h,dc,2); g.ReleaseHdc(dc);} return bmp; }
 }
@@ -57,7 +75,7 @@ if (-not (Test-Path $work)) { New-Item -ItemType Directory -Path $work | Out-Nul
 function Dump-State([string]$label) {
   Write-Output "=== $label"
   if (Test-Path $ini) {
-    Get-Content $ini | Select-String -Pattern '^\[|Bpm|Beat|Loop|Quantize|CountIn|Fade|Channel' | ForEach-Object { Write-Output ("  " + $_.Line) }
+    Get-Content $ini | Select-String -Pattern '^\[|Bpm|Beat|Loop|Quantize|CountIn|Fade|RecAction|Channel' | ForEach-Object { Write-Output ("  " + $_.Line) }
   } else { Write-Output "  (no ini)" }
 }
 
@@ -76,7 +94,9 @@ if (Test-Path $ini) { Copy-Item $ini $bak -Force }
 # The panel assertions describe the factory state, so the run starts from it:
 # only [Timing] is wiped, his driver and indicator settings stay untouched.
 if (Test-Path $ini) {
-  [void][W2]::WritePrivateProfileStringW('Timing', $null, $null, $ini)
+  # [NullString]::Value, not $null: PowerShell turns $null into an empty string
+  # for a P/Invoke string parameter and the API then deletes nothing at all.
+  [void][W2]::WritePrivateProfileStringW('Timing', [NullString]::Value, [NullString]::Value, $ini)
   Write-Output "sezione [Timing] azzerata per il test"
 }
 function Restore-Ini {
@@ -132,8 +152,16 @@ Pick "ch1 = 4 misure"  2020 "4"
 Pick "ch2 = FREE"      2021 "FREE"
 Start-Sleep -Milliseconds 400
 
-# TAP tempo: five clicks 500 ms apart = 120 BPM.
-1..5 | ForEach-Object { [W2]::Cmd($h, 2014); Start-Sleep -Milliseconds 500 }
+# TAP tempo: five clicks 500 ms apart = 120 BPM. Cmd is a synchronous
+# SendMessage, so sleeping 500 ms after each click adds the handler's own time
+# to the interval and the tap drifts to ~109 BPM. Anchor the clicks to absolute
+# deadlines instead.
+$tap0 = Get-Date
+1..5 | ForEach-Object {
+  [W2]::Cmd($h, 2014)
+  $wait = [int](($tap0.AddMilliseconds(500 * $_)) - (Get-Date)).TotalMilliseconds
+  if ($wait -gt 0) { Start-Sleep -Milliseconds $wait }
+}
 Start-Sleep -Milliseconds 400
 
 # --- Avvio di gruppo: TUTTI + All Start + Start Mode -----------------------
@@ -154,6 +182,45 @@ for ($i = 0; $i -lt 8; $i++) {
     ([W2]::IsWindowVisible($chk) -eq $want) -and ([W2]::IsWindowVisible($tab) -eq $want))
     ("all=" + [W2]::IsWindowVisible($chk) + " tab=" + [W2]::IsWindowVisible($tab) + " etichetta='" + [W2]::Txt($tab) + "'")
 }
+
+# ---------------------------------------------------------------- la striscia
+# The unit has two buttons and one fader per track: nothing else may live on a
+# strip, and both buttons have to be the painted ones.
+$extra = @()
+foreach ($id in @(3100,3300,3400,3500,3800,3900,4000,4100)) {
+  if ([W2]::GetDlgItem($h, $id) -ne [IntPtr]::Zero) { $extra += $id }
+}
+Check "nessun tasto in piu' per canale" ($extra.Count -eq 0) ("rimasti: " + ($extra -join ','))
+for ($i = 0; $i -lt 3; $i++) {
+  $b = [W2]::GetDlgItem($h, 3000 + $i)
+  $s = [W2]::GetDlgItem($h, 3050 + $i)
+  Check ("tasto rotondo ch" + ($i + 1)) ([W2]::Cls($b) -eq 'CindyLooperTrackBtn') ("classe='" + [W2]::Cls($b) + "'")
+  Check ("tasto stop ch" + ($i + 1)) ([W2]::Cls($s) -eq 'CindyLooperStopBtn') ("classe='" + [W2]::Cls($s) + "'")
+  $rd = [W2]::Txt([W2]::GetDlgItem($h, 4200 + $i))
+  Check ("readout ch" + ($i + 1)) ($rd -eq 'Traccia vuota') ("'" + $rd + "'")
+}
+
+# An arrested track has a dark LED: the colour has to come out of the painted
+# button, and it is sampled above the play/record marking.
+$shot = [W2]::Grab($h)
+$px = $shot.GetPixel([W2]::CenterX($h, 3000), [W2]::CenterY($h, 3000) - 12)
+Check "LED spento sulla traccia vuota" ([Math]::Abs($px.R - 78) -le 14 -and
+  [Math]::Abs($px.G - 80) -le 14 -and [Math]::Abs($px.B - 86) -le 14) ("rgb=" + $px.R + "," + $px.G + "," + $px.B)
+$shot.Dispose()
+
+# Undo/Redo e' un selettore globale armato, non un pulsante per canale.
+$arm = [W2]::GetDlgItem($h, 4400)
+Check "pulsante UNDO/REDO globale" ($arm -ne [IntPtr]::Zero) ([W2]::Txt($arm))
+[W2]::Click($arm); Start-Sleep -Milliseconds 250
+Check "selettore armato" ([W2]::GetCheck($arm) -eq 1) ("check=" + [W2]::GetCheck($arm))
+[W2]::Click($arm); Start-Sleep -Milliseconds 250
+Check "selettore disarmato" ([W2]::GetCheck($arm) -eq 0) ("check=" + [W2]::GetCheck($arm))
+
+# Rec:Rec Action e la scelta di fine presa stanno nel pannello dei parametri.
+$cmbAction = [W2]::GetDlgItem($h, 4401)
+Check "combo Azione Rec" ([W2]::Items($cmbAction) -eq 2) ("voci=" + [W2]::Items($cmbAction))
+Check "Azione Rec di fabbrica" ([W2]::Item($cmbAction, [W2]::CurSel($cmbAction)) -eq 'REC > OVERDUB') ("scelta='" + [W2]::Item($cmbAction, [W2]::CurSel($cmbAction)) + "'")
+Check "Fine: dub spento di default" ([W2]::GetCheck([W2]::GetDlgItem($h, 4402)) -eq 0) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 4402)))
 
 function SelText1([IntPtr]$hwnd, [int]$id) {
   $c = [W2]::GetDlgItem($hwnd, $id)
@@ -340,6 +407,24 @@ if ($o2) {
   [W2]::Cmd($o2, 2007)
   Start-Sleep -Milliseconds 300
 }
+
+# ------------------------------------------------------------------ tastiera
+# Tested on the second instance, after its options window is closed: the keys
+# are read in the message loop, so they have to arrive as posted WM_KEYDOWN
+# messages, which is the path the keyboard of the user takes, and only while
+# the main window is the active one.
+function StripCount([IntPtr]$hwnd) { $n = 0; for ($i = 0; $i -lt 8; $i++) {
+  if ([W2]::GetDlgItem($hwnd, 3000 + $i) -ne [IntPtr]::Zero) { $n++ } }; $n }
+
+[W2]::SetForegroundWindow($h2) | Out-Null
+Start-Sleep -Milliseconds 300
+$before = StripCount $h2
+[W2]::Key($h2, 0xBB, 0); Start-Sleep -Milliseconds 500      # '+'
+Check "'+' aggiunge una pista" ((StripCount $h2) -eq $before + 1) ("piste " + $before + " -> " + (StripCount $h2))
+[W2]::Key($h2, 0xBB, 1); Start-Sleep -Milliseconds 500      # '+' held down
+Check "la ripetizione di '+' non aggiunge piste" ((StripCount $h2) -eq $before + 1) ("piste " + (StripCount $h2))
+[W2]::Key($h2, 0x50, 0); Start-Sleep -Milliseconds 500      # 'p' is not a track key
+Check "'p' non aggiunge piste" ((StripCount $h2) -eq $before + 1) ("piste " + (StripCount $h2))
 Stop-Process -Id $p2.Id -Force -ErrorAction SilentlyContinue
 
 Restore-Ini

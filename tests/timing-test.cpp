@@ -241,14 +241,17 @@ int main()
   const float firstOut = Block(0.0f);
   Check(std::fabs(firstOut - base) < 1e-4f, "uscita = primo campione del loop");
 
-  // ------------------------------------------------------------ 6: mute
-  ChannelStop(1); ChannelPlay(1); LetTakeStart(1); ChannelMute(1);
-  Check(g_mixer.ch[1].mute.load() == 1, "MUTE accende il mute");
+  // ------------------------------------------------------- 6: mute (import)
+  // The strip has no mute button because the unit has none: the state only
+  // arrives with a project, and the mixing path still has to honour it.
+  ChannelStop(1); ChannelPlay(1); LetTakeStart(1);
+  g_mixer.ch[1].mute.store(1, std::memory_order_release);
+  Check(g_mixer.ch[1].mute.load() == 1, "mute importato azzera l'uscita del canale");
   float out = Block(0.25f);
   Check(std::fabs(out - 0.25f) < 1e-4f, "mutato: in uscita solo l'ingresso");
   Check(IsPlay(1), "mutato: il loop continua a girare");
-  ChannelMute(1);
-  Check(g_mixer.ch[1].mute.load() == 0, "MUTE di nuovo smutato");
+  g_mixer.ch[1].mute.store(0, std::memory_order_release);
+  Check(g_mixer.ch[1].mute.load() == 0, "mute rimosso dall'importazione");
   ChannelStop(1); ChannelPlay(1); LetTakeStart(1);
   out = Block(0.25f);
   Check(std::fabs(out - (0.25f + base)) < 1e-4f, "smutato: ingresso + loop");
@@ -299,10 +302,10 @@ int main()
   Check(ModeOf(1) == static_cast<int>(LooperMode::REC), "ch2 riparte in REC");
   ChannelRec(1);
 
-  // ------------------------------------- 12: per-channel end of loop mode
+  // ------------------------------ 12: per-channel end of loop ("Fine: dub")
   ResetSession();
   AlignBar();
-  ChannelEndMode(0);
+  g_mixer.ch[0].endMode.store(1, std::memory_order_relaxed);   // the panel box
   Check(EndModeOf(0) == 1, "ch1: fine loop = OVERDUB");
   g_mixer.ch[0].measure.store(1, std::memory_order_relaxed);   // one bar, auto-close
   ChannelRec(0);
@@ -317,7 +320,7 @@ int main()
   Check(std::fabs(Data(0)[0] - (before + 0.5f)) < 1e-5f,
         "in OVERDUB il campione corrente riceve l'ingresso");
   ChannelOverdub(0);   // back to PLAY
-  ChannelEndMode(0);
+  g_mixer.ch[0].endMode.store(0, std::memory_order_relaxed);
   Check(EndModeOf(0) == 0, "ch1 di nuovo: fine loop = PLAY");
 
   // ----------------------------------------------- 13: undo/redo semantics
@@ -724,7 +727,7 @@ int main()
 
   // A take that ends while reverse is on plays instead of chaining an overdub.
   ResetSession();
-  ChannelEndMode(0);
+  g_mixer.ch[0].endMode.store(1, std::memory_order_relaxed);
   Check(EndModeOf(0) == 1, "ch1: fine loop = OVERDUB");
   g_mixer.ch[0].reverse.store(1);
   Record(0, mf, 0.2f);
@@ -955,6 +958,119 @@ int main()
 
   DeleteFileA(g_iniPath);
   std::memcpy(g_iniPath, savedIni, sizeof(g_iniPath));
+
+  // ------------------------------------------- 41: il tasto rotondo della pista
+  ResetSession();
+  AlignBar();
+  g_recAction.store(kRecActionOverdub, std::memory_order_relaxed);
+  ChannelCycle(0);                       // traccia vuota: si registra
+  LetTakeStart(0);
+  Check(IsRec(0), "tasto: la traccia vuota entra in registrazione");
+  Check(g_mixer.ch[0].led == 1, "tasto: LED rosso in registrazione");
+  for (unsigned i = 0; i < 200; ++i) Block(0.1f);
+  ChannelCycle(0);                       // chiude la presa e continua
+  Check(IsDub(0), "tasto: REC > OVERDUB e' l'ordine di fabbrica");
+  Check(g_mixer.ch[0].led == 2, "tasto: LED giallo in sovraincisione");
+  const unsigned cycleLen = LenOf(0);
+  Check(cycleLen > 0, "tasto: la presa chiusa resta nel buffer");
+  ChannelCycle(0);
+  Check(IsPlay(0), "tasto: sovraincisione -> riproduzione");
+  Check(g_mixer.ch[0].led == 3, "tasto: LED verde in riproduzione");
+  ChannelCycle(0);
+  Check(IsDub(0), "tasto: riproduzione -> sovraincisione");
+  ChannelCycle(0);
+  Check(IsPlay(0), "tasto: la riproduzione torna");
+  Check(LenOf(0) == cycleLen, "tasto: i passaggi non cambiano la durata del loop");
+
+  // Arrestata: il tasto rimette in riproduzione la frase che c'e' gia'.
+  ChannelStop(0);
+  Check(ModeOf(0) == static_cast<int>(LooperMode::STOPPED), "tasto: traccia arrestata");
+  Check(g_mixer.ch[0].led == 0, "tasto: LED spento quando la traccia e' arrestata");
+  ChannelCycle(0);
+  Check(IsPlay(0), "tasto: una frase registrata parte in riproduzione");
+
+  // Rec Action = REC > PLAY: la presa finisce in riproduzione, senza dub.
+  ChannelStop(0);
+  ChannelClear(0);
+  g_recAction.store(kRecActionPlay, std::memory_order_relaxed);
+  ChannelCycle(0);
+  LetTakeStart(0);
+  for (unsigned i = 0; i < 120; ++i) Block(0.1f);
+  ChannelCycle(0);
+  Check(IsPlay(0), "tasto: con REC > PLAY la presa si apre in riproduzione");
+
+  // --------------------------- 42: il selettore [UNDO/REDO] armato della macchina
+  ResetSession();
+  AlignBar();
+  Record(0, 200, 0.1f);
+  Overdub(0, 0.2f);
+  Check(UndoReady(0), "armato: Undo c'e' dopo una sovraincisione");
+  g_undoArm = 1;
+  UpdateChannelStrip(0);
+  Check(g_mixer.ch[0].blink == 1, "armato: il tasto lampeggia verde dove puo' Undo");
+  ApplyArmedHistory(0);
+  Check(TakeOf(0) == 1, "armato: la pressione fa Undo su quella traccia");
+  UpdateChannelStrip(0);
+  Check(g_mixer.ch[0].blink == 1, "armato: finche' resta un Undo il tasto e' verde");
+  int armGuard = 0;
+  while (UndoReady(0) && ++armGuard < 8) ApplyArmedHistory(0);
+  UpdateChannelStrip(0);
+  Check(!UndoReady(0) && armGuard < 8, "armato: gli Undo della traccia si esauriscono");
+  Check(g_mixer.ch[0].blink == 2, "armato: senza Undo il tasto lampeggia rosso per Redo");
+  const int undone = TakeOf(0);
+  ApplyArmedHistory(0);
+  Check(TakeOf(0) > undone, "armato: la pressione fa Redo su quella traccia");
+  ChannelStop(0);
+  ChannelRec(0);
+  LetTakeStart(0);
+  UpdateChannelStrip(0);
+  Check(g_mixer.ch[0].blink == 0, "armato: in registrazione il tasto non lampeggia");
+  ChannelRec(0);
+  g_undoArm = 0;
+  UpdateChannelStrip(0);
+  Check(g_mixer.ch[0].blink == 0, "disarmato: nessun lampeggio");
+
+  // ------------------ 43: la tastiera, una colonna di chiavi per ogni pista
+  const BYTE kRowCycle[8] = {'1', '2', '3', '4', '5', '6', '7', '8'};
+  const BYTE kRowStop[8]  = {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I'};
+  const BYTE kRowUndo[8]  = {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K'};
+  const BYTE kRowRedo[8]  = {'Z', 'X', 'C', 'V', 'B', 'N', 'M', VK_OEM_COMMA};
+  int kIdx = -1, kAct = -1;
+  bool keysOk = true;
+  for (int c = 0; c < 8; ++c) {
+    if (!TrackKeyFor(kRowCycle[c], kIdx, kAct) || kIdx != c || kAct != kKeyCycle) keysOk = false;
+    if (!TrackKeyFor(kRowStop[c], kIdx, kAct) || kIdx != c || kAct != kKeyStop) keysOk = false;
+    if (!TrackKeyFor(kRowUndo[c], kIdx, kAct) || kIdx != c || kAct != kKeyUndo) keysOk = false;
+    if (!TrackKeyFor(kRowRedo[c], kIdx, kAct) || kIdx != c || kAct != kKeyRedo) keysOk = false;
+  }
+  Check(keysOk, "tasti: ogni pista ha la sua colonna, 1 q a z fino a 8 i k ,");
+  Check(!TrackKeyFor('P', kIdx, kAct) && !TrackKeyFor('9', kIdx, kAct),
+        "tasti: fuori dalla griglia la chiave non e' della mixer");
+
+  ChannelStop(0);
+  ChannelClear(0);
+  Check(HandleTrackKey('1', 0) && IsRec(0), "tasti: 1 mette in registrazione la pista 1");
+  Check(HandleTrackKey('2', 0) && IsRec(1), "tasti: 2 mette in registrazione la pista 2");
+  Check(HandleTrackKey('Q', 0) && ModeOf(0) == static_cast<int>(LooperMode::STOPPED),
+        "tasti: Q arresta la pista 1");
+  Check(ModeOf(1) == static_cast<int>(LooperMode::REC), "tasti: Q non tocca la pista 2");
+  Check(HandleTrackKey('W', 0) && ModeOf(1) == static_cast<int>(LooperMode::STOPPED),
+        "tasti: W arresta la pista 2");
+  // A key held down must not run through the modes by itself.
+  Check(!HandleTrackKey('1', 0x40000000), "tasti: la ripetizione automatica non conta");
+  Check(ModeOf(0) == static_cast<int>(LooperMode::STOPPED), "tasti: ripetuta non cambia nulla");
+  // The channels that are not on the mixer swallow their keys without acting.
+  const int untouched = ModeOf(0);
+  Check(HandleTrackKey('5', 0) && ModeOf(0) == untouched,
+        "tasti: la colonna di una pista assente non fa niente");
+
+  Record(0, 200, 0.1f);
+  Overdub(0, 0.2f);
+  const int takesDone = TakeOf(0);
+  Check(HandleTrackKey('A', 0) && TakeOf(0) == takesDone - 1,
+        "tasti: A fa Undo sulla pista 1");
+  Check(HandleTrackKey('Z', 0) && TakeOf(0) == takesDone,
+        "tasti: Z fa Redo sulla pista 1");
 
   std::printf("\n");
   if (g_failures == 0) std::printf("TUTTI I TEST PASSATI\n");
