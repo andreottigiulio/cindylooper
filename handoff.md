@@ -1,13 +1,53 @@
-# Handoff — CindyLooper 0.3.4 (rilasciato)
+# Handoff — CindyLooper 0.3.5 (non rilasciato)
 
 Stato al 2026-12-07. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
 estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
 italiano, stringhe letterali solo ASCII (le chiamate `*A` le interpreta in
-CP1252, non UTF-8). Base rilasciata: **`v0.3.4`** (tag + GitHub release + zip
-`cindylooper-0.3.4-win64.zip`); prima di essa `v0.3.3` (pannello `Tempo
+CP1252, non UTF-8). Base rilasciata: **`v0.3.4`** (commit `94f5732`, tag e zip
+`cindylooper-0.3.4-win64.zip` **locali**: la GitHub release e il `git push` non
+sono stati fatti, per sua scelta). Prima di essa `v0.3.3` (pannello `Tempo
 sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
 (tempo/beat/misure RC-505, guida al primo avvio).
+
+## Fatto in questo giro (0.3.5, non rilasciato)
+
+1. **Le ripartenze non possono piu cadere fra due battute** (richiesta: "non ha
+   senso che una volta registrati 3 4 canali vi sia modo di farli partire
+   sfasati... se faccio stop all start all devono ripartire tutti dall'inizio
+   altrimenti va tutto fuori tempo"). `QuantizedStart` ora riceve la **mode** che
+   si va ad armare e lo stato della pista (`src/main.cpp:3171-3195`): con
+   `Quantize = REC END` il via che riporterrebbe la testa al campione 0 — un
+   `PLAY`, o un `OVERDUB` chiesto su una pista ferma — viene posteggiato sul
+   confine della misura in corso quando c'e gia qualcosa che suona. Resta sulla
+   pressione la `REC` (e la presa che fa il tempo, ed e quello che l'unita chiama
+   REC END) e l'`OVERDUB` che nasce dalla chiusura di un take, perche li la testa
+   non si sposta.
+2. **La griglia fa capo a `g_posOrigin`, non all'orologio della scheda**
+   (`NextBoundary` `src/main.cpp:3158-3171`). La scheda continua a contare anche
+   mentre tutto e zitto, quindi allineare i confini a `g_streamFrames` rendeva un
+   confine "corretto" che cadeva in mezzo a una battuta: ogni ripartenza portava
+   il mixer fuori tempo. Ora i multipli si contano dall'istante della
+   prima presa della sessione, lo stesso della riga `Misura/Battuta`.
+3. **`TUTTI AVVIA/STOP` prende una decisione sola** (`GroupStartFrame`
+   `src/main.cpp:3584-3601`, `AllStartStop` `:3607-3640`). I due globali nuovi
+   `g_groupStart`/`g_groupStartAt` (`:618-623`) dicono a `StartChannelMode` di
+   usare il frame del gruppo invece di riquantizzare pista per pista (il secondo
+   canale, vedendosi gia "qualcosa che suona", si sarebbe posteggiato una misura
+   dopo il primo). Il frame puo essere zero, quindi e il **flag** a segnare il
+   gruppo, non il valore.
+4. **La testa salta sul confine, non sulla pressione** (`ChannelPlay`
+   `src/main.cpp:3527-3541`, callback `:1235-1240`). `StartChannelMode` ora
+   *ritorna* il frame su cui ha posteggiato (zero = subito): `ChannelPlay` azzera
+   `playPos` solo se il via e immediato, altrimenti lo azzera il callback quando
+   il confine arriva. Prima un riavvio `One shot` partiva subito e poi si fermava
+   al confine, cioe giocava meno di una misura.
+5. **Test**: sezioni 44 e 45 di `tests/timing-test.cpp` (268 controlli in tutto,
+   `TUTTI I TEST PASSATI`) — la ripresa che attende il confine e parte dal
+   campione 0 insieme all'altra pista, il dub su pista ferma, `TUTTI` dopo
+   l'arresto (entrambe giu' sulla stessa pressione, `playPos` a zero, origine
+   rifatta) e `TUTTI` col `Count-in PLAY` (stesso frame per entrambe). La sezione
+   one-shot 33 e stata riscritta per il nuovo riavvio quantizzato.
 
 ## Fatto in questo giro (0.3.4, rilasciato)
 
@@ -359,68 +399,73 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   `kBlinkMs`/`kMeterWidth`/`kMeterX` (`:188-200`), `kLeftWidth` (`:206`),
   guida `kSplash*` (`:215-220`) + `kSplashSteps[]` (`:226`) +
   `kSplashNoteBody` (`:258`) + le costanti del disegno tastiera (`:263-271`) +
-  `kSplashKeysHeight` (`:271`), `kAppVersion` (`:5036`).
+  `kSplashKeysHeight` (`:271`), `kAppVersion` (`:5110`).
 - Stato tempo: `g_tempo` (`:557`), `g_loopFrames` (`:561`), `g_loopRate`
   (`:562`), `g_loopLenPref` (`:565`), `g_countInRec`/`g_countInPlay`
   (`:569`), `g_streamFrames` (`:573`), `g_click` (`:585`),
   `g_measurePref[]` (`:590`), `g_startPref`/`g_allStartPref`/`g_stopPref`/
   `g_reversePref`/`g_oneShotPref` (`:594`), `g_trackTab` (`:603`),
-  `g_fadeMeasures` (`:614`), `g_posOrigin` (`:617`).
+  `g_fadeMeasures` (`:614`), `g_posOrigin` (`:617`), e dalla 0.3.5
+  `g_groupStart`/`g_groupStartAt` (`:622-623`), che dicono a `StartChannelMode`
+  che il frame lo ha gia deciso `GroupStartFrame`.
 - Canale: `struct MixerChannel` (`:386`) con `measure`, `startMode`/`allStart`,
   `stopMode`/`reverse`/`oneShot`, la rampa `playFade`/`fadeStep`,
   `fadingOut`/`stopAt`, `pendingMode`/`pendingAt` e i campi UI `btn`,
   **`stop` (nuovo)**, `slider`, `meter`, `status`, `label`, `frame`, `led`,
   `blink` (`:404-430`).
-- Griglia: `MeasureFrames` (`:621`), `SessionMeasureFrames` (`:627`),
-  `RecomputeSessionGrid` (`:644`), `ClearSessionGrid` (`:659`), `ClaimLoopGrid`
-  (`:670`), `ReleaseGridIfEmpty` (`:3128`).
-- Pannello tempo: `FillMeasureChoices` (`:1733`), `FillFadeTimeCombo` (`:1777`),
-  `FillStartModeCombo` (`:1791`), `FillStopModeCombo` (`:1802`),
-  `FillRecActionCombo` (`:1816`), `CreateTimingPanel` (`:1840`, la riga
-  `Parametri del canale` `:1906-1941`), `InvalidateFreed` (`:1946`),
-  `RefreshTimingControls` (`:1957`), `TapTempo` (`:2033`), `UpdateToggleText`
-  (`:2131`), `ApplyTimingFromMain` (`:2212`).
-- Display: `AppendReadout` (`:2623`), `TimeLeftSeconds` (`:2633`),
-  `UpdatePosition` (`:2663`).
-- Layout/mixer/pittura: `WindowHeightFor` (`:2807`), `LayoutMainWindow`
-  (`:2815`, sposta `Aggiungi canale` + `UNDO/REDO` sotto l'ultima striscia e
-  rialza la finestra), `AddControl` (`:1562`), `UpdateChannelStrip` (`:2541`,
-  LED `:2552-2558`, lampeggiata undo/redo/arresto `:2560-2576`, riga di stato
-  `:2578-2587`), `UpdateChannelStrips` (`:2590`), `CreateChannelControls`
-  (`:2926`), `AddMixerChannel` (`:2994`), `ResetMixer` (`:4415`, include
+- Griglia: `MeasureFrames` (`:627`), `SessionMeasureFrames` (`:633`),
+  `RecomputeSessionGrid` (`:650`), `ClearSessionGrid` (`:665`), `ClaimLoopGrid`
+  (`:676`), `ReleaseGridIfEmpty` (`:3140`).
+- Pannello tempo: `FillMeasureChoices` (`:1745`), `FillFadeTimeCombo` (`:1789`),
+  `FillStartModeCombo` (`:1803`), `FillStopModeCombo` (`:1814`),
+  `FillRecActionCombo` (`:1828`), `CreateTimingPanel` (`:1852`, la riga
+  `Parametri del canale` `:1918-1953`), `InvalidateFreed` (`:1958`),
+  `RefreshTimingControls` (`:1969`), `TapTempo` (`:2045`), `UpdateToggleText`
+  (`:2143`), `ApplyTimingFromMain` (`:2224`).
+- Display: `AppendReadout` (`:2635`), `TimeLeftSeconds` (`:2645`),
+  `UpdatePosition` (`:2675`).
+- Layout/mixer/pittura: `WindowHeightFor` (`:2819`), `LayoutMainWindow`
+  (`:2827`, sposta `Aggiungi canale` + `UNDO/REDO` sotto l'ultima striscia e
+  rialza la finestra), `AddControl` (`:1575`), `UpdateChannelStrip` (`:2553`,
+  LED `:2564-2575`, lampeggiata undo/redo/arresto `:2576-2586`, riga di stato
+  `:2588-2599`), `UpdateChannelStrips` (`:2602`), `CreateChannelControls`
+  (`:2938`), `AddMixerChannel` (`:3006`), `ResetMixer` (`:4489`, include
   `ch.stop`); `WS_CLIPCHILDREN` sullo stile della finestra principale.
-- Pittura dei pulsanti: `TrackButtonProc` (`:3768`, il tenuto che cancellava e'
+- Pittura dei pulsanti: `TrackButtonProc` (`:3839`, il tenuto che cancellava e'
   stato tolto; `WM_LBUTTONDOWN` = cattura + cronologia armata o `ChannelCycle`,
   `WM_LBUTTONUP` = rilascio, `WM_PAINT` = cerchio + LED con la lampeggiata) e
-  `StopButtonProc` (`:3846`, press = `ChannelStop`, `SetTimer(h,1,kHoldClearMs)`,
-  2 s = `ChannelClear`, glifo quadrato). `TrackLedColor` (`:3758`).
-- Tastiera: `kTrackKeys[4][8]` (`:3917`) con `TrackKeyFor` (`:3925`) e
-  `HandleTrackKey` (`:3939`); intercettazione nel ciclo dei messaggi di
-  `WinMain` (`:6096`), prima di `TranslateMessage`, vincolata a
+  `StopButtonProc` (`:3917`, press = `ChannelStop`, `SetTimer(h,1,kHoldClearMs)`,
+  2 s = `ChannelClear`, glifo quadrato). `TrackLedColor` (`:3829`).
+- Tastiera: `kTrackKeys[4][8]` (`:3988`) con `TrackKeyFor` (`:3996`) e
+  `HandleTrackKey` (`:4010`); intercettazione nel ciclo dei messaggi di
+  `WinMain` (`:6175`), prima di `TranslateMessage`, vincolata a
   `GetActiveWindow() == g_main`.
-- Audio: `OnBufferSwitch` (`:1200`) con l'orologio `g_streamFrames`, il play
-  reverse, il taglio su `stopAt`, la rampa `playFade`, la scadenza dell'arresto e
-  il click del count-in; `EnsureAsioDrivers` (`:717`) che pubblica `asioDrivers`.
-- Azioni canale: `EndOtherTakes` (`:3007`), `QuantizedStart` (`:3157`),
-  `CancelPendingStart` (`:3184`), `FadeFrames` (`:3196`), `StopPending`
-  (`:3206`), `ArmPhraseEnd` (`:3213`), `ArmDeferredStop` (`:3243`),
-  `StartChannelMode` (`:3265`), `QuantizeTakeEnd` (`:3313`), `TakeFrameLimit`
-  (`:3398`), `ChannelPlay` (`:3485`), `ChannelStop` (`:3505`), `AllStartStop`
-  (`:3544`), `ChannelOverdub` (`:3570`), `ChannelClear` (`:3599`),
-  `ChannelUndo` (`:3629`), `ChannelRedo` (`:3653`), `ChannelCycle` (`:3681`),
-  `ApplyArmedHistory` (`:3711`), `InvalidateTrackButtons` (`:3721`),
-  `ToggleUndoArm` (`:3730`), `DisarmUndoRedo` (`:3742`).
-- Persistenza/progetto: `SaveTimingSettings` (`:875`, chiavi per pista),
-  `LoadTimingSettings` (`:942`), `ExportProject` (`:4148`), `ImportProject`
-  (`:4637`) - li' `mute` del `project.json` viene ancora letto e rimesso in
+- Audio: `OnBufferSwitch` (`:1209`) con l'orologio `g_streamFrames`, il via
+  posteggiato che scatta (`:1229-1246`, e da 0.3.5 li' `playPos` torna a zero), il
+  play reverse, il taglio su `stopAt`, la rampa `playFade`, la scadenza
+  dell'arresto e il click del count-in; `EnsureAsioDrivers` (`:723`) che pubblica
+  `asioDrivers`.
+- Azioni canale: `EndOtherTakes` (`:3019`), `NextBoundary` (`:3163`),
+  `QuantizedStart` (`:3183`), `AnythingPlaying` (`:3199`), `CancelPendingStart`
+  (`:3214`), `FadeFrames` (`:3226`), `StopPending` (`:3236`), `ArmPhraseEnd`
+  (`:3243`), `ArmDeferredStop` (`:3273`), `StartChannelMode` (`:3296`),
+  `QuantizeTakeEnd` (`:3355`), `TakeFrameLimit` (`:3440`), `ChannelPlay`
+  (`:3527`), `ChannelStop` (`:3549`), `GroupStartFrame` (`:3590`), `AllStartStop`
+  (`:3607`), `ChannelOverdub` (`:3641`), `ChannelClear` (`:3670`),
+  `ChannelUndo` (`:3700`), `ChannelRedo` (`:3724`), `ChannelCycle` (`:3752`),
+  `ApplyArmedHistory` (`:3782`), `InvalidateTrackButtons` (`:3792`),
+  `ToggleUndoArm` (`:3801`), `DisarmUndoRedo` (`:3813`).
+- Persistenza/progetto: `SaveTimingSettings` (`:884`, chiavi per pista),
+  `LoadTimingSettings` (`:951`), `ExportProject` (`:4222`), `ImportProject`
+  (`:4711`) - li' `mute` del `project.json` viene ancora letto e rimesso in
   `ch.mute`, che e' l'unico modo in cui il valore puo arrivare adesso (la
   striscia non ha il pulsante).
-- Opzioni/Splash: `ApplyOptionsFromDialog` (`:2412`), `OpenOptions` (`:2474`),
-  `KeyNameFor` (`:5532`), `PaintSplashKeys` (`:5547`), `SplashNeededHeight`
-  (`:5609`), `PaintSplash` (`:5626`), `SplashProc` (`:5677`, `WM_SIZE` rimette
-  `OK` sul rect del client), `ShowSplash` (`:5720`, si allarga da sola),
-  `MainProc` (`:5764`, `WM_CREATE` `:5827`, pulsante `UNDO/REDO` `:5871`,
-  `WM_TIMER` di lampeggiata `:5878`), `WinMain` (rettolo `WindowHeightFor(1)` e
+- Opzioni/Splash: `ApplyOptionsFromDialog` (`:2424`), `OpenOptions` (`:2486`),
+  `KeyNameFor` (`:5606`), `PaintSplashKeys` (`:5621`), `SplashNeededHeight`
+  (`:5683`), `PaintSplash` (`:5700`), `SplashProc` (`:5751`, `WM_SIZE` rimette
+  `OK` sul rect del client), `ShowSplash` (`:5794`, si allarga da sola),
+  `MainProc` (`:5838`, `WM_CREATE` `:5901`, pulsante `UNDO/REDO` `:5945`,
+  `WM_TIMER` di lampeggiata `:5952`), `WinMain` (rettolo `WindowHeightFor(1)` e
   prima striscia creata prima di `ShowWindow`).
 
 ## Test
@@ -428,8 +473,9 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 - **Harness headless**: `tests/timing-test.cpp` (include `../src/main.cpp` con
   `#define WinMain ...`, driver finto, guida `OnBufferSwitch`). Eseguirlo con
   `powershell -NoProfile -ExecutionPolicy Bypass -File tests/run-timing-test.ps1`
-  (compila con il g++ portatile in `work/tools`, poi lancia). **192 controlli
-  verdi** (`TUTTI I TEST PASSATI`, 0 falliti) sulla build rilasciata. Copre: griglia dal primo
+  (compila con il g++ portatile in `work/tools`, poi lancia). **268 controlli
+  verdi** (`TUTTI I TEST PASSATI`, 0 falliti) sull'albero corrente, 265 prima
+  delle tre prove del dub su pista ferma. Copre: griglia dal primo
   take, cap sui successivi, `FINE REC` anticipato, `FREE`, misure per canale,
   quantize su misura/battuta, count-in REC e PLAY, TAP/tempo, cambio rate,
   undo/redo multilivello, "una lunghezza fissa e un'impostazione, non una
@@ -449,11 +495,27 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   fare nulla, i tasti di una pista inesistente consumati senza effetto, `A` =
   undo e `Z` = redo. La sezione 6 (mute) e rimasta quella di prima perche il
   campo `mute` e il suo ripristino dall'import non sono cambiati.
+  Dalla 0.3.5 ci sono le **sezioni 44 e 45** (`una pista fermata non puo ripartire
+  fra due battute`, `[TUTTI] riporta ogni pista dall'inizio, sullo stesso frame`):
+  44 ferma la pista 2 a meta misura e la rimette in coda — `pendingAt` cade sul
+  confine della griglia (`(reenter - origin) % mf == 0`), l'uscita e ancora `0.4`
+  nel frame prima e `0.7` su quello del confine (quindi la testa riparte dal
+  campione 0 insieme all'altra), e un `OVERDUB` chiesto su una pista ferma aspetta
+  allo stesso modo; 45 preme `TUTTI` due volte — la prima ferma tutto, la seconda
+  le rimette giu **sulla stessa pressione** con `playPos` a zero e
+  `g_posOrigin == groupPress`, e il primo frame suonato e la testa di entrambe.
+  C'e anche il caso con `Quantize = MISURA` e `Count-in PLAY` attivo: le due piste
+  si posteggiano sullo **stesso** frame, che e pure `g_countInUntil` e
+  `g_posOrigin`, nell'attesa non esce nulla, e finita l'attesa partono insieme.
+  La sezione 33 one-shot e stata riscritta: il riavvio di una one-shot in
+  esecuzione ora aspetta il confine (`stopAt = rearm + mf`), prima partiva a meta
+  giro e si fermava dopo una misura, giocandone meno di una.
 - **Prova "le opzioni non fanno piu cadere l'app"**: `powershell -File
   tests/options-alive-probe.ps1` -> `alive after start: True`,
-  `title: CindyLooper 0.3.4`, `alive after options: True`.
-- **Prova del timing dalla UI**: `powershell -File tests/tempo-ui.ps1` — **93
-  esiti `OK`, 0 falliti** (`==> tempo panel: tutto ok`) sulla build rilasciata.
+  `title: CindyLooper 0.3.5`, `alive after options: True`.
+- **Prova del timing dalla UI**: `powershell -File tests/tempo-ui.ps1` — **113
+  esiti `OK`, 0 falliti** (`==> tempo panel: tutto ok`, finestra `840x717`)
+  sull'albero corrente.
   All'inizio salva `bin/cindylooper.ini` in `tests/out/cindylooper.ini.bak` e
   **azzera solo la sezione `[Timing]`** (le asserzioni descrivono lo stato di
   fabbrica), alla fine rimette a posto l'ini. Verifica: i sette controlli del
@@ -546,8 +608,27 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   posteggiata, la pressione ferma tutto (`ChannelStop` su tutti gli slot);
   altrimenti avvia solo le piste con `allStart`. Non esiste una versione
   "solo start".
-- Le piste marcate `All Start` si posteggiano sullo stesso confine di
-  `QuantizedStart`: la sincronia viene dall'orologio audio, non da un timer UI.
+- Le piste marcate `All Start` partono da **una decisione sola**: `GroupStartFrame`
+  calcola un frame unico e `g_groupStart` lo impone a ogni `StartChannelMode` del
+  giro. Riquantizzare pista per pista mette la seconda una misura dopo la prima,
+  perche dal secondo canale in poi `AnythingPlaying()` e vero.
+- Un via che riporta la testa al campione 0 (**`PLAY`**, o `OVERDUB` su pista
+  ferma) su una sessione gia in esecuzione va **sempre** sul confine, anche con
+  `Quantize = REC END`: due piste che partono fra due battute non si rimettono in
+  tempo da sole. `REC` e l'`OVERDUB` che nasce dalla chiusura di una take restano
+  sulla pressione (la prima e la presa che fa il tempo, il secondo non sposta la
+  testa). Non "semplificare" riportando tutto a `at = 0`.
+- `NextBoundary` si conta da `g_posOrigin`, **mai** da `g_streamFrames` diretto:
+  l'orologio della scheda avanza anche nel silenzio e un confine calcolato su di
+  lui cade fra due battute.
+- `StartChannelMode` **ritorna il frame** su cui ha posteggiato (0 = sulla
+  pressione) e `ChannelPlay` ci decide quando azzerare `playPos`; il callback,
+  quando fa scattare un `PLAY` posteggiato, azzera lui la testa. Spostare lo
+  `playPos = 0` sulla pressione fa partire la frase a meta battuta e poi la ferma
+  al confine, cioe gioca meno di un giro.
+- `TUTTI AVVIA/STOP` ribasa `g_posOrigin` sul frame del gruppo: dopo uno stop
+  totale la battuta 1 e dove la sessione riparte, non dove partì la prima presa
+  della giornata.
 - La rampa `playFade`/`fadeStep` e di **proprieta del callback**: la UI la arma
   (livello 0 + passo `kUnity / frames + 1`) e `ChannelStop`/`ChannelClear`/
   `ResetMixer` la spengono; nel campione si usa aritmetica fissa 16.16, mai una
@@ -654,10 +735,28 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   loop. Se il caso diventa reale, la scelta e' un gesto nuovo, non un nono
   pulsante.
 
+- **La ripartenza quantizzata e una regola nostra, non dell'unita', e non e mai
+  stata ascoltata**: `Quantize = REC END` sul 505 significa "il tasto risponde
+  subito", qui invece un `PLAY` che riporterebbe la testa al campione 0 aspetta il
+  confine della misura (fino a un giro intero: 2 s a 120 BPM). Il feedback c'e' —
+  la striscia si colora come se la pista suonasse e `TimeLeftSeconds()` (`:2664`)
+  conta i secondi che mancano — pero' con un ASIO reale va verificato che il gesto
+  sembri ancora suo. Se da fastidio, la scelta e' se tenere l'attesa anche su
+  `REC END` o legarla solo a `MISURA`/`BATTUTA`.
+- Le **registrazioni** restano dove le premi (con `REC END`): se parte una presa
+  fra due battute, la frase nasce fuori tempo e nessun riavvio la rimette a
+  posto. E' il comportamento dell'unita', e la via sua e `Quantize = MISURA` o
+  `BATTUTA`, oppure `Loop sync`.
+
 - Il nuovo layout a due colonne e giudicato dagli screenshot automatici (finestra
   sua, `window-shot.ps1`) e non dall'uso: le proporzioni fra le due colonne
   (`kLeftWidth` 418 / `kStripLeft` 430) sono una scelta mia, e lui le deve
   vedere sul suo schermo prima che diventi la forma definitiva.
+- Con un ASIO reale manca ancora l'ascolto di: `TUTTI` dopo uno stop (le piste
+  devono rientrare tutte dal primo campione, sullo stesso frame), la rimessa in
+  coda di una pista fermata a meta misura, il riavvio di una one-shot e il
+  `Count-in PLAY` insieme al gruppo.
+
 - La cronologia undo/redo non entra in `project.json`: dopo import/export i loop
   restano ma il contatore riparte da 1.
 - Con GCC manca la protezione SEH attorno a `ASIOExit`/`removeCurrentDriver`.
@@ -672,13 +771,18 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
    pressione di `STOP` con ogni `Arresto`, il `STOP` tenuto due secondi (cancellazione
    + LED che lampeggia durante l'arresto in coda), il ciclo del pulsante rotondo
    con le quattro `Azione Rec`, e le colonne `1qaz`..`8ik,` mentre una pista
-   registra.
-2. **Salvare il numero di piste** (e la memoria corrente): senza, un riavvio
+   registra. Dalla 0.3.5 aggiungere il tempo: fermare una pista a meta misura e
+   rimetterla in coda (deve entrare sul confine, non subito), e `TUTTI` dopo uno
+   stop (tutte dal primo campione, sullo stesso frame).
+2. **Rilasciare la 0.3.5** quando dice lui: il numero di versione e gia' a
+   `0.3.5` (`:5110`), README e handoff scritti; manca il suo `hrcr` perche' il
+   `v0.3.4` stesso non e ancora stato spinto ne' pubblicato su GitHub.
+3. **Salvare il numero di piste** (e la memoria corrente): senza, un riavvio
    perde le strisce e nasconde le impostazioni gia nell'ini.
-3. Per canale: `Pan` e `Play Level` in dB (oggi e una posizione 0..100), poi
+4. Per canale: `Pan` e `Play Level` in dB (oggi e una posizione 0..100), poi
    `Play Mode` MULTI/SINGLE e `Loop Sync`.
-4. `Sys:Display` a pagine (`MEMORY NUMBER` / `LEVEL` / `REVERSE` / `1SHOT` /
+5. `Sys:Display` a pagine (`MEMORY NUMBER` / `LEVEL` / `REVERSE` / `1SHOT` /
    `MULTI`) se serve fedelta, anche se il testo normale e piu leggibile.
-5. Metronomo con livello e uscita dedicati, poi sincronia MIDI.
-6. Effetti `INPUT`/`TRACK` (FX A-C, MULTI/SINGLE), poi rhythm e MIDI.
-7. Oltre i 5 canali: verificare che 8 piste con griglia reggano la CPU reale.
+6. Metronomo con livello e uscita dedicati, poi sincronia MIDI.
+7. Effetti `INPUT`/`TRACK` (FX A-C, MULTI/SINGLE), poi rhythm e MIDI.
+8. Oltre i 5 canali: verificare che 8 piste con griglia reggano la CPU reale.

@@ -10,6 +10,29 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 > usabili; il mixer ha ancora funzioni essenziali
 > (vedi [Limiti noti](#limiti-noti)).
 
+## Novità 0.3.5
+
+- **Una pista non può più ripartire fra due battute**: rimettere in coda una
+  riproduzione su una sessione che già suona la porta al **confine della misura
+  in corso**, non al momento del click. Vale per il pulsante rotondo, per il
+  tasto `PLAY`/`Q`/`W`…, per il riavvio di una pista `One shot` già in esecuzione
+  e per la sovraincisione chiesta su una pista ferma. Restano sulla pressione la
+  registrazione di una presa nuova (è lei che decide il tempo) e la chiusura di un
+  take che continua in overdub (la testa non si sposta).
+- **`TUTTI AVVIA/STOP` è una decisione sola**: la pressione che avvia il gruppo
+  calcola **un** frame per tutte le piste marcate `All Start`, le riporta tutte
+  al primo campione e da lì rifà partire il conteggio di misura e battuta. Con il
+  `Count-in PLAY` attivo le piste si parcheggiano sullo stesso frame invece di
+  entrare una misura dopo l'altra.
+- **I confini guardano l'inizio della sessione, non l'orologio della scheda**:
+  misura e battuta sono calcolati da quando è partita la prima presa — lo stesso
+  punto della riga `Misura/Battuta`. Prima la scheda continuava a girare anche nei
+  silenzi, quindi un confine "allineato" capitava in mezzo a una battuta e ogni
+  ripartenza portava il mixer fuori tempo.
+- **Test**: sezioni 44 e 45 della prova senza interfaccia (268 controlli) —
+  la ripresa che attende il confine e parte dal campione 0 insieme all'altra
+  pista, il dub su pista ferma, `TUTTI` dopo l'arresto e `TUTTI` col count-in.
+
 ## Novità 0.3.4
 
 - **Ogni striscia ha tre comandi, come sul 505**: il pulsante rotondo `▶/●`,
@@ -365,7 +388,10 @@ obj/                oggetti di build MSVC (ignorata da git)
    `FREE` o un numero di misure (uno slot per canale esistente, quattro per
    riga); `Quantize` decide se la chiusura di un take va al confine di `MISURA`
    o di `BATTUTA`, e `Count-in REC` / `Count-in PLAY` inseriscono una misura di
-   click prima di partire. Le scelte si applicano appena le cambi. Il `Beat`
+   click prima di partire. Con `REC END` la registrazione resta libera — è la
+   presa che fa il tempo — mentre una riproduzione rimessa in coda su una
+   sessione che già suona va comunque al confine della misura, perché due piste
+   che partono fra due battute non si rimettono più in tempo da sole. Le scelte si applicano appena le cambi. Il `Beat`
    non si può cambiare mentre esiste un loop. La riga `Parametri del canale`
    sceglie la pista su cui lavorano i comandi sotto: `Partenza` e `Arresto`
    (`Track:Start Mode` / `Stop Mode`), `Azione Rec` (`Rec:Rec Action`, l'ordine
@@ -648,6 +674,12 @@ allocazione e nessun mutex nel callback; lo stato condiviso passa solo da atomic
 - **Il take non si chiude sulla misura**: `Quantize` su `REC END` non sposta
   niente, la chiusura resta dove l'hai premuta; scegli `MISURA` o `BATTUTA` nel
   pannello `Tempo sessione`.
+- **Due piste sembrano fuori tempo**: se la frase è stata *registrata* fra due
+  battute, con `REC END` resta dov'è (l'unità fa così); `Quantize` su `MISURA` o
+  `BATTUTA` quantizza anche l'inizio della registrazione. Una pista fermata e
+  rimessa in coda, invece, non può più uscire dal tempo: parte dal confine della
+  misura in corso. Per rimettere giu tutto insieme dall'inizio usa `TUTTI
+  AVVIA/STOP`.
 - **Un canale non si sente**: controlla che non sia in `STOP`, che il volume non sia
   a zero e che il loop sia stato registrato (`FINE REC`).
 - **Un driver instabile fa chiudere l'app allo scaricamento**: nelle build GCC manca la

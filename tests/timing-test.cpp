@@ -116,8 +116,9 @@ static void AlignBar()
   while (mf > 0 && (Clock() % mf) != 0 && ++guard < 200000) RunSilence(1);
 }
 
-// Base state every section starts from: no loops, no grid, REC END quantize (a
-// press takes effect on the spot) and no count-in.
+// Base state every section starts from: no loops, no grid, no count-in and the
+// REC END quantize, where a press takes effect on the spot unless it would put a
+// playhead in the middle of the groove.
 static void ResetSession()
 {
   ChannelClear(0);
@@ -760,7 +761,8 @@ int main()
   RunSilence(static_cast<int>(mf));
   Check(ModeOf(0) == static_cast<int>(LooperMode::STOPPED), "one shot: si ferma dopo un giro");
 
-  // Retrigger Playback: pressing play again restarts the phrase from the start.
+  // Retrigger Playback: pressing play again restarts the phrase from the start,
+  // on the next boundary of the groove rather than between two beats.
   ResetSession();
   g_mixer.ch[0].oneShot.store(1);
   Record(0, mf, 0.1f, 0.00009f);
@@ -768,12 +770,19 @@ int main()
   const float midValue = Block(0.0f);
   Check(std::fabs(midValue - Data(0)[mf / 2]) < 2e-4f,
         "one shot: a meta misura la testa e a meta del loop");
+  const unsigned long long retriggerOrigin = g_posOrigin.load();
+  const unsigned long long retriggerClock = Clock();
   ChannelPlay(0);
-  Check(std::fabs(g_mixer.ch[0].stopAt.load() - (Clock() + mf)) <= 1,
-        "one shot: il riasso gioca una misura piena dal nuovo inizio");
+  const unsigned long long rearm = g_mixer.ch[0].pendingAt.load();
+  Check(PendingOf(0) == static_cast<int>(LooperMode::PLAY) && rearm > retriggerClock &&
+            (rearm - retriggerOrigin) % mf == 0 && rearm - retriggerClock <= mf,
+        "one shot: il riavvio parcheggia sulla battuta dopo la pressione");
+  Check(std::fabs(g_mixer.ch[0].stopAt.load() - (rearm + mf)) <= 1,
+        "one shot: il riavvio gioca una misura piena dal nuovo inizio");
+  RunUntil(rearm);
   const float afterRetrigger = Block(0.0f);
   Check(std::fabs(afterRetrigger - Data(0)[0]) < 1e-5f,
-        "one shot: PLAY durante l'esecuzione riporta al primo campione");
+        "one shot: al confine la ripresa riparte dal primo campione");
 
   // ------------------------ 34: Stop Mode IMMEDIATE stops on the button press
   ResetSession();
@@ -1071,6 +1080,87 @@ int main()
         "tasti: A fa Undo sulla pista 1");
   Check(HandleTrackKey('Z', 0) && TakeOf(0) == takesDone,
         "tasti: Z fa Redo sulla pista 1");
+
+  // ------------- 44: una pista fermata non puo ripartire fra due battute
+  // Con la grigia gia' in esecuzione la rimessa in play di una pista riporta la
+  // testa al primo campione: se lo facesse sulla pressione, la frase entrerebbe
+  // fuori tempo e porterebbe via il tempo a tutto il mixer.
+  ResetSession();
+  Record(0, mf, 0.4f);
+  Record(1, mf, 0.3f, 0.00002f);
+  RunSilence(static_cast<int>(mf) / 2);
+  ChannelStop(1);
+  Check(IsPlay(0) && ModeOf(1) == static_cast<int>(LooperMode::STOPPED),
+        "riavvio: la pista ferma lascia correre l'altra");
+  ChannelPlay(1);
+  const unsigned long long reenterOrigin = g_posOrigin.load();
+  const unsigned long long reenter = g_mixer.ch[1].pendingAt.load();
+  Check(PendingOf(1) == static_cast<int>(LooperMode::PLAY) && reenter > Clock() &&
+            reenter - Clock() <= mf / 2 + 1 && reenter > reenterOrigin &&
+            (reenter - reenterOrigin) % mf == 0,
+        "riavvio: la ripresa aspetta il confine della misura in corso");
+  RunUntil(reenter - 1);
+  const float stillQuiet = Block(0.0f);
+  Check(std::fabs(stillQuiet - 0.4f) < 1e-4f,
+        "riavvio: a meta battuta la pista e ancora zitta");
+  const float onTheBar = Block(0.0f);
+  Check(IsPlay(1) && std::fabs(onTheBar - 0.7f) < 1e-4f,
+        "riavvio: sul confine parte dal primo campione insieme alle altre");
+  // The same holds for an overdub asked for on a track that is standing still: it
+  // would start the pass from the top, so it waits for the bar too.
+  ChannelStop(1);
+  RunSilence(100);
+  ChannelOverdub(1);
+  const unsigned long long dubParkAt = g_mixer.ch[1].pendingAt.load();
+  Check(PendingOf(1) == static_cast<int>(LooperMode::OVERDUB) && dubParkAt > Clock() &&
+            (dubParkAt - reenterOrigin) % mf == 0 && !IsDub(1),
+        "dub su pista ferma: anche lui aspetta il confine della misura");
+  LetTakeStart(1);
+  Check(IsDub(1), "dub su pista ferma: al confine la sovraincisione parte");
+  ChannelOverdub(1);
+  Check(IsPlay(1), "dub su pista ferma: la chiusura resta una riproduzione");
+
+  // ------------- 45: [TUTTI] riporta ogni pista dall'inizio, sullo stesso frame
+  ResetSession();
+  Record(0, mf, 0.4f, 0.00001f);
+  Record(1, mf, 0.3f, 0.00002f);
+  AllStartStop();
+  Check(ModeOf(0) == static_cast<int>(LooperMode::STOPPED) &&
+            ModeOf(1) == static_cast<int>(LooperMode::STOPPED),
+        "tutti: la prima pressione ferma ogni pista");
+  Check(Block(0.0f) < 1e-5f, "tutti: dopo l'arresto non esce piu' nulla");
+  RunSilence(static_cast<int>(mf) / 2);
+  const unsigned long long groupPress = Clock();
+  AllStartStop();
+  const unsigned long long groupOrigin = g_posOrigin.load();
+  Check(IsPlay(0) && IsPlay(1), "tutti: la seconda pressione le rimette giu' entrambe");
+  Check(groupOrigin == groupPress && g_mixer.ch[0].playPos.load() == 0 &&
+            g_mixer.ch[1].playPos.load() == 0,
+        "tutti: ogni pista riprende dal primo campione e la battuta riparte da li'");
+  Check(std::fabs(Block(0.0f) - (0.4f + 0.3f)) < 1e-5f,
+        "tutti: il primo frame suonato e la testa di entrambe le frasi");
+
+  // With the count-in on, the group is one decision: both tracks park on the same
+  // frame, the one the bar readout starts from, not a measure one after the other.
+  ResetSession();
+  Record(0, mf, 0.4f, 0.00001f);
+  Record(1, mf, 0.3f, 0.00002f);
+  AllStartStop();
+  g_quantize.store(1);
+  g_countInPlay.store(1, std::memory_order_relaxed);
+  RunSilence(static_cast<int>(mf) / 3);
+  AllStartStop();
+  const unsigned long long parked0 = g_mixer.ch[0].pendingAt.load();
+  const unsigned long long parked1 = g_mixer.ch[1].pendingAt.load();
+  Check(PendingOf(0) == static_cast<int>(LooperMode::PLAY) &&
+            PendingOf(1) == static_cast<int>(LooperMode::PLAY) && parked0 == parked1 &&
+            parked0 == g_countInUntil.load() && parked0 == g_posOrigin.load(),
+        "tutti col count-in: le piste si parcheggiano tutte sullo stesso frame");
+  RunUntil(parked0 - 1);
+  Check(Block(0.0f) < 1e-5f, "tutti col count-in: nell'attesa le piste stanno zitte");
+  const float groupGo = Block(0.0f);
+  Check(IsPlay(0) && IsPlay(1) && std::fabs(groupGo - (0.4f + 0.3f)) < 1e-5f,
+        "tutti col count-in: finita l'attesa partono insieme dalla testa");
 
   std::printf("\n");
   if (g_failures == 0) std::printf("TUTTI I TEST PASSATI\n");

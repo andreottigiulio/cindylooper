@@ -615,6 +615,12 @@ std::atomic<int> g_fadeMeasures{1};
 // Stream-clock frame the measure/beat display counts from: the moment the
 // first take of the session starts, so "misura 1" is where the playing began.
 std::atomic<unsigned long long> g_posOrigin{0};
+// Set while ALL START is arming its tracks: every one of them takes the frame
+// below instead of running the quantizer for itself, which would park them one
+// bar apart. The frame may be zero (start on the press), so the flag is what
+// marks a group start.
+bool g_groupStart = false;
+unsigned long long g_groupStartAt = 0;
 
 // Frames of one measure: beats per measure, each one worth 4/denominator of a
 // minute at the given tempo. Zero when any input is unusable.
@@ -744,9 +750,12 @@ void StartAsio4AllInstall(HWND parent);
 // Session timing helpers: the grid math lives with the state, the strip and
 // status refreshes are needed by both the command paths and the dialogs.
 double SessionRate();
+bool AnythingPlaying();
 unsigned TakeFrameLimit(const MixerChannel& ch, double rate);
 void CancelPendingStart(MixerChannel& ch);
-void StartChannelMode(MixerChannel& ch, int mode, bool recording);
+// Arms the transition and returns the frame it parked it on, zero when the
+// change happens on the press.
+unsigned long long StartChannelMode(MixerChannel& ch, int mode);
 void QuantizeTakeEnd(MixerChannel& ch);
 // Loop Sync: bind a recorded phrase to the session Loop Length.
 void SnapToLoopLength(MixerChannel& ch);
@@ -1226,6 +1235,9 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
     if (clock < ch.pendingAt.load(std::memory_order_relaxed)) continue;
     ch.pendingMode.store(-1, std::memory_order_release);
     ch.mode.store(pending, std::memory_order_release);
+    // The press asked for the phrase from its first sample, on this frame.
+    if (pending == static_cast<int>(LooperMode::PLAY))
+      ch.playPos.store(0, std::memory_order_relaxed);
     // The take it was waiting for has started: the count-in is over.
     if (g_countInUntil.load(std::memory_order_relaxed) <=
         ch.pendingAt.load(std::memory_order_relaxed))
@@ -3142,25 +3154,43 @@ double SessionRate()
   return sr;
 }
 
-// The next clock frame that starts a bar (or a beat): a press exactly on the
-// boundary is not delayed.
+// The next frame on which a step of the groove begins; a press exactly on the
+// boundary is not delayed. The reference is the instant the session's first take
+// started (g_posOrigin, the same one the measure/beat readout counts from), never
+// a multiple of the raw stream clock: the card keeps running while the player is
+// silent, so aligning to it would put a late start off phase with the loops that
+// are already playing.
 unsigned long long NextBoundary(unsigned long long step)
 {
   if (step == 0) return 0;
   const unsigned long long now = g_streamFrames.load(std::memory_order_relaxed);
-  return (now % step == 0) ? now : (now / step + 1) * step;
+  const unsigned long long origin = g_posOrigin.load(std::memory_order_relaxed);
+  const unsigned long long base = (origin > 0 && origin <= now) ? origin : 0;
+  const unsigned long long rel = now - base;
+  return base + ((rel % step == 0) ? rel : (rel / step + 1) * step);
 }
 
 // Where the RC-505 quantizes a start: MEASURE waits for the next bar for
 // recording, overdub and playback; BEAT waits for a bar when recording and for
 // a beat when overdubbing or playing; REC END never waits. Zero means act now.
-unsigned long long QuantizedStart(bool recording)
+// `running` is the state the track itself is in when the start is armed.
+// REC END has one exception here, and it is the mixer's own rule: a start that
+// puts the playhead back at the top of a phrase (a playback, or an overdub on a
+// track that was standing still) has to land on the groove of the loops already
+// playing, or the whole session goes out of time. A take closing into an overdub
+// leaves the head running, so it stays on the press, and a fresh take is the one
+// thing that establishes the groove, so REC END records it where it was played.
+unsigned long long QuantizedStart(int mode, bool running)
 {
+  const bool recording = mode == static_cast<int>(LooperMode::REC);
+  const bool headRestart =
+      mode == static_cast<int>(LooperMode::PLAY) ||
+      (mode == static_cast<int>(LooperMode::OVERDUB) && !running);
   const int q = g_quantize.load(std::memory_order_relaxed);
-  if (q == 0) return 0;
+  if (q == 0 && (!headRestart || !AnythingPlaying())) return 0;
   const double rate = SessionRate();
-  if (q == 1) return NextBoundary(static_cast<unsigned long long>(SessionMeasureFrames(rate)));
-  const double step = recording ? SessionMeasureFrames(rate) : SessionBeatFrames(rate);
+  const double step = (q == 2 && !recording) ? SessionBeatFrames(rate)
+                                             : SessionMeasureFrames(rate);
   return NextBoundary(static_cast<unsigned long long>(step));
 }
 
@@ -3261,17 +3291,28 @@ bool ArmDeferredStop(MixerChannel& ch)
 
 // Arms the transition: immediately when the grid says so, otherwise parked on
 // the audio clock, with a measure of count-in in front when the RC-505 would
-// count in (and nothing is playing yet).
-void StartChannelMode(MixerChannel& ch, int mode, bool recording)
+// count in (and nothing is playing yet). Returns the frame the change lands on,
+// zero when it happens on the press.
+unsigned long long StartChannelMode(MixerChannel& ch, int mode)
 {
-  unsigned long long at = QuantizedStart(recording);
+  const bool recording = mode == static_cast<int>(LooperMode::REC);
+  const int was = ch.mode.load(std::memory_order_acquire);
+  const bool running = was == static_cast<int>(LooperMode::REC) ||
+                       was == static_cast<int>(LooperMode::PLAY) ||
+                       was == static_cast<int>(LooperMode::OVERDUB);
+  // A group start already decided its frame for every track it starts; going
+  // through the quantizer per track would put them one bar apart.
+  const bool group = g_groupStart;
+  unsigned long long at = group ? g_groupStartAt : QuantizedStart(mode, running);
   const double rate = SessionRate();
   const double mf = SessionMeasureFrames(rate);
   const bool first = !AnythingPlaying();
 
   const int countIn = recording ? g_countInRec.load(std::memory_order_relaxed)
                                 : g_countInPlay.load(std::memory_order_relaxed);
-  if (countIn != 0 && mf > 0.0 && first) {
+  if (group) {
+    // GroupStartFrame published the count-in and the origin for the whole group.
+  } else if (countIn != 0 && mf > 0.0 && first) {
     const unsigned long long now = g_streamFrames.load(std::memory_order_relaxed);
     at = now + static_cast<unsigned long long>(mf);
     g_countInUntil.store(at, std::memory_order_relaxed);
@@ -3281,7 +3322,7 @@ void StartChannelMode(MixerChannel& ch, int mode, bool recording)
 
   // The measure/beat read counts the groove from this first start, which the
   // quantize has just placed on a boundary of the audio clock.
-  if (first)
+  if (first && !group)
     g_posOrigin.store(at ? at : g_streamFrames.load(std::memory_order_relaxed),
                       std::memory_order_relaxed);
 
@@ -3301,10 +3342,11 @@ void StartChannelMode(MixerChannel& ch, int mode, bool recording)
 
   if (at == 0) {
     ch.mode.store(mode, std::memory_order_release);
-    return;
+    return 0;
   }
   ch.pendingAt.store(at, std::memory_order_relaxed);
   ch.pendingMode.store(mode, std::memory_order_release);
+  return at;
 }
 
 // REC END and its two supersets snap the end of a take to the nearest bar, so a
@@ -3478,7 +3520,7 @@ void ChannelRec(int idx)
   ch.playPos.store(0, std::memory_order_relaxed);
   ch.recordRate.store(sr, std::memory_order_relaxed);
   ch.recLimitFrames.store(TakeFrameLimit(ch, sr), std::memory_order_relaxed);
-  StartChannelMode(ch, static_cast<int>(LooperMode::REC), true);
+  StartChannelMode(ch, static_cast<int>(LooperMode::REC));
   UpdateChannelStrip(idx);
 }
 
@@ -3495,9 +3537,11 @@ void ChannelPlay(int idx)
                          mode == static_cast<int>(LooperMode::PLAY);
   if (!retrigger && mode != static_cast<int>(LooperMode::STOPPED)) return;
   if (StopPending(ch) && !retrigger) return;
-  // Play always restarts the loop from its first sample.
-  ch.playPos.store(0, std::memory_order_relaxed);
-  StartChannelMode(ch, static_cast<int>(LooperMode::PLAY), false);
+  // Play restarts the loop from its first sample. When the quantize parks the
+  // start on a boundary the jump happens there, not on the press: a phrase put
+  // back between two beats would take the whole mixer out of time.
+  const unsigned long long at = StartChannelMode(ch, static_cast<int>(LooperMode::PLAY));
+  if (at == 0) ch.playPos.store(0, std::memory_order_relaxed);
   ArmOneShotPlay(ch);
   UpdateChannelStrip(idx);
 }
@@ -3538,6 +3582,25 @@ void ChannelStop(int idx)
   UpdateChannelStrip(idx);
 }
 
+// The frame a group start puts every track on: the count-in bar when the count-in
+// is on, otherwise the next boundary of the session quantize. It is decided once,
+// and it becomes the origin the measure readout counts from, so the tracks all
+// come in together and on the grid. Zero means "on the spot", which every track
+// then does on the same press.
+unsigned long long GroupStartFrame()
+{
+  const double mf = SessionMeasureFrames(SessionRate());
+  const unsigned long long now = g_streamFrames.load(std::memory_order_relaxed);
+  const int countIn = g_countInPlay.load(std::memory_order_relaxed);
+  const bool counted = countIn != 0 && mf > 0.0;
+  const unsigned long long at =
+      counted ? now + static_cast<unsigned long long>(mf)
+              : QuantizedStart(static_cast<int>(LooperMode::PLAY), false);
+  g_countInUntil.store(counted ? at : 0, std::memory_order_relaxed);
+  g_posOrigin.store(at ? at : now, std::memory_order_relaxed);
+  return at;
+}
+
 // The [ALL START/STOP] button of the unit: one press starts every track marked
 // in "All Start" on the same grid boundary, the next one stops everything that
 // is running or waiting, tracks with no phrase included.
@@ -3560,9 +3623,17 @@ void AllStartStop()
     for (int i = 0; i < n; ++i) ChannelStop(i);
     return;
   }
+  // Every track the group plays is restarted by ChannelPlay, which takes the
+  // phrase from its first sample on the frame this press decided: nothing here
+  // may come in already halfway through the loop.
+  g_groupStart = true;
+  g_groupStartAt = GroupStartFrame();
   for (int i = 0; i < n; ++i) {
-    if (g_mixer.ch[i].allStart.load(std::memory_order_relaxed)) ChannelPlay(i);
+    if (!g_mixer.ch[i].allStart.load(std::memory_order_relaxed)) continue;
+    ChannelPlay(i);
   }
+  g_groupStartAt = 0;
+  g_groupStart = false;
 }
 
 // Toggles overdub on the existing loop: playback continues while the input is
@@ -3590,7 +3661,7 @@ void ChannelOverdub(int idx)
     if (StopPending(ch)) return;
     EndOtherTakes(idx);
     BeginTakeHistory(ch);
-    StartChannelMode(ch, static_cast<int>(LooperMode::OVERDUB), false);
+    StartChannelMode(ch, static_cast<int>(LooperMode::OVERDUB));
   }
   UpdateChannelStrip(idx);
 }
@@ -5036,7 +5107,7 @@ LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
 // the program. Only system DLLs are used and nothing but the exe is replaced,
 // so cindylooper.ini and exported projects always survive an update.
 
-constexpr const char* kAppVersion = "0.3.4";
+constexpr const char* kAppVersion = "0.3.5";
 constexpr const char* kIniSectionUpdate = "Update";
 constexpr const char* kReleaseUrl =
     "https://api.github.com/repos/andreottigiulio/cindylooper/releases/latest";
