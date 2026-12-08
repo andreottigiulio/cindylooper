@@ -317,19 +317,19 @@ sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
      controlla le lunghezze dei canali e risponde con il messaggio
      "Il Beat non si puo cambiare dopo aver registrato un loop."
      (`src/main.cpp:1951-1959`), come sulla macchina vera.
-2. **`Misure del loop`: preferenza vs griglia** (`src/main.cpp:484-487`). Nuovo
+2. **`Misure del loop`: preferenza vs griglia** (`src/main.cpp:563-565`). Nuovo
    `g_loopLenPref` = cosa l'utente ha scelto (0 = AUTO, N = fisso);
    `g_gridMeasures` = la griglia viva, che può essere stata catturata da un take.
-   - `ClearSessionGrid()` (`:565`) **ripristina il fisso** invece di azzerare:
+   - `ClearSessionGrid()` (`:665`) **ripristina il fisso** invece di azzerare:
      una lunghezza fissa è un'impostazione, non una griglia catturata.
-   - `ClaimLoopGrid()` (`:576`) cattura in AUTO arrotondando per eccesso a un
+   - `ClaimLoopGrid()` (`:676`) cattura in AUTO arrotondando per eccesso a un
      numero intero di misure (max `kMaxGridMeasures` = 32).
    - `RestoreSavedSettings()` ri-àncora il griglia fissa **dopo** che il rate del
      driver è reale (`g_loopRate` + `RecomputeSessionGrid`), perché il timing è
      stato caricato prima che il driver esistesse.
-3. **`Measure` per canale**: `MixerChannel::measure` (`src/main.cpp:343`) con
+3. **`Measure` per canale**: `MixerChannel::measure` (`src/main.cpp:403`) con
    `kMeasureAuto` (-2) / `kMeasureFree` (-1) / 1…32, più `g_measurePref[]`
-   (`:512`) che conserva il valore anche degli slot senza striscia.
+   (`:590`) che conserva il valore anche degli slot senza striscia.
    `TakeFrameLimit()` (`:2835`) è il tetto del take: `FREE` = solo il cap di
    30 s, numero = quel numero di misure, `AUTO` = la griglia di sessione.
 4. **Quantize** (`g_quantize`, 0 = `REC END`, 1 = `MISURA`, 2 = `BATTUTA`):
@@ -714,6 +714,15 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   ripreme `Aggiungi canale` dopo il riavvio.
 - Il conteggio parte dalla battuta della prima partenza di gruppo dopo lo stop,
   non e una posizione assoluta del nastro.
+- **La Loop Length AUTO e misurata in misure intere, per eccesso**: con i default
+  (`Loop sync` ON + `Misure del loop` AUTO) il primo take chiuso definisce il giro
+  e le piste syncate vengono chiuse o allungate li, come sul 505 (manuale p.13
+  `Loop Sync`, p.16 `Play:Loop Length AUTO`, p.12 `Measure AUTO`), pero un giro di
+  13,7 s a 120 BPM 4/4 diventa 14,0 s = 7 misure. Il manuale esprime la Loop
+  Length in numero di misure, quindi l'unita dovrebbe fare altrettanto, ma non e
+  stato misurato sul 505 vero. Se vuole la durata esatta della frase, si cambia
+  solo l'arrotondamento di `ClaimLoopGrid()` (`:676`); la sezione 37 dell'harness
+  e` quella che prova il comportamento di fabbrica.
 - Il `Measure` per canale e le impostazioni di gruppo/parametri stanno nel
   pannello `Tempo sessione`, non sulla striscia: la striscia ha solo il pulsante
   rotondo, il `STOP` e la levetta, perche' l'unita' per pista ha quelli.

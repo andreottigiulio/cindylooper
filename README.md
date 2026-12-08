@@ -417,9 +417,13 @@ registra lo stesso canale di ingresso; il loop dura al massimo 30 secondi alla
 frequenza corrente (buffer allocato alla prima registrazione); i formati campione supportati
 sono int16, int24, int32 e float32 LSB. Registrare richiede lo streaming attivo; in
 overdub il campione memorizzato viene limitato a ±1 per evitare accumuli fuori scala.
-Il primo loop completato fissa la durata della sessione: gli altri si fermano su
-quella lunghezza (o prima, chiudendoli a mano) e non vengono mai tagliati. Con
-`Misure del loop` fisse, invece, la griglia la decide l'impostazione e resta
+Il primo loop completato fissa la **Loop Length** della sessione, arrotondata al numero
+di misure intero successivo. Con `Loop sync` attivo — è il default di fabbrica, quindi
+non devi impostare niente — le piste successive si chiudono su quella durata: se la
+frase è più corta viene allungata con silenzio, se è più lunga viene tagliata al giro,
+come sull'RC-505. Con `Loop sync` spento la pista ripete invece la propria frase, e
+riaccendendolo riprende il giro della sessione (la coda oltre il giro non è persa).
+Con `Misure del loop` fisse, invece, la griglia la decide l'impostazione e resta
 anche dopo aver cancellato la pista (il `STOP` tenuto due secondi).
 
 Chiavi in `cindylooper.ini`:
