@@ -1,13 +1,15 @@
 # Handoff — CindyLooper 0.3.5 (rilasciato)
 
-Stato al 2026-12-07. Progetto: host ASIO minimale con mixer di loop multicanale
+Stato al 2026-12-08. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
 estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
 italiano, stringhe letterali solo ASCII (le chiamate `*A` le interpreta in
-CP1252, non UTF-8). Base rilasciata: **`v0.3.5`** (ripartenze sul confine della
-griglia, `TUTTI` a decisione unica; tag + zip `cindylooper-0.3.5-win64.zip`
-**locali**: nessun tag e' stato spinto e nessuna GitHub release e' stata creata,
-ne' per la 0.3.4 ne' per la 0.3.5, per sua scelta. Prima `v0.3.4` (striscia a tre
+CP1252, non UTF-8). Base rilasciata: **`v0.3.5`** (commit/tag `67ea236`, ripartenze
+sul confine della griglia, `TUTTI` a decisione unica; zip locale
+`work/dist/cindylooper-0.3.5-win64.zip`, 367 KB, md5
+`a50a42a9125fdae32a6121215b31c6c3`, solo exe + README) e **locale**: nessun tag e'
+stato spinto e nessuna GitHub release e' stata creata, ne' per la 0.3.4 ne' per la
+0.3.5, per sua scelta. Prima `v0.3.4` (striscia a tre
 comandi, `STOP` tenuto 2 s,
 tastiera `1qaz`..`8ik,`), `v0.3.3` (pannello `Tempo
 sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
