@@ -1,16 +1,19 @@
-# Handoff — CindyLooper 0.3.5 (non rilasciato)
+# Handoff — CindyLooper 0.3.5 (rilasciato)
 
 Stato al 2026-12-07. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
 estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
 italiano, stringhe letterali solo ASCII (le chiamate `*A` le interpreta in
-CP1252, non UTF-8). Base rilasciata: **`v0.3.4`** (commit `94f5732`, tag e zip
-`cindylooper-0.3.4-win64.zip` **locali**: la GitHub release e il `git push` non
-sono stati fatti, per sua scelta). Prima di essa `v0.3.3` (pannello `Tempo
+CP1252, non UTF-8). Base rilasciata: **`v0.3.5`** (ripartenze sul confine della
+griglia, `TUTTI` a decisione unica; tag + zip `cindylooper-0.3.5-win64.zip`
+**locali**: nessun tag e' stato spinto e nessuna GitHub release e' stata creata,
+ne' per la 0.3.4 ne' per la 0.3.5, per sua scelta. Prima `v0.3.4` (striscia a tre
+comandi, `STOP` tenuto 2 s,
+tastiera `1qaz`..`8ik,`), `v0.3.3` (pannello `Tempo
 sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
 (tempo/beat/misure RC-505, guida al primo avvio).
 
-## Fatto in questo giro (0.3.5, non rilasciato)
+## Fatto in questo giro (0.3.5, rilasciato)
 
 1. **Le ripartenze non possono piu cadere fra due battute** (richiesta: "non ha
    senso che una volta registrati 3 4 canali vi sia modo di farli partire
@@ -774,9 +777,10 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
    registra. Dalla 0.3.5 aggiungere il tempo: fermare una pista a meta misura e
    rimetterla in coda (deve entrare sul confine, non subito), e `TUTTI` dopo uno
    stop (tutte dal primo campione, sullo stesso frame).
-2. **Rilasciare la 0.3.5** quando dice lui: il numero di versione e gia' a
-   `0.3.5` (`:5110`), README e handoff scritti; manca il suo `hrcr` perche' il
-   `v0.3.4` stesso non e ancora stato spinto ne' pubblicato su GitHub.
+2. **Spingere e pubblicare** quando dice lui: la 0.3.5 e' rilasciata (commit +
+   tag + zip), ma `v0.3.4` e `v0.3.5` restano locali. Finche' la release non
+   esiste, l'updater integrato non la puo offrire a chi ha una build piu' vecchia
+   e il `v0.3.4` stesso non e ancora stato spinto ne' pubblicato su GitHub.
 3. **Salvare il numero di piste** (e la memoria corrente): senza, un riavvio
    perde le strisce e nasconde le impostazioni gia nell'ini.
 4. Per canale: `Pan` e `Play Level` in dB (oggi e una posizione 0..100), poi
