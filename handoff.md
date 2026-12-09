@@ -4,8 +4,10 @@ Stato al 2026-12-09. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
 estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
 italiano, stringhe letterali solo ASCII (le chiamate `*A` le interpreta in
-CP1252, non UTF-8). Base rilasciata: **`v0.3.6`** (commit/tag sotto, zip locale
-`work/dist/cindylooper-0.3.6-win64.zip`, `UNDO` per pista sulla striscia, redo
+CP1252, non UTF-8). Base rilasciata: **`v0.3.6`** (commit/tag `67339e6`, zip
+`work/dist/cindylooper-0.3.6-win64.zip`, 369 KB, md5
+`4a9f05acec361a316af3cf9cb8cdd16f`, solo exe + README; `UNDO` per pista sulla
+striscia, redo
 senza pulsante) e **locale**: come per `v0.3.4` e `v0.3.5`, nessun tag e' stato
 spinto e nessuna GitHub release e' stata creata, per sua scelta. Prima `v0.3.5`
 (ripartenze sul confine della griglia, `TUTTI` a decisione unica; zip 367 KB, md5
