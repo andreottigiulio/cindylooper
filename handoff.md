@@ -1,21 +1,21 @@
-# Handoff — CindyLooper 0.3.6 (in sviluppo)
+# Handoff — CindyLooper 0.3.6 (rilasciato)
 
 Stato al 2026-12-09. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
 estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
 italiano, stringhe letterali solo ASCII (le chiamate `*A` le interpreta in
-CP1252, non UTF-8). Base rilasciata: **`v0.3.5`** (commit/tag `67ea236`, ripartenze
-sul confine della griglia, `TUTTI` a decisione unica; zip locale
-`work/dist/cindylooper-0.3.5-win64.zip`, 367 KB, md5
-`a50a42a9125fdae32a6121215b31c6c3`, solo exe + README) e **locale**: nessun tag e'
-stato spinto e nessuna GitHub release e' stata creata, ne' per la 0.3.4 ne' per la
-0.3.5, per sua scelta. Prima `v0.3.4` (striscia a tre
+CP1252, non UTF-8). Base rilasciata: **`v0.3.6`** (commit/tag sotto, zip locale
+`work/dist/cindylooper-0.3.6-win64.zip`, `UNDO` per pista sulla striscia, redo
+senza pulsante) e **locale**: come per `v0.3.4` e `v0.3.5`, nessun tag e' stato
+spinto e nessuna GitHub release e' stata creata, per sua scelta. Prima `v0.3.5`
+(ripartenze sul confine della griglia, `TUTTI` a decisione unica; zip 367 KB, md5
+`a50a42a9125fdae32a6121215b31c6c3`), `v0.3.4` (striscia a tre
 comandi, `STOP` tenuto 2 s,
 tastiera `1qaz`..`8ik,`), `v0.3.3` (pannello `Tempo
 sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
 (tempo/beat/misure RC-505, guida al primo avvio).
 
-## Fatto in questo giro (0.3.6, non rilasciato)
+## Fatto in questo giro (0.3.6, rilasciato)
 
 1. **`UNDO` sulla striscia di ogni pista** (richiesta: "un pulsante undo ... sul
    canale a destra del tasto rotondo e stop prima dello slider del volume. ogni
@@ -845,9 +845,12 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
    con le quattro `Azione Rec`, e le colonne `1qaz`..`8ik,` mentre una pista
    registra. Dalla 0.3.5 aggiungere il tempo: fermare una pista a meta misura e
    rimetterla in coda (deve entrare sul confine, non subito), e `TUTTI` dopo uno
-   stop (tutte dal primo campione, sullo stesso frame).
-2. **Spingere e pubblicare** quando dice lui: la 0.3.5 e' rilasciata (commit +
-   tag + zip), ma `v0.3.4` e `v0.3.5` restano locali. Finche' la release non
+   stop (tutte dal primo campione, sullo stesso frame). Dalla 0.3.6 aggiungere
+   l'`UNDO` della striscia: premuto con prese vere, deve scalare un take alla
+   volta sulla sola pista e spegnersi quando la storia finisce o mentre registra.
+2. **Spingere e pubblicare** quando dice lui: la 0.3.6 e' rilasciata (commit +
+   tag + zip), ma `v0.3.4`, `v0.3.5` e `v0.3.6` restano locali. Finche' la
+   release non
    esiste, l'updater integrato non la puo offrire a chi ha una build piu' vecchia
    e il `v0.3.4` stesso non e ancora stato spinto ne' pubblicato su GitHub.
 3. **Salvare il numero di piste** (e la memoria corrente): senza, un riavvio
