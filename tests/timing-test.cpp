@@ -116,6 +116,57 @@ static void AlignBar()
   while (mf > 0 && (Clock() % mf) != 0 && ++guard < 200000) RunSilence(1);
 }
 
+// The output of the next `frames` callbacks, one sample each: what the stream
+// would actually play, so a click train can be read frame by frame.
+static std::vector<float> Tap(int frames, float input = 0.0f)
+{
+  std::vector<float> out;
+  out.reserve(static_cast<size_t>(frames));
+  for (int i = 0; i < frames; ++i) out.push_back(Block(input));
+  return out;
+}
+
+// The loudest sample of a stretch, positive or negative: how strong a click is.
+static float PeakOf(const std::vector<float>& v, int from, int to)
+{
+  float peak = 0.0f;
+  for (int i = from; i < to && i < static_cast<int>(v.size()); ++i)
+    peak = std::max(peak, std::fabs(v[static_cast<size_t>(i)]));
+  return peak;
+}
+
+// Sign changes: the way to tell a TI from a TA without a FFT, since a higher
+// tone crosses zero more often in the same number of frames.
+static int Crossings(const std::vector<float>& v, int from, int to)
+{
+  int n = 0;
+  for (int i = from + 1; i < to && i < static_cast<int>(v.size()); ++i) {
+    const float a = v[static_cast<size_t>(i - 1)];
+    const float b = v[static_cast<size_t>(i)];
+    if ((a < 0.0f) != (b < 0.0f) && std::fabs(a) > 0.01f && std::fabs(b) > 0.01f) ++n;
+  }
+  return n;
+}
+
+// The click onsets inside a capture: the first frame of each burst, so the beat
+// spacing can be measured instead of assumed. `gap` is how many quiet frames a
+// burst needs to finish before the next one counts, because a sine crosses zero
+// in the middle of itself.
+static std::vector<int> Onsets(const std::vector<float>& v, float floor, int gap)
+{
+  std::vector<int> at;
+  int quiet = gap;
+  for (int i = 0; i < static_cast<int>(v.size()); ++i) {
+    if (std::fabs(v[static_cast<size_t>(i)]) > floor) {
+      if (quiet >= gap) at.push_back(i);
+      quiet = 0;
+    } else {
+      ++quiet;
+    }
+  }
+  return at;
+}
+
 // Base state every section starts from: no loops, no grid, no count-in and the
 // REC END quantize, where a press takes effect on the spot unless it would put a
 // playhead in the middle of the groove.
@@ -130,6 +181,7 @@ static void ResetSession()
   g_quantize.store(0);
   g_countInRec.store(0);
   g_countInPlay.store(0);
+  g_metronome.store(0);
   g_tempo.store(120.0);
   g_beatNum.store(4);
   g_beatDen.store(4);
@@ -1199,6 +1251,98 @@ int main()
   while (UndoReady(1)) ChannelUndo(1);
   Check(g_mixer.ch[1].undoReady == 0 && g_mixer.ch[0].undoReady == 1,
         "scalata la seconda: il suo tasto si spegne, l'altro resta acceso");
+
+  // ------------------------- 47: il metronomo a due toni sulla griglia
+  const int gap = static_cast<int>(bf / 4);
+  // Off by default and silent: the click only exists while the key is down.
+  ResetSession();
+  Check(g_metronome.load() == 0, "metronomo: spento di fabbrica");
+  AlignBar();
+  {
+    const std::vector<float> quiet = Tap(static_cast<int>(mf));
+    float loudest = 0.0f;
+    for (size_t i = 0; i < quiet.size(); ++i) loudest = std::max(loudest, std::fabs(quiet[i]));
+    Check(loudest < 1e-6f, "metronomo spento: dalla cassa non esce niente");
+  }
+
+  // On: one click per beat, so four in a 4/4 measure, spaced exactly bf frames,
+  // the first of them on the down-beat because the bar was aligned first.
+  g_metronome.store(1);
+  AlignBar();
+  std::vector<float> roll = Tap(static_cast<int>(mf));
+  std::vector<int> beats = Onsets(roll, 0.05f, gap);
+  Check(beats.size() == 4, "metronomo acceso: un click per battuta");
+  bool even = beats.size() == 4 && beats[0] <= 2;
+  for (size_t i = 1; i < beats.size(); ++i)
+    even = even && beats[i] - beats[i - 1] == static_cast<int>(bf);
+  Check(even, "i click sono lontani una battuta e il TI apre la misura");
+
+  // TI against TA: louder and higher. The zero crossings stand in for the pitch,
+  // since a finer tone flips sign more often in the same number of frames.
+  const float accent = PeakOf(roll, 0, static_cast<int>(bf));
+  const float normal = PeakOf(roll, static_cast<int>(bf), static_cast<int>(bf) * 2);
+  Check(accent > normal * 1.2f, "il TI e' piu forte del TA");
+  const int accentHz = Crossings(roll, 0, 40);
+  const int normalHz = Crossings(roll, static_cast<int>(bf), static_cast<int>(bf) + 40);
+  Check(accentHz > normalHz && accentHz >= 18 && normalHz >= 8 && normalHz <= 22,
+        "il TI ha un tono piu acuto del TA (1500 contro 950 Hz)");
+
+  // The train keeps counting across the bar line, so the next measure opens on a
+  // TI too instead of sliding by one beat.
+  roll = Tap(static_cast<int>(mf));
+  beats = Onsets(roll, 0.05f, gap);
+  Check(beats.size() == 4 && beats[0] <= 2 &&
+            PeakOf(roll, 0, static_cast<int>(bf)) > normal * 1.2f,
+        "misura dopo: il TI torna sul primo battere");
+
+  // The metronome waits for the count-in instead of stacking on it. A take armed
+  // half a beat off the grid would show eight bursts if both trains ran, so the
+  // count of four says the click heard is only the count-in's.
+  ResetSession();
+  g_metronome.store(1);
+  g_countInRec.store(1);
+  AlignBar();
+  RunSilence(static_cast<int>(bf / 2));
+  ChannelRec(0);
+  Check(PendingOf(0) == static_cast<int>(LooperMode::REC), "count-in col metronomo: attesa armata");
+  {
+    const std::vector<float> both = Tap(static_cast<int>(mf));
+    const std::vector<int> cin = Onsets(both, 0.05f, gap);
+    Check(cin.size() == 4, "count-in col metronomo: quattro click, non otto");
+    Check(PeakOf(both, 0, static_cast<int>(bf)) > 0.3f &&
+              std::fabs(PeakOf(both, static_cast<int>(bf), static_cast<int>(bf) * 2) - 0.3f) < 0.06f,
+          "durante il count-in suona la voce del count-in");
+  }
+  ChannelRec(0);
+
+  // A tempo change moves the grid and the clicks follow it, rather than keeping
+  // the spacing they had when the key went down.
+  ResetSession();
+  g_metronome.store(1);
+  g_tempo.store(60.0);
+  AlignBar();
+  {
+    const std::vector<float> slow = Tap(static_cast<int>(MF()));
+    const std::vector<int> slowBeats = Onsets(slow, 0.05f, static_cast<int>(BF() / 4));
+    Check(slowBeats.size() == 4 &&
+              (slowBeats.size() < 2 || slowBeats[1] - slowBeats[0] == static_cast<int>(BF())),
+        "a 60 BPM i click si allungano sulla battuta nuova");
+  }
+
+  // The click is output only: a loop already playing keeps its own values while
+  // the metronome runs over it, so the click can never be printed into a take.
+  ResetSession();
+  Record(0, mf, 0.4f);
+  g_metronome.store(1);
+  AlignBar();
+  ChannelOverdub(0);
+  LetTakeStart(0);
+  RunSilence(static_cast<int>(mf) - 1);
+  ChannelOverdub(0);
+  float moved = 0.0f;
+  for (unsigned i = 0; i < LenOf(0); ++i) moved = std::max(moved, std::fabs(Data(0)[i] - 0.4f));
+  Check(moved < 1e-5f, "il metronomo non finisce dentro la frase");
+  g_metronome.store(0);
 
   std::printf("\n");
   if (g_failures == 0) std::printf("TUTTI I TEST PASSATI\n");

@@ -44,6 +44,10 @@ public class W2 {
   public static string Item(IntPtr cmb,int i){ var sb=new StringBuilder(64); SendA(cmb,0x148,(IntPtr)i,sb); return sb.ToString(); } // CB_GETLBTEXT
   public static int CurSel(IntPtr cmb){ return (int)SendMessageW(cmb,0x147,IntPtr.Zero,IntPtr.Zero); }
   public static int GetCheck(IntPtr c){ return c==IntPtr.Zero ? -1 : (int)SendMessageW(c,0xF0,IntPtr.Zero,IntPtr.Zero); } // BM_GETCHECK
+  // GWL_STYLE, to tell a latching key (BS_PUSHLIKE + BS_AUTOCHECKBOX) from a plain
+  // checkbox or a momentary button: the look and the hold come from those bits.
+  [DllImport("user32.dll", EntryPoint="GetWindowLongW")] public static extern int GetWindowLong(IntPtr h, int idx);
+  public static int Style(IntPtr h){ return h==IntPtr.Zero ? 0 : GetWindowLong(h,-16); }
   // The mixer keys are read in the message loop, so a probe has to put a real
   // WM_KEYDOWN in the queue and let it drain: SendMessage straight to the
   // window would skip the path the keyboard of the user goes through.
@@ -75,7 +79,7 @@ if (-not (Test-Path $work)) { New-Item -ItemType Directory -Path $work | Out-Nul
 function Dump-State([string]$label) {
   Write-Output "=== $label"
   if (Test-Path $ini) {
-    Get-Content $ini | Select-String -Pattern '^\[|Bpm|Beat|Loop|Quantize|CountIn|Fade|RecAction|Channel' | ForEach-Object { Write-Output ("  " + $_.Line) }
+    Get-Content $ini | Select-String -Pattern '^\[|Bpm|Beat|Loop|Quantize|CountIn|Fade|RecAction|Channel|Metronome' | ForEach-Object { Write-Output ("  " + $_.Line) }
   } else { Write-Output "  (no ini)" }
 }
 
@@ -236,6 +240,39 @@ Check "selettore armato" ([W2]::GetCheck($arm) -eq 1) ("check=" + [W2]::GetCheck
 [W2]::Click($arm); Start-Sleep -Milliseconds 250
 Check "selettore disarmato" ([W2]::GetCheck($arm) -eq 0) ("check=" + [W2]::GetCheck($arm))
 
+# ------------------------------------------------------------------ il metronomo
+# He asked for a key, not a checkbox: press it and it stays down with the click
+# running, press it again and it lets go. That is BS_AUTOCHECKBOX (3) carrying
+# BS_PUSHLIKE (0x1000), the same feel the channel selector uses.
+$meta = [W2]::GetDlgItem($h, 2130)
+Check "tasto metronomo presente" ($meta -ne [IntPtr]::Zero) ("classe='" + [W2]::Cls($meta) + "' testo='" + [W2]::Txt($meta) + "'")
+$ms = [W2]::Style($meta)
+Check "metronomo e' una chiave a scatto" ((($ms -band 0xF) -eq 3) -and (($ms -band 0x1000) -ne 0)) ("stile=0x" + $ms.ToString('X8'))
+Check "metronomo spento di default" ([W2]::GetCheck($meta) -eq 0) ("check=" + [W2]::GetCheck($meta))
+$shotUp = [W2]::Grab($h)
+# Sampled off-centre to the left, away from the caption: what has to change is
+# the face of the key, not the text.
+$pxUp = $shotUp.GetPixel([W2]::CenterX($h, 2130) - 55, [W2]::CenterY($h, 2130))
+$shotUp.Dispose()
+[W2]::Click($meta); Start-Sleep -Milliseconds 300
+Check "prima pressione: il tasto resta giu'" ([W2]::GetCheck($meta) -eq 1) ("check=" + [W2]::GetCheck($meta))
+$shotDown = [W2]::Grab($h)
+$pxDown = $shotDown.GetPixel([W2]::CenterX($h, 2130) - 55, [W2]::CenterY($h, 2130))
+$shotDown.Save((Join-Path $work 'metronome-on.png'), [System.Drawing.Imaging.ImageFormat]::Png) | Out-Null
+$shotDown.Dispose()
+$changed = [Math]::Abs($pxUp.R - $pxDown.R) + [Math]::Abs($pxUp.G - $pxDown.G) + [Math]::Abs($pxUp.B - $pxDown.B)
+Check "il tasto si vede premuto" ($changed -gt 20) ("su=rgb $($pxUp.R),$($pxUp.G),$($pxUp.B) giu'=rgb $($pxDown.R),$($pxDown.G),$($pxDown.B)")
+# The state has to survive the panel being refreshed by another edit, or the key
+# would pop back up while the click is still running.
+[W2]::Click([W2]::GetDlgItem($h, 2122)); Start-Sleep -Milliseconds 300
+Check "metronomo ancora giu' dopo un'altra modifica" ([W2]::GetCheck($meta) -eq 1) ("check=" + [W2]::GetCheck($meta))
+[W2]::Click([W2]::GetDlgItem($h, 2122)); Start-Sleep -Milliseconds 300
+[W2]::Click($meta); Start-Sleep -Milliseconds 300
+Check "seconda pressione: il tasto si rilascia" ([W2]::GetCheck($meta) -eq 0) ("check=" + [W2]::GetCheck($meta))
+# Leave it on so the ini write and the restart below have something to read back.
+[W2]::Click($meta); Start-Sleep -Milliseconds 300
+Check "terza pressione: il metronomo e' di nuovo giu'" ([W2]::GetCheck($meta) -eq 1) ("check=" + [W2]::GetCheck($meta))
+
 # Rec:Rec Action e la scelta di fine presa stanno nel pannello dei parametri.
 $cmbAction = [W2]::GetDlgItem($h, 4401)
 Check "combo Azione Rec" ([W2]::Items($cmbAction) -eq 2) ("voci=" + [W2]::Items($cmbAction))
@@ -331,6 +368,7 @@ Check "ini OneShot ch2"       ((IniKey '^Channel2OneShot=') -eq 'Channel2OneShot
 Check "ini OneShot ch1"       ((IniKey '^Channel1OneShot=') -eq 'Channel1OneShot=0')      (IniKey '^Channel1OneShot=')
 Check "ini All Start ch2"     ((IniKey '^Channel2AllStart=') -eq 'Channel2AllStart=0')    (IniKey '^Channel2AllStart=')
 Check "ini FadeMeasures"      ((IniKey '^FadeMeasures=') -eq 'FadeMeasures=2')            (IniKey '^FadeMeasures=')
+Check "ini Metronome"         ((IniKey '^Metronome=') -eq 'Metronome=1')                  (IniKey '^Metronome=')
 
 # The display: the parameters are written out in words, not in cells.
 $disp = [W2]::Txt([W2]::GetDlgItem($h, 1010))
@@ -409,6 +447,9 @@ Check "Arresto ripristinato" ((SelText1 $h2 2121) -eq 'FINE LOOP') (SelText1 $h2
 Check "Reverse ripristinato" ([W2]::GetCheck([W2]::GetDlgItem($h2, 2122)) -eq 1) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h2, 2122)))
 Check "One shot ripristinato" ([W2]::GetCheck([W2]::GetDlgItem($h2, 2123)) -eq 1) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h2, 2123)))
 Check "Loop sync ripristinato" ([W2]::GetCheck([W2]::GetDlgItem($h2, 2124)) -eq 0) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h2, 2124)))
+# The metronome is a stage setting: the key has to come back down as he left it.
+$meta2 = [W2]::GetDlgItem($h2, 2130)
+Check "metronomo ripristinato giu'" ($meta2 -ne [IntPtr]::Zero -and [W2]::GetCheck($meta2) -eq 1) ("check=" + [W2]::GetCheck($meta2))
 Check "misura ch2 ancora spenta" (-not [W2]::Enabled([W2]::GetDlgItem($h2, 2021))) ("enabled=" + [W2]::Enabled([W2]::GetDlgItem($h2, 2021)))
 Check "display ripristinato" (([W2]::Txt([W2]::GetDlgItem($h2, 1010))) -match 'one shot su(l|i) canal(e|i) 2') (([W2]::Txt([W2]::GetDlgItem($h2, 1010))) -replace "`r`n", " || ")
 Write-Output ("readout dopo il riavvio: " + [W2]::Txt([W2]::GetDlgItem($h2, 1010)))

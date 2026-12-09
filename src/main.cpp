@@ -105,6 +105,8 @@ enum : int {
   IDC_CHK_REVERSE      = 2122,   // Track:Reverse of the selected channel
   IDC_CHK_ONESHOT      = 2123,   // Track:One-Shot of the selected channel
   IDC_CHK_LOOPSYNC     = 2124,   // Track:Loop Sync of the selected channel
+  // Session metronome: a latching on/off, not a per-track setting.
+  IDC_BTN_METRONOME    = 2130,
 
   // One control block per mixer channel index (base + channel). The strip has
   // the three controls the unit has per track - the round [play/record] button,
@@ -260,7 +262,10 @@ const char* const kSplashSteps[] = {
   "loop, il Quantize, il Count-in e le misure di ogni pista. Nella riga "
   "Parametri del canale scegli 1..8 e imposti per quella pista Partenza, "
   "Arresto, Loop sync, Reverse, One shot e Fine: dub; Azione Rec decide "
-  "l'ordine del tasto rotondo. Sotto, il display dice in parole cosa e attivo.",
+  "l'ordine del tasto rotondo. Accanto al Fade c'e' il tasto Metronomo: "
+  "premuta una volta resta giu' e fa il click a due toni, TI sul primo "
+  "battere e TA sugli altri, ripremuto si rilascia. Sotto, il display dice "
+  "in parole cosa e attivo.",
 
   "5.  Esporta progetto salva audio e impostazioni in un unico file, Importa "
   "progetto rimette giu' tutto. Il pulsante [?] in alto a destra riapre "
@@ -585,21 +590,29 @@ int g_loopLenPref = 0;
 std::atomic<int> g_quantize{1};
 std::atomic<int> g_countInRec{0};
 std::atomic<int> g_countInPlay{0};
+// The metronome: a classic two-tone click on the session beat grid, TI on the
+// first beat of every measure and TA on the others. Off by default, like the
+// count-ins.
+std::atomic<int> g_metronome{0};
 // Frames of the audio clock; the callback owns it and the UI only reads it to
 // schedule a quantized start or a count-in.
 std::atomic<unsigned long long> g_streamFrames{0};
 std::atomic<unsigned long long> g_countInUntil{0};
 
-// Count-in click generator state. The ASIO thread is the only one that touches
-// it, so no atomics and no locks are needed; `seen` notices a new count-in.
+// Click generator state. The ASIO thread is the only one that touches it, so
+// no atomics and no locks are needed; `seen` and `grid` notice that the thing
+// the train was built for changed - a new count-in, or a grid that moved.
 struct ClickState {
   unsigned long long seen = 0;        // g_countInUntil the state was built for
+  unsigned long long grid = 0;        // beat length in frames it was built for
   unsigned long long nextBeat = 0;    // clock frame the next click starts on
-  int                beatIndex = 0;   // beats since the count-in began
+  unsigned long long beatIndex = 0;   // beats since the anchor of this train
   float              env = 0.0f;      // click amplitude still to render
   double             phase = 0.0;     // oscillator phase of the click in progress
+  double             hz = 1000.0;     // tone of the click in progress
 };
-ClickState g_click;
+ClickState g_click;   // the count-in train
+ClickState g_meta;    // the metronome train, counted from the session origin
 
 // Measure setting of each channel slot, kept even while the strip does not
 // exist yet, so a channel added after a restart recovers its own value.
@@ -917,6 +930,8 @@ void SaveTimingSettings()
   WritePrivateProfileStringA(kIniSectionTiming, "CountInRec", value, g_iniPath);
   std::sprintf(value, "%d", g_countInPlay.load(std::memory_order_relaxed));
   WritePrivateProfileStringA(kIniSectionTiming, "CountInPlay", value, g_iniPath);
+  std::sprintf(value, "%d", g_metronome.load(std::memory_order_relaxed));
+  WritePrivateProfileStringA(kIniSectionTiming, "Metronome", value, g_iniPath);
   std::sprintf(value, "%d", g_recAction.load(std::memory_order_relaxed));
   WritePrivateProfileStringA(kIniSectionTiming, "RecAction", value, g_iniPath);
 
@@ -999,6 +1014,7 @@ void LoadTimingSettings()
     g_quantize.store(1);
   g_countInRec.store(GetPrivateProfileIntA(kIniSectionTiming, "CountInRec", 0, g_iniPath) ? 1 : 0);
   g_countInPlay.store(GetPrivateProfileIntA(kIniSectionTiming, "CountInPlay", 0, g_iniPath) ? 1 : 0);
+  g_metronome.store(GetPrivateProfileIntA(kIniSectionTiming, "Metronome", 0, g_iniPath) ? 1 : 0);
   g_recAction.store(GetPrivateProfileIntA(kIniSectionTiming, "RecAction", kRecActionOverdub,
                                           g_iniPath) == kRecActionPlay
                         ? kRecActionPlay
@@ -1220,6 +1236,69 @@ bool LoadDriver(const std::string& name, HWND sysRef)
   return true;
 }
 
+// The two click voices. A classic metronome says TI on the down-beat and TA on
+// the rest, so the accent carries a clearly higher tone as well as more level;
+// the count-in keeps the single 1 kHz tone it has always had, so switching the
+// metronome on does not change how a count-in sounds.
+struct ClickTone {
+  float  accentLevel;
+  float  normalLevel;
+  double accentHz;
+  double normalHz;
+};
+constexpr ClickTone kMetronomeTone{ 0.5f, 0.34f, 1500.0, 950.0 };
+constexpr ClickTone kCountInTone{ 0.5f, 0.3f, 1000.0, 1000.0 };
+
+// Renders one click train into the mix: a burst starts on every beat frame and
+// decays in about 30 ms, so the click stays short at any tempo. `beatIndex`
+// counts from the anchor the train was built for, which is what decides whether
+// this beat is the TI of the measure or one of the TA.
+void RenderClicks(ClickState& st, double* mix, long frames, unsigned long long clock,
+                  double rate, unsigned long long beatFrames, int beatsPerMeasure,
+                  const ClickTone& tone)
+{
+  if (beatFrames == 0 || rate <= 0.0) return;
+  const float decay = static_cast<float>(std::exp(std::log(0.001) / (0.03 * rate)));
+  for (long i = 0; i < frames; ++i) {
+    const unsigned long long f = clock + static_cast<unsigned long long>(i);
+    if (f >= st.nextBeat) {
+      const bool accent = beatsPerMeasure > 0 &&
+                          st.beatIndex % static_cast<unsigned long long>(beatsPerMeasure) == 0;
+      st.env = accent ? tone.accentLevel : tone.normalLevel;
+      st.hz = accent ? tone.accentHz : tone.normalHz;
+      st.phase = 0.0;
+      ++st.beatIndex;
+      st.nextBeat = f + beatFrames;
+    }
+    if (st.env > 0.002f) {
+      mix[i] += static_cast<double>(std::sin(st.phase * 2.0 * 3.14159265358979) * st.env);
+      st.phase += st.hz / rate;
+      if (st.phase > 1.0) st.phase -= 1.0;
+      st.env *= decay;
+    }
+  }
+}
+
+// Puts the metronome back on the session grid. The beats are counted from
+// g_posOrigin - the same anchor the Misura/Battuta readout uses - so the TI
+// always falls on the first beat of the measure, and a tempo or meter change
+// moves the clicks with the grid instead of letting them drift.
+void AlignToSessionGrid(ClickState& st, unsigned long long clock, unsigned long long beatFrames)
+{
+  const unsigned long long origin = g_posOrigin.load(std::memory_order_relaxed);
+  if (st.seen == origin && st.grid == beatFrames && st.nextBeat > clock) return;
+  st.seen = origin;
+  st.grid = beatFrames;
+  const unsigned long long after = clock > origin ? clock - origin : 0;
+  // Round up to the next beat of the grid; a clock sitting exactly on a
+  // boundary keeps that boundary, so the down-beat is never skipped.
+  const unsigned long long beats = after ? (after + beatFrames - 1) / beatFrames : 0;
+  st.nextBeat = origin + beats * beatFrames;
+  st.beatIndex = beats;
+  st.env = 0.0f;
+  st.phase = 0.0;
+}
+
 // Main audio callback: decodes the input once (monitor and overdub source),
 // records/plays every mixer channel and sums them into the output. Runs on the
 // ASIO thread: no locks, no allocation, shared state only through atomics.
@@ -1396,45 +1475,38 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
     }
   }
 
-  // Count-in: one measure of click before the take starts. The RC-505 counts
-  // in with the rhythm sound; until the rhythm engine exists this is an
-  // internal click, a short burst on every beat with an accent on the first.
-  // It goes to the output only and is never written into a loop.
+  // Two click trains live on the beat: the count-in, which the unit counts with
+  // its rhythm sound, and the metronome. Both go to the output only and are
+  // never written into a loop, because recording reads the input, not the mix.
+  const double rate = g_drv.srCurrent.load(std::memory_order_relaxed);
+  const unsigned long long beatFrames =
+      static_cast<unsigned long long>(SessionBeatFrames(rate));
+  const int num = g_beatNum.load(std::memory_order_relaxed);
+
   const unsigned long long countInEnd = g_countInUntil.load(std::memory_order_relaxed);
   if (countInEnd > clock) {
-    const double rate = g_drv.srCurrent.load(std::memory_order_relaxed);
-    const double bf = SessionBeatFrames(rate);
     if (g_click.seen != countInEnd) {
       g_click.seen = countInEnd;
+      g_click.grid = beatFrames;
       g_click.nextBeat = clock;
       g_click.beatIndex = 0;
       g_click.env = 0.0f;
       g_click.phase = 0.0;
     }
-    if (bf > 0.0 && rate > 0.0) {
-      const unsigned long long beatFrames = static_cast<unsigned long long>(bf);
-      const int num = g_beatNum.load(std::memory_order_relaxed);
-      // ~30 ms decay, so the click stays short at any tempo.
-      const float decay = static_cast<float>(std::exp(std::log(0.001) / (0.03 * rate)));
-      for (long i = 0; i < p->frames; ++i) {
-        const unsigned long long f = clock + static_cast<unsigned long long>(i);
-        if (beatFrames && f >= g_click.nextBeat) {
-          g_click.env = (num > 0 && g_click.beatIndex % num == 0) ? 0.5f : 0.3f;
-          g_click.phase = 0.0;
-          ++g_click.beatIndex;
-          g_click.nextBeat = f + beatFrames;
-        }
-        if (g_click.env > 0.002f) {
-          mix[i] += static_cast<double>(std::sin(g_click.phase * 2.0 * 3.14159265358979) *
-                                         g_click.env);
-          g_click.phase += 1000.0 / rate;      // 1 kHz burst
-          if (g_click.phase > 1.0) g_click.phase -= 1.0;
-          g_click.env *= decay;
-        }
-      }
-    }
+    // The count-in keeps the sound it always had: one tone, the first beat
+    // louder.
+    RenderClicks(g_click, mix, p->frames, clock, rate, beatFrames, num,
+                 kCountInTone);
   } else {
     g_click.env = 0.0f;
+    // The metronome waits while the count-in is clicking, so the two never
+    // stack on the same beat.
+    if (g_metronome.load(std::memory_order_relaxed) && beatFrames) {
+      AlignToSessionGrid(g_meta, clock, beatFrames);
+      RenderClicks(g_meta, mix, p->frames, clock, rate, beatFrames, num, kMetronomeTone);
+    } else {
+      g_meta.env = 0.0f;
+    }
   }
 
   // Master gain, then the output meter peak of what actually goes to the bus.
@@ -1921,6 +1993,12 @@ void CreateTimingPanel(HWND h)
   AddControl(h, "STATIC", "Fade:", SS_LEFT, 162, labelD, 32, 14, 0);
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
              198, labelD - 3, 68, 200, IDC_CMB_FADE);
+  // The metronome is a latching key, not a checkbox: one press starts the
+  // click and the button stays down, the next press lets it up. BS_AUTOCHECKBOX
+  // with BS_PUSHLIKE is what the channel selector already uses for the same
+  // feel; the click itself is rendered by the audio callback.
+  AddControl(h, "BUTTON", "Metronomo", BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
+             272, labelD - 3, 130, 26, IDC_BTN_METRONOME);
   for (int i = 0; i < kMaxMixerChannels; ++i) {
     const int x = col1 + i * kGroupPitch;
     char text[8];
@@ -2043,6 +2121,9 @@ void RefreshTimingControls()
                                                            : BST_UNCHECKED, 0);
   SendMessageA(GetDlgItem(g_main, IDC_CHK_ONESHOT), BM_SETCHECK,
                sel.oneShot.load(std::memory_order_relaxed) ? BST_CHECKED
+                                                           : BST_UNCHECKED, 0);
+  SendMessageA(GetDlgItem(g_main, IDC_BTN_METRONOME), BM_SETCHECK,
+               g_metronome.load(std::memory_order_relaxed) ? BST_CHECKED
                                                            : BST_UNCHECKED, 0);
   EnableWindow(GetDlgItem(g_main, IDC_CMB_STARTMODE), channels > 0);
   EnableWindow(GetDlgItem(g_main, IDC_CMB_STOPMODE), channels > 0);
@@ -2309,6 +2390,15 @@ void ApplyTimingFromMain(HWND h)
       cinPlay != g_countInPlay.load(std::memory_order_relaxed)) {
     g_countInRec.store(cinRec ? 1 : 0, std::memory_order_relaxed);
     g_countInPlay.store(cinPlay ? 1 : 0, std::memory_order_relaxed);
+    timingChanged = true;
+  }
+
+  // The latching metronome key: the audio callback reads the flag on every
+  // buffer, so nothing but the flag and the save changes here.
+  const int meta = SendMessageA(GetDlgItem(h, IDC_BTN_METRONOME), BM_GETCHECK, 0, 0)
+                       == BST_CHECKED ? 1 : 0;
+  if (meta != g_metronome.load(std::memory_order_relaxed)) {
+    g_metronome.store(meta, std::memory_order_relaxed);
     timingChanged = true;
   }
 
@@ -2743,6 +2833,10 @@ void UpdatePosition()
   std::snprintf(text, sizeof(text), "%s - %.1f BPM %d/%d", groove, bpm,
                 g_beatNum.load(std::memory_order_relaxed),
                 g_beatDen.load(std::memory_order_relaxed));
+  // The unit shows the click in its display; here it is a short suffix so the
+  // metronome is visible even with every track at rest.
+  if (g_metronome.load(std::memory_order_relaxed) && g_drv.started && rate > 0.0)
+    std::strncat(text, " - metronomo", sizeof(text) - std::strlen(text) - 1);
 
   // --- what every live channel is doing -----------------------------------
   int busy = 0;
@@ -4651,6 +4745,9 @@ void ResetMixer()
   g_countInUntil.store(0, std::memory_order_relaxed);
   g_streamFrames.store(0, std::memory_order_relaxed);
   g_posOrigin.store(0, std::memory_order_relaxed);
+  // The clock restarts with the session, so both click trains restart with it.
+  g_click = ClickState{};
+  g_meta = ClickState{};
   g_meterVal[kMasterMeterSlot] = 0.0f;
 }
 
@@ -6120,7 +6217,8 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       if (note == BN_CLICKED &&
           ((id >= IDC_CHK_ALL_BASE && id < IDC_CHK_ALL_BASE + kMaxMixerChannels) ||
            id == IDC_CHK_LOOPSYNC || id == IDC_CHK_REVERSE ||
-           id == IDC_CHK_ONESHOT || id == IDC_CHK_ENDMODE)) {
+           id == IDC_CHK_ONESHOT || id == IDC_CHK_ENDMODE ||
+           id == IDC_BTN_METRONOME)) {
         if (!g_timingUiSyncInProgress) ApplyTimingFromMain(h);
         break;
       }

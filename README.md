@@ -173,6 +173,12 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 - **Count-in e metronomo**: `Count-in REC` e `Count-in PLAY` (OFF o 1 misura)
   fanno partire registrazione e riproduzione capo a un giro di click generati
   internamente; il count-in si salta da solo quando qualcosa sta già suonando.
+  Il tasto `Metronomo`, accanto a `Fade`, è una chiave a scatto: premuto una
+  volta resta giù e il click parte sul primo battere, ripremuto si rilascia.
+  Due toni classici — `TI` acceso sul primo battere di ogni misura, `TA` più
+  grave sugli altri — e segue la griglia della sessione, quindi si allinea da
+  solo quando cambi BPM, `Beat` o quando una pista prende il confine. Il click
+  esce solo in cassa e non finisce mai dentro un loop.
 - **Guida al primo avvio**: una finestra "come si usa" compare quando non esiste
   `cindylooper.ini`; il pulsante `?` in alto a destra la riapre quando serve.
 - Corretto l'arresto anomalo all'apertura di **Opzioni audio** quando il driver
@@ -419,7 +425,7 @@ obj/                oggetti di build MSVC (ignorata da git)
    click prima di partire. Con `REC END` la registrazione resta libera — è la
    presa che fa il tempo — mentre una riproduzione rimessa in coda su una
    sessione che già suona va comunque al confine della misura, perché due piste
-   che partono fra due battute non si rimettono più in tempo da sole. Le scelte si applicano appena le cambi. Il `Beat`
+   che partono fra due battute non si rimettono più in tempo da sole. Le scelte si applicano appena le cambi. Nella riga di `Avvio di gruppo`, a destra di `Fade`, il tasto `Metronomo` è una chiave a scatto: premuto resta giù e il click va sul primo battere della sessione, ripremuto si rilascia. Il `Beat`
    non si può cambiare mentre esiste un loop. La riga `Parametri del canale`
    sceglie la pista su cui lavorano i comandi sotto: `Partenza` e `Arresto`
    (`Track:Start Mode` / `Stop Mode`), `Azione Rec` (`Rec:Rec Action`, l'ordine
@@ -465,6 +471,7 @@ Chiavi in `cindylooper.ini`:
 | `[Timing]` | `LoopMeasures` | `Misure del loop`: 0 = AUTO, 1…32 = lunghezza fissa |
 | `[Timing]` | `Quantize` | 0 = REC END, 1 = MISURA, 2 = BATTUTA |
 | `[Timing]` | `CountInRec`, `CountInPlay` | count-in di una misura: 0 = OFF, 1 = ON |
+| `[Timing]` | `Metronome` | metronomo a due toni: 0 = spento, 1 = attivo (il tasto resta giù) |
 | `[Timing]` | `ChannelNMeasures` | `Measure` della pista N: -2 = AUTO, -1 = FREE, 1…32 = misure |
 
 ## Esporta e importa progetti
@@ -660,7 +667,8 @@ glielo si chiede.
 - **Tempo senza display di battute**: il BPM e la durata del loop si vedono, ma
   non c'è un contatore `battuta/misura` durante la riproduzione. Il click del
   count-in è generato dal programma (un tono di 1 kHz, accentato sul primo
-  beat), non è un audio dell'RC-505 e il suo livello non è regolabile; il
+  beat) e il metronomo pure (1500 Hz il `TI`, 950 Hz il `TA`): non sono audio
+  dell'RC-505 e il loro livello non è regolabile; il
   count-in dura una sola misura e viene saltato quando qualche canale sta già
   suonando. Non esiste sincronia MIDI né un rhythm pattern. L'overdub è
   cumulativo: ogni passata aggiunge l'ingresso al loop e si annulla con il
