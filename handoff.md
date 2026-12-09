@@ -6,10 +6,15 @@ estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
 italiano, stringhe letterali solo ASCII (le chiamate `*A` le interpreta in
 CP1252, non UTF-8). Base rilasciata: **`v0.3.6`** (commit/tag `67339e6`, zip
 `work/dist/cindylooper-0.3.6-win64.zip`, 369 KB, md5
-`4a9f05acec361a316af3cf9cb8cdd16f`, solo exe + README; `UNDO` per pista sulla
+`4a9f05acec361a316af3cf9cb8cdd16f`, sha256
+`e6f687daaea5c05b5afe06378bfe7b4e2ae3d7d02a590e50fb429188616c6839`, solo exe +
+README; `UNDO` per pista sulla
 striscia, redo
-senza pulsante) e **locale**: come per `v0.3.4` e `v0.3.5`, nessun tag e' stato
-spinto e nessuna GitHub release e' stata creata, per sua scelta. Prima `v0.3.5`
+senza pulsante). **Pubblicata**: `main` e i tag `v0.3.4` `v0.3.5` `v0.3.6` sono
+su origin e la release GitHub `v0.3.6` (id `475218536`) ha l'asset
+`cindylooper-0.3.6-win64.zip`; `releases/latest` risponde `v0.3.6` e il file
+ridisparato ha lo stesso sha256 di quello locale, quindi l'updater integrato la
+offre a chi ha una build piu' vecchia. Prima `v0.3.5`
 (ripartenze sul confine della griglia, `TUTTI` a decisione unica; zip 367 KB, md5
 `a50a42a9125fdae32a6121215b31c6c3`), `v0.3.4` (striscia a tre
 comandi, `STOP` tenuto 2 s,
@@ -633,7 +638,7 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   **rimette a posto l'ini**); l'ultima prova mostra i tre passi, il disegno della
   tastiera e la nota versione senza tagli, perche' `ShowSplash` allarga la
   finestra con `SplashNeededHeight`. Output in `tests/out/` (ignorato da git).
-- **Artifact della release**: `scripts/make-zip.ps1 0.3.4` mette nello zip solo
+- **Artifact della release**: `scripts/make-zip.ps1` (default `0.3.6`) mette nello zip solo
   `cindylooper.exe` e `README.md`, **mai** `cindylooper.ini`, quindi niente
   percorsi della macchina di build. Verifica sul binario rilasciato: nessuna
   stringa `labor`, `C:\Users`, `.pdb`, share `\\server\` o `winlibs`
@@ -641,10 +646,21 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   (`WININET`, `WINMM`, `MFPlat`, `ole32`, `SHELL32`, `GDI32`, `USER32`,
   `COMCTL32`, `ADVAPI32`, `KERNEL32` + le `api-ms-win-crt-*`).
 - **Aggiornamento automatico**: `StartUpdateCheck` confronta il tag di
-  `releases/latest` con `kAppVersion` (`:4918`), quindi un 0.3.2 già installato
-  chiede l'aggiornamento **solo dopo** che la release `v0.3.3` esiste su
-  GitHub; prima di questa release non chiedeva nulla perché l'ultima release
-  pubblicata era ancora `v0.3.2`.
+  `releases/latest` con `kAppVersion` (`UpdateCheckThread` `:5563`), quindi un
+  0.3.3 gia' installato chiede l'aggiornamento **solo dopo** che la release
+  `v0.3.6` esiste su GitHub. Fino al 2026-12-09 `releases/latest` rispondeva
+  ancora `v0.3.3` (verificato con `curl`), e per questo la 0.3.4/0.3.5/0.3.6
+  locali non venivano offerte a nessuno. `ParseRelease` (`:5328`) prende l'asset
+  `.zip` con `win64` nel nome e, se GitHub espone il `digest`, l'installazione
+  verifica lo SHA-256 prima di sostituire il file.
+- **Pubblicazione**: `scripts/publish-release.ps1 -Version 0.3.6 -BodyFile
+  work/dist/release-notes-0.3.6.md` legge lo slug dal remote git, prende il
+  token dal credential helper di git **in memoria** (mai stampato o salvato) e
+  fa i due chiamati REST che su questa macchina `gh` non puo fare: crea la
+  release sul tag gia' spinto e carica lo zip come asset. Fa parte dell'HRCR,
+  perche' le release sono il modo in cui prova le build sugli altri PC.
+  Dopo, `releases/latest` e lo sha256 dell'asset ridisparato vanno confrontati
+  con quelli locali (entrambi `e6f687da...`).
 
 ## Semantica da non rompere
 
@@ -850,11 +866,11 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
    stop (tutte dal primo campione, sullo stesso frame). Dalla 0.3.6 aggiungere
    l'`UNDO` della striscia: premuto con prese vere, deve scalare un take alla
    volta sulla sola pista e spegnersi quando la storia finisce o mentre registra.
-2. **Spingere e pubblicare** quando dice lui: la 0.3.6 e' rilasciata (commit +
-   tag + zip), ma `v0.3.4`, `v0.3.5` e `v0.3.6` restano locali. Finche' la
-   release non
-   esiste, l'updater integrato non la puo offrire a chi ha una build piu' vecchia
-   e il `v0.3.4` stesso non e ancora stato spinto ne' pubblicato su GitHub.
+2. **Pubblicare fa parte dell'HRCR** (chiarito il 2026-12-09: "beh lo devi
+   fare. e' implicito nell'hrcr"), e la 0.3.6 e' infatti pubblicata: `main` e i
+   tag `v0.3.4` `v0.3.5` `v0.3.6` su origin, release GitHub `v0.3.6` con
+   l'asset. Il prossimo giro finisce quindi con `scripts/publish-release.ps1`,
+   non con il tag locale.
 3. **Salvare il numero di piste** (e la memoria corrente): senza, un riavvio
    perde le strisce e nasconde le impostazioni gia nell'ini.
 4. Per canale: `Pan` e `Play Level` in dB (oggi e una posizione 0..100), poi
