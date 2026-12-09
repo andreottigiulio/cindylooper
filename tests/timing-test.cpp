@@ -1344,6 +1344,117 @@ int main()
   Check(moved < 1e-5f, "il metronomo non finisce dentro la frase");
   g_metronome.store(0);
 
+  // ------------- 48: la sessione parte senza BPM e il primo loop lo provvede
+  // No tempo is a real state, not a missing number: the grid has no frames, so
+  // nothing quantizes, nothing counts bars and the click stays down.
+  ResetSession();
+  g_tempo.store(0.0);
+  RecomputeSessionGrid();
+  Check(!TempoDefined() && TempoText().empty(), "senza BPM la casella e' vuota");
+  Check(MF() == 0 && BF() == 0, "senza BPM una misura e una battuta non hanno frame");
+  Check(g_loopFrames.load() == 0, "senza BPM la griglia e' libera");
+  g_quantize.store(1);
+  Check(QuantizedStart(static_cast<int>(LooperMode::REC), false) == 0,
+        "senza BPM il quantize non fa aspettare nessuno");
+  g_quantize.store(0);
+  g_metronome.store(1);
+  {
+    const std::vector<float> quiet = Tap(4000);
+    Check(PeakOf(quiet, 0, 4000) < 1e-6f, "senza BPM il metronomo tace");
+  }
+  g_metronome.store(0);
+
+  // The format of the box: digits and at most two decimals, in 40.00..250.00.
+  double bpm = 0.0;
+  Check(TempoValueOf("120", bpm) && bpm == 120.0, "'120' e' un BPM");
+  Check(TempoValueOf("118.75", bpm) && bpm == 118.75, "'118.75' e' un BPM a due decimali");
+  Check(TempoValueOf("250.00", bpm), "250.00 e' ancora dentro il formato");
+  bpm = 0.0;
+  Check(!TempoValueOf("118.756", bpm), "la terza cifra decimale non entra");
+  Check(!TempoValueOf("120.", bpm), "'120.' e' ancora da scrivere");
+  Check(!TempoValueOf("", bpm), "la casella vuota non e' un BPM");
+  Check(!TempoValueOf("39.99", bpm), "sotto 40 non e' BPM");
+  Check(!TempoValueOf("250.01", bpm), "sopra 250 non e' BPM");
+  Check(!TempoShapeOk("12a0") && !TempoShapeOk("1.2.3") && !TempoShapeOk("1234567"),
+        "lettere, due punti e cifre di troppo non entrano nella casella");
+  Check(RoundTempo(148.1291) == 148.13, "il BPM si arrotonda alla seconda cifra");
+
+  // The first take of a session with no tempo gives it one: 11520 frames are one
+  // measure at 100 BPM on the synthetic 4800 Hz clock.
+  ResetSession();
+  g_tempo.store(0.0);
+  RecomputeSessionGrid();
+  {
+    const unsigned frames = static_cast<unsigned>(MeasureFrames(4800.0, 100.0, 4, 4) + 0.5);
+    Record(0, frames);
+    Check(IsPlay(0) && LenOf(0) == frames, "la prima presa chiude e resta sua");
+    Check(g_tempo.load() == 100.0, "il primo loop ha dato il BPM");
+    Check(g_gridMeasures.load() == 1, "AUTO e FREE contano come una misura");
+    Check(g_loopFrames.load() == frames, "la griglia e' la presa, non il BPM arrotondato");
+    Check(TempoText() == "100.00", "la casella scrive 100.00");
+    Check(g_tempoOutOfRange.load() == 0, "nessun avviso di BPM fuori misura");
+  }
+
+  // A take that is not a round tempo still owns the grid: his audio is never cut
+  // to fit the two-decimal number that comes out of it.
+  ResetSession();
+  g_tempo.store(0.0);
+  RecomputeSessionGrid();
+  Record(0, 7777);
+  Check(g_tempo.load() == 148.13, "una presa storta dice il suo BPM (148.13)");
+  Check(g_loopFrames.load() == 7777 && LenOf(0) == 7777,
+        "la frase non viene tagliata per il BPM arrotondato");
+
+  // A tempo that is already there wins: the loop follows it, not the other way.
+  ResetSession();
+  g_tempo.store(120.0);
+  RecomputeSessionGrid();
+  Record(0, 7777);
+  Check(g_tempo.load() == 120.0, "un BPM gia' scritto non lo cambia il primo loop");
+  Check(g_loopFrames.load() == mf && LenOf(0) == mf,
+        "con un BPM la presa viene portata alla misura intera");
+
+  // The channel's own Measure says what the take is worth.
+  ResetSession();
+  g_tempo.store(0.0);
+  RecomputeSessionGrid();
+  g_mixer.ch[0].measure.store(2);
+  g_measurePref[0] = 2;
+  Record(0, static_cast<unsigned>(2 * MeasureFrames(4800.0, 100.0, 4, 4) + 0.5));
+  Check(g_tempo.load() == 100.0 && g_gridMeasures.load() == 2,
+        "con Measure 2 il BPM esce da due misure");
+
+  // A take too long or too short for any usable tempo leaves the session without
+  // one and says why, instead of inventing a number.
+  ResetSession();
+  g_tempo.store(0.0);
+  RecomputeSessionGrid();
+  Record(0, 30000);
+  Check(!TempoDefined() && g_tempoOutOfRange.load() == 1,
+        "un loop da 38 BPM non inventa un tempo");
+  Check(g_loopFrames.load() == 0 && LenOf(0) == 30000,
+        "la presa refusata suona comunque la sua durata");
+  ResetSession();
+  g_tempo.store(0.0);
+  RecomputeSessionGrid();
+  Record(0, 4000);
+  Check(!TempoDefined() && g_tempoOutOfRange.load() == 1,
+        "un loop da 288 BPM non inventa un tempo");
+
+  // Setting the tempo by hand afterwards finds the claimed grid again: clearing
+  // the box suspends the groove, it does not make the machine forget the loop.
+  ResetSession();
+  g_tempo.store(0.0);
+  RecomputeSessionGrid();
+  Record(0, 7777);
+  Check(g_gridMeasures.load() == 1 && g_loopFrames.load() == 7777, "la griglia e' reclamata");
+  SetTempoValue(0.0);
+  Check(!TempoDefined() && g_loopFrames.load() == 0, "la casella vuota toglie di nuovo il tempo");
+  SetTempoValue(148.13);
+  Check(g_gridMeasures.load() == 1 && g_loopFrames.load() == 7777,
+        "il BPM riscritto fa riprendere la griglia di prima");
+  g_tempo.store(120.0);
+
   std::printf("\n");
   if (g_failures == 0) std::printf("TUTTI I TEST PASSATI\n");
   else std::printf("%d FALLIMENTI\n", g_failures);

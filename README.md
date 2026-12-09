@@ -10,6 +10,43 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 > usabili; il mixer ha ancora funzioni essenziali
 > (vedi [Limiti noti](#limiti-noti)).
 
+## Novità 0.3.7
+
+- **La sessione parte senza BPM**: il pannello **Tempo sessione** non inventa più
+  un 120 di fabbrica. La casella arriva vuota con il segno `senza tempo`, il
+  readout dice `BPM non definito | TAP o primo REC` e il display delle piste
+  scrive `A tempo libero`. Il grid non esiste finché qualcuno non lo decide.
+- **Il BPM si scrive a mano in una casella di testo**, non più in una combobox:
+  accetta solo cifre, un punto, due decimali e sei caratteri; tutto il resto viene
+  respinto mentre si digita. Un numero completo e valido vale da subito, a
+  `Enter` la casella si riscrive con i due decimali (`97.5` → `97.50`); fuori da
+  40–250 il valore non entra e la casella torna quello che la sessione ha davvero.
+  Cancellarla riporta la sessione senza tempo.
+- **Il primo take può essere lui il tempo**: registrando senza BPM, il confine
+  della griglia lo prende dalla durata della presa divisa per le misure del canale
+  (`AUTO` e `FREE` contano una misura). La durata registrata resta intatta — la
+  griglia è il numero esatto di frame del take, mai un taglio per far tornare un
+  BPM arrotondato — e il BPM mostrato è quello dedotto, a due decimali. Se la
+  durata dà un BPM fuori da 40–250 il tempo non viene inventato: il readout dice
+  `loop fuori 40-250` e la frase suona per la sua lunghezza.
+- **`TAP` decide il BPM quando non c'è**, e vale anche a sessione già avviata; il
+  numero digitato a mano vince su quello dedotto, perché il tempo si deduce solo
+  se la sessione non ce l'ha ancora.
+- **Senza BPM tutto ciò che conta le battute è spento**: `Quantize`, `Count-in
+  REC`, `Count-in PLAY`, `Misure del loop`, `Fade`, `Metronomo`, `TUTTI` e le
+  misure per canale si accendono insieme al primo BPM. `Beat` e `TAP` restano
+  attivi perché non hanno bisogno del tempo.
+- **L'ini non salva più il BPM**: `cindylooper.ini` non contiene la chiave `Bpm`,
+  che a ogni avvio tornerebbe come un tempo scelto da lui. Il BPM resta invece nel
+  progetto esportato, insieme alle misure.
+- **Test**: sezione 48 della prova senza interfaccia (323 controlli) — sessione
+  senza tempo, griglia libera, il primo take che deduce 100.00 e 148.13 con la
+  durata esatta conservata, il tempo già scelto che non viene cambiato, le misure
+  del canale nel calcolo, i BPM impossibili rifiutati e la casella svuotata che
+  ridà la griglia di prima. La prova sull'interfaccia (160 controlli) digita nella
+  casella e legge i due decimali; per farlo passa da UI Automation, perché
+  `GetWindowText` non legge il testo di un controllo di un altro processo.
+
 ## Novità 0.3.6
 
 - **`UNDO` sulla striscia di ogni pista**: un pulsante da 24 px fra `STOP` e la
@@ -416,16 +453,22 @@ obj/                oggetti di build MSVC (ignorata da git)
    Un solo canale alla volta registra o sovraincide: premere il pulsante rotondo
    su un altro canale chiude il take in corso.
 6. Il tempo della sessione sta nel pannello **Tempo sessione** della finestra
-   principale, sopra il mixer: `Tempo` (si può digitare o scegliere nella lista,
-   `TAP` calcola il BPM dalle pressioni), `Beat`, e `Misure del loop` (`AUTO` o
-   1…32). Sotto, la griglia `Misure per canale` assegna a ogni pista `AUTO`,
+   principale, sopra il mixer, e all'avvio **non c'è**: la casella `Tempo` arriva
+   vuota. Gli dai un BPM in tre modi — `TAP` dalle pressioni, scrivendolo nella
+   casella (solo cifre, un punto, due decimali, 40–250), oppure chiudendo il primo
+   take, che deduce il BPM dalla sua durata divisa per le misure di quel canale
+   (`AUTO` e `FREE` contano una misura) senza toccare la registrazione. Finché non
+   c'è un BPM i comandi che contano le battute sono spenti: `Quantize`, `Count-in
+   REC`, `Count-in PLAY`, `Misure del loop`, `Fade`, `Metronomo`, `TUTTI` e le
+   misure per canale. Restano attivi solo `Beat` (2/4…7/4 e 5/8…15/8) e `TAP`,
+   che il tempo lo possono dare. Sotto, la griglia `Misure per canale` assegna a ogni pista `AUTO`,
    `FREE` o un numero di misure (uno slot per canale esistente, quattro per
    riga); `Quantize` decide se la chiusura di un take va al confine di `MISURA`
    o di `BATTUTA`, e `Count-in REC` / `Count-in PLAY` inseriscono una misura di
    click prima di partire. Con `REC END` la registrazione resta libera — è la
    presa che fa il tempo — mentre una riproduzione rimessa in coda su una
    sessione che già suona va comunque al confine della misura, perché due piste
-   che partono fra due battute non si rimettono più in tempo da sole. Le scelte si applicano appena le cambi. Nella riga di `Avvio di gruppo`, a destra di `Fade`, il tasto `Metronomo` è una chiave a scatto: premuto resta giù e il click va sul primo battere della sessione, ripremuto si rilascia. Il `Beat`
+   che partono fra due battute non si rimettono più in tempo da sole. Le scelte si applicano appena le cambi. Nella riga di `Avvio di gruppo`, a destra di `Fade`, il tasto `Metronomo` è una chiave a scatto: premuto resta giù e il click va sul primo battere della sessione, ripremuto si rilascia; senza BPM sta zitto. Il `Beat`
    non si può cambiare mentre esiste un loop. La riga `Parametri del canale`
    sceglie la pista su cui lavorano i comandi sotto: `Partenza` e `Arresto`
    (`Track:Start Mode` / `Stop Mode`), `Azione Rec` (`Rec:Rec Action`, l'ordine
@@ -466,13 +509,17 @@ Chiavi in `cindylooper.ini`:
 | --- | --- | --- |
 | `[Audio]` | `Driver`, `SampleRate`, `InputChannel`, `OutputChannel`, `BufferSize` | impostazioni del driver ASIO |
 | `[Display]` | `IndicatorRefreshMs` | intervallo meter/stato in ms (16, 25, 50, 100, 250) |
-| `[Timing]` | `Bpm` | tempo della sessione, 40.0–250.0 |
 | `[Timing]` | `BeatNumerator`, `BeatDenominator` | tempo di battuta (es. 3 e 4 = 3/4) |
 | `[Timing]` | `LoopMeasures` | `Misure del loop`: 0 = AUTO, 1…32 = lunghezza fissa |
 | `[Timing]` | `Quantize` | 0 = REC END, 1 = MISURA, 2 = BATTUTA |
 | `[Timing]` | `CountInRec`, `CountInPlay` | count-in di una misura: 0 = OFF, 1 = ON |
 | `[Timing]` | `Metronome` | metronomo a due toni: 0 = spento, 1 = attivo (il tasto resta giù) |
 | `[Timing]` | `ChannelNMeasures` | `Measure` della pista N: -2 = AUTO, -1 = FREE, 1…32 = misure |
+
+Il BPM non c'è: la sessione parte senza tempo e glielo danno `TAP`, la casella o
+il primo take, quindi `cindylooper.ini` non conserva una scelta che lui non ha
+fatto. Il progetto esportato invece il `bpm` lo scrive, perché lì il tempo è parte
+della sessione salvata.
 
 ## Esporta e importa progetti
 

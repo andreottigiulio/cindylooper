@@ -56,6 +56,15 @@ public class W2 {
   public static void Key(IntPtr h,int vk,int repeat){
     PostMessageW(h,0x100,(IntPtr)vk,(IntPtr)(repeat<<30)); } // WM_KEYDOWN
   public static string Cls(IntPtr h){ var sb=new StringBuilder(64); GetClassNameW(h,sb,64); return sb.ToString(); }
+  // The tempo box is an edit with a format filter, so a probe has to type the way
+  // a person does: EM_SETSEL to pick what to replace, WM_CHAR one glyph at a time
+  // through the filter, VK_RETURN to hand it over.
+  [DllImport("user32.dll")] public static extern bool SetFocus(IntPtr h);
+  public static void SelectAll(IntPtr c){ SendMessageW(c,0x00B1,IntPtr.Zero,(IntPtr)(-1)); } // EM_SETSEL
+  public static void TypeStr(IntPtr c,string s){
+    foreach(char ch in s) SendMessageW(c,0x0102,(IntPtr)(int)ch,IntPtr.Zero); }      // WM_CHAR
+  public static void EnterKey(IntPtr c){ SendMessageW(c,0x0100,(IntPtr)13,IntPtr.Zero); } // VK_RETURN
+  public static void Wipe(IntPtr c){ SelectAll(c); SendMessageW(c,0x0303,IntPtr.Zero,IntPtr.Zero); } // WM_CLEAR
   // Il centro di un controllo nello spazio della finestra: il saggio di colore
   // deve seguire il rect del controllo, non un offset di pixel fisso.
   public static int CenterX(IntPtr parent, int id){
@@ -68,6 +77,28 @@ public class W2 {
     return (cr.T + cr.B)/2 - pr.T; }
   public static Bitmap Grab(IntPtr h){ RECT r; GetWindowRect(h,out r); int w=r.R-r.L, hh=r.B-r.T;
     var bmp=new Bitmap(w,hh,PixelFormat.Format32bppArgb); using(Graphics g=Graphics.FromImage(bmp)){ IntPtr dc=g.GetHdc(); PrintWindow(h,dc,2); g.ReleaseHdc(dc);} return bmp; }
+}
+"@
+
+# GetWindowText is documented not to read a control owned by another process, and
+# for this EDIT it really does answer empty while WM_GETTEXTLENGTH reports the
+# digits, so the box is read through UI Automation; statics and combos keep
+# [W2]::Txt. Asking the element for its ValuePattern is what makes the bridge
+# resolve the text (a bare Current.Name answers with the label of the panel), and
+# the name read afterwards is the same text.
+Add-Type -ReferencedAssemblies UIAutomationClient, UIAutomationTypes @"
+using System;using System.Windows.Automation;
+public class W4 {
+  public static string Name(IntPtr h){
+    if (h == IntPtr.Zero) return "<null>";
+    try {
+      AutomationElement el = AutomationElement.FromHandle(h);
+      if (el == null) return "<nil>";
+      try { return ((ValuePattern) el.GetCurrentPattern(ValuePattern.Pattern)).Current.Value; }
+      catch { return el.Current.Name; }
+    }
+    catch (Exception e) { return "<eccezione: " + e.GetType().Name + ">"; }
+  }
 }
 "@
 
@@ -116,12 +147,87 @@ for ($try = 0; $try -lt 20 -and $h -eq [IntPtr]::Zero; $try++) {
 if ($h -eq [IntPtr]::Zero) { Write-Output "FAIL: main window not found"; Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; exit 1 }
 
 # The timing panel must be on the main window now, not in the options dialog.
-foreach ($id in 2013,2014,2015,2016,2017,2018,2019) {
+# 2013 is the tempo box, an edit rather than a combo, so it is asked for its text
+# instead of a list selection.
+foreach ($id in 2014,2015,2016,2017,2018,2019) {
   $c = [W2]::GetDlgItem($h, $id)
   $sel = [W2]::CurSel($c)
   $label = if ($c -eq [IntPtr]::Zero -or $sel -lt 0) { [W2]::Txt($c) } else { [W2]::Item($c, $sel) }
   Check ("main id $id present") ($c -ne [IntPtr]::Zero) ("sel=$sel '$label'")
 }
+
+# ------------------------------------------------------------ il BPM non definito
+# A fresh session has no tempo, which the panel has to say instead of pretending
+# a number: a text box, empty, and every control that counts bars greyed out.
+$tempoCtl = [W2]::GetDlgItem($h, 2013)
+Check "tempo: casella di testo" (([W2]::Cls($tempoCtl) -eq 'Edit')) ("classe='" + [W2]::Cls($tempoCtl) + "'")
+Check "tempo: vuota all'avvio" (([W4]::Name($tempoCtl) -eq '')) ("testo='" + [W4]::Name($tempoCtl) + "'")
+$loopFree = [W2]::Txt([W2]::GetDlgItem($h, 1004))
+Check "readout: BPM non definito" ($loopFree -match 'BPM non definito') ("'" + $loopFree + "'")
+$posFree = [W2]::Txt([W2]::GetDlgItem($h, 1010))
+Check "display: BPM non definito" ($posFree -match 'BPM non definito') ("'" + $posFree + "'")
+$greyed = @()
+foreach ($id in 2016,2017,2018,2019,2100,2130,2020,1009) {
+  if ([W2]::Enabled([W2]::GetDlgItem($h, $id))) { $greyed += $id }
+}
+Check "senza BPM tutto cio' che conta battute e' spento" ($greyed.Count -eq 0) ("attivi: " + ($greyed -join ','))
+Check "Beat resta attivo" ([W2]::Enabled([W2]::GetDlgItem($h, 2015))) ("attivo=" + [W2]::Enabled([W2]::GetDlgItem($h, 2015)))
+Check "TAP resta attivo" ([W2]::Enabled([W2]::GetDlgItem($h, 2014))) ("attivo=" + [W2]::Enabled([W2]::GetDlgItem($h, 2014)))
+
+# The filter, typed a character at a time. Each case starts from an empty box and
+# waits, because every accepted keystroke raises EN_CHANGE and the app answers with a
+# deferred rewrite of the box: typing into a number already normalized would test that
+# rewrite instead of the filter. The probe cannot put the caret inside a control of
+# another process (SetFocus only works on its own windows), so what it can see is the
+# unfocused box; the digits a person types stay alone until Enter through the focused
+# branch of SyncTempoEdit, and the accepted values are covered by the headless harness.
+function Type-Tempo([string]$digits) {
+  [W2]::Wipe($tempoCtl)
+  Start-Sleep -Milliseconds 300
+  [W2]::TypeStr($tempoCtl, $digits)
+  Start-Sleep -Milliseconds 300
+}
+Type-Tempo '1a1'
+Check "filtri: una lettera non entra" (([W4]::Name($tempoCtl) -eq '11')) ("testo='" + [W4]::Name($tempoCtl) + "'")
+Type-Tempo '12.34.5'
+Check "filtri: un secondo punto non entra" (([W4]::Name($tempoCtl) -eq '12.34')) ("testo='" + [W4]::Name($tempoCtl) + "'")
+Type-Tempo '39.999'
+Check "filtri: la terza cifra decimale non entra" (([W4]::Name($tempoCtl) -eq '39.99')) ("testo='" + [W4]::Name($tempoCtl) + "'")
+# Leading zeros keep every prefix under 40, so nothing is a valid tempo and the box
+# is free to grow to its six-character ceiling instead of being rewritten first.
+Type-Tempo '0039999'
+Check "filtri: la casella si ferma a sei caratteri" (([W4]::Name($tempoCtl) -eq '003999')) ("testo='" + [W4]::Name($tempoCtl) + "'")
+# Out of range is refused when the box is handed over: the number that comes back is
+# the one the session actually has, which after this wipe is none.
+Type-Tempo '300'
+[W2]::EnterKey($tempoCtl)
+Start-Sleep -Milliseconds 250
+Check "fuori da 40-250 viene rifiutato" (([W4]::Name($tempoCtl) -eq '')) ("testo='" + [W4]::Name($tempoCtl) + "'")
+Check "il rifiuto lascia la sessione senza BPM" (([W2]::Txt([W2]::GetDlgItem($h, 1004)) -match 'BPM non definito')) ([W2]::Txt([W2]::GetDlgItem($h, 1004)))
+# A single digit is not a tempo yet, two of them are, and the box answers with the
+# two decimals the session now runs at.
+Type-Tempo '9'
+Check "una cifra sola non e' ancora un BPM" (([W2]::Txt([W2]::GetDlgItem($h, 1004)) -match 'BPM non definito') -and
+  ([W4]::Name($tempoCtl) -eq '9')) ("testo='" + [W4]::Name($tempoCtl) + "'")
+[W2]::TypeStr($tempoCtl, '7')
+Start-Sleep -Milliseconds 250
+Check "il BPM si applica mentre si scrive" (([W2]::Txt([W2]::GetDlgItem($h, 1004)) -match '97.00 BPM')) ([W2]::Txt([W2]::GetDlgItem($h, 1004)))
+Check "la casella scrive due decimali" (([W4]::Name($tempoCtl) -eq '97.00')) ("testo='" + [W4]::Name($tempoCtl) + "'")
+$unlocked = @()
+foreach ($id in 2016,2017,2018,2019,2100,2130,2020) {
+  if (-not [W2]::Enabled([W2]::GetDlgItem($h, $id))) { $unlocked += $id }
+}
+Check "col BPM i controlli a battute si accendono" ($unlocked.Count -eq 0) ("spenti: " + ($unlocked -join ','))
+# Back to nothing: an empty box is the undefined state again, not a missing value.
+[W2]::Wipe($tempoCtl)
+Start-Sleep -Milliseconds 250
+Check "la casella vuota toglie il BPM" (-not [W2]::Enabled([W2]::GetDlgItem($h, 2017))) ("attivo=" + [W2]::Enabled([W2]::GetDlgItem($h, 2017)))
+Check "il readout torna non definito" (([W2]::Txt([W2]::GetDlgItem($h, 1004)) -match 'BPM non definito')) ([W2]::Txt([W2]::GetDlgItem($h, 1004)))
+# 120 typed straight, so the rest of the run has the groove the checks below read.
+[W2]::TypeStr($tempoCtl, '120')
+[W2]::EnterKey($tempoCtl)
+Start-Sleep -Milliseconds 250
+Check "il BPM digitato resta in casella" (([W4]::Name($tempoCtl) -eq '120.00')) ("testo='" + [W4]::Name($tempoCtl) + "'")
 
 # The app starts with one strip: two AVVIA-channel clicks make three, so the
 # grid must show slot 3 and keep slot 4 hidden.
@@ -348,9 +454,10 @@ Write-Output ("window: {0}x{1}  saved tests/out/timing-panel.png" -f $bmp.Width,
 Write-Output ("loop line: " + [W2]::Txt([W2]::GetDlgItem($h, 1004)))
 Write-Output ("status  : " + (([W2]::Txt([W2]::GetDlgItem($h, 1003))) -replace "`r`n"," | "))
 $loop = [W2]::Txt([W2]::GetDlgItem($h, 1004))
-if ($loop -match '(\d+\.\d)\s*BPM') {
+if ($loop -match '(\d+\.\d\d)\s*BPM') {
   $bpm = [double]$Matches[1]
   Check "TAP tempo ~120" ($bpm -gt 110 -and $bpm -lt 130) "BPM=$bpm da 5 colpi a 500 ms"
+  Check "il readout scrive due decimali" ($loop -match '\d+\.\d\d BPM') $loop
 } else { Check "TAP tempo ~120" $false "readout='$loop'" }
 Check "beat nel readout"  ($loop -match '3/4')       $loop
 Check "misure nel readout" ($loop -match '2 misure') $loop
@@ -369,6 +476,9 @@ Check "ini OneShot ch1"       ((IniKey '^Channel1OneShot=') -eq 'Channel1OneShot
 Check "ini All Start ch2"     ((IniKey '^Channel2AllStart=') -eq 'Channel2AllStart=0')    (IniKey '^Channel2AllStart=')
 Check "ini FadeMeasures"      ((IniKey '^FadeMeasures=') -eq 'FadeMeasures=2')            (IniKey '^FadeMeasures=')
 Check "ini Metronome"         ((IniKey '^Metronome=') -eq 'Metronome=1')                  (IniKey '^Metronome=')
+# The tempo is a thing of the session, not of the machine: the unit keeps it in
+# the phrase memory, so an old Bpm key must not come back from the ini.
+Check "ini: nessuna chiave Bpm" ((IniKey '^Bpm=') -eq '<assente>') (IniKey '^Bpm=')
 
 # The display: the parameters are written out in words, not in cells.
 $disp = [W2]::Txt([W2]::GetDlgItem($h, 1010))
@@ -421,6 +531,12 @@ function SelText([int]$id) {
   if ($i -lt 0) { return "(none)" }
   [W2]::Item($c, $i)
 }
+# The tempo is the one thing that does NOT come back: it belongs to the session,
+# so a restart finds no BPM, an empty box and the bar-counting controls asleep.
+$tempo2 = [W2]::GetDlgItem($h2, 2013)
+Check "riavvio: la casella tempo e' vuota" (([W4]::Name($tempo2) -eq '')) ("testo='" + [W4]::Name($tempo2) + "'")
+Check "riavvio: BPM non definito" (([W2]::Txt([W2]::GetDlgItem($h2, 1004)) -match 'BPM non definito')) ([W2]::Txt([W2]::GetDlgItem($h2, 1004)))
+Check "riavvio: le battute sono di nuovo spente" (-not [W2]::Enabled([W2]::GetDlgItem($h2, 2017))) ("attivo=" + [W2]::Enabled([W2]::GetDlgItem($h2, 2017)))
 Check "beat restored"      ((SelText 2015) -eq "3/4")      ("'" + (SelText 2015) + "'")
 Check "loop len restored"  ((SelText 2016) -eq "2")        ("'" + (SelText 2016) + "'")
 Check "quantize restored"  ((SelText 2017) -eq "MISURA")   ("'" + (SelText 2017) + "'")

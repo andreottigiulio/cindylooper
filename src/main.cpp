@@ -63,6 +63,10 @@ constexpr const char* kIniSectionAudio = "Audio";
 constexpr const char* kIniSectionTiming = "Timing";
 constexpr UINT kMsgUnloadSelectedDriver = WM_APP + 121;
 constexpr UINT kMsgUnloadDriverFromOk = WM_APP + 122;
+// The tempo box answers to the main window, not to itself: what it types and
+// what it commits is handled one message later, outside the edit's own code.
+constexpr UINT kMsgTempoTyped = WM_APP + 123;
+constexpr UINT kMsgTempoCommit = WM_APP + 124;
 
 enum : int {
   IDC_BTN_OPTIONS = 1001,
@@ -88,7 +92,7 @@ enum : int {
   IDC_BTN_OK      = 2010,
   IDC_CMB_REFRESH = 2011,
   IDC_BTN_ASIO4ALL = 2012,
-  IDC_CMB_TEMPO    = 2013,
+  IDC_EDIT_TEMPO   = 2013,   // the tempo box: text with a format, not a list
   IDC_BTN_TAP      = 2014,
   IDC_CMB_BEAT     = 2015,
   IDC_CMB_LOOPLEN  = 2016,
@@ -240,8 +244,8 @@ const char* const kSplashSteps[] = {
   "nella stessa finestra c'e' Installa ASIO4ALL.",
 
   "2.  AVVIA apre il flusso audio, STOP lo richiude. Nella riga sotto leggi "
-  "il BPM, il tempo di battuta e la lunghezza del loop; finche' non c'e' un "
-  "take dice che le misure si prendono al primo REC.",
+  "il BPM, il tempo di battuta e la lunghezza del loop; all'avvio il BPM non "
+  "c'e', perche' lo decide la sessione con te.",
 
   "3.  Ogni pista ha i due tasti della macchina: quello rotondo passa da "
   "registrazione (rosso) a sovraincisione (giallo) a riproduzione (verde) e "
@@ -258,14 +262,18 @@ const char* const kSplashSteps[] = {
 
   "4.  Con la griglia AUTO il primo take che chiudi decide la lunghezza del "
   "loop e tutte le piste si allineano a quella misura. Nel pannello Tempo "
-  "sessione, sotto AVVIA, fissi il BPM (anche a TAP), il Beat, le misure del "
-  "loop, il Quantize, il Count-in e le misure di ogni pista. Nella riga "
-  "Parametri del canale scegli 1..8 e imposti per quella pista Partenza, "
+  "sessione, sotto AVVIA, la casella del BPM parte vuota: senza tempo le "
+  "battute non si contano e i comandi che le contano restano spenti. Il BPM "
+  "lo metti tu a mano (solo cifre, due decimali) oppure con TAP, e se registri "
+  "senza averlo scritto il primo take lo porta via con la sua durata, secondo "
+  "le misure di quella pista. Il resto del pannello e' il solito: Beat, le "
+  "misure del loop, il Quantize, il Count-in e le misure di ogni pista. Nella "
+  "riga Parametri del canale scegli 1..8 e imposti per quella pista Partenza, "
   "Arresto, Loop sync, Reverse, One shot e Fine: dub; Azione Rec decide "
   "l'ordine del tasto rotondo. Accanto al Fade c'e' il tasto Metronomo: "
   "premuta una volta resta giu' e fa il click a due toni, TI sul primo "
-  "battere e TA sugli altri, ripremuto si rilascia. Sotto, il display dice "
-  "in parole cosa e attivo.",
+  "battere e TA sugli altri, ripremuto si rilascia; senza BPM non suona. "
+  "Sotto, il display dice in parole cosa e attivo.",
 
   "5.  Esporta progetto salva audio e impostazioni in un unico file, Importa "
   "progetto rimette giu' tutto. Il pulsante [?] in alto a destra riapre "
@@ -576,7 +584,10 @@ HWND g_masterMeter  = nullptr;
 // from the measure count, so changing tempo or meter moves the cap without
 // touching a single recorded loop. Frames are only meaningful with the rate
 // they were captured at, so a rate change drops the grid.
-std::atomic<double> g_tempo{120.0};      // 40.0..250.0 BPM, one decimal
+std::atomic<double> g_tempo{0.0};       // 40.00..250.00 BPM, two decimals; 0 = not defined yet
+// Set when a first loop was too short or too long to answer with a usable BPM:
+// the readout has to say why the tempo is still missing.
+std::atomic<int> g_tempoOutOfRange{0};
 std::atomic<int>    g_beatNum{4};        // beats per measure, 2..15
 std::atomic<int>    g_beatDen{4};        // 4 = quarter beat, 8 = eighth beat
 std::atomic<int>    g_gridMeasures{0};   // session length in measures, 0 = none
@@ -667,6 +678,23 @@ double SessionMeasureFrames(double rate)
                        g_beatDen.load(std::memory_order_relaxed));
 }
 
+// A session has no beat until the player makes one: TAP, a typed number, or the
+// first loop decide it. Until then the tempo is 0, MeasureFrames returns 0 and
+// every rule that needs a grid simply has no grid to work with.
+inline bool TempoDefined() { return g_tempo.load(std::memory_order_relaxed) >= kTempoMin; }
+// The tempo is kept and shown with two decimals, the format of the box.
+inline double RoundTempo(double bpm) { return std::round(bpm * 100.0) / 100.0; }
+// What the tempo box shows: the number, or nothing at all while the session has
+// no tempo. The empty box is the undefined state, not a missing value.
+inline std::string TempoText()
+{
+  const double tempo = g_tempo.load(std::memory_order_relaxed);
+  if (tempo < kTempoMin) return std::string();
+  char text[32];
+  std::snprintf(text, sizeof(text), "%.2f", tempo);
+  return std::string(text);
+}
+
 // One beat: the count-in click lands on these.
 double SessionBeatFrames(double rate)
 {
@@ -701,12 +729,52 @@ void ClearSessionGrid()
   RecomputeSessionGrid();
 }
 
+// The tempo a loop of `frames` frames represents when those frames are worth
+// `measures` measures. Zero when the answer would fall outside 40.00..250.00,
+// which is a loop too short or too long for one measure at any usable tempo.
+double TempoFromLoopFrames(unsigned frames, double rate, int measures)
+{
+  if (frames == 0 || rate <= 0.0) return 0.0;
+  const double mf = static_cast<double>(frames) / (measures < 1 ? 1 : measures);
+  const double bpm = (60.0 * g_beatNum.load(std::memory_order_relaxed) *
+                      (4.0 / g_beatDen.load(std::memory_order_relaxed)) * rate) / mf;
+  if (bpm < kTempoMin || bpm > kTempoMax) return 0.0;
+  return RoundTempo(bpm);
+}
+
+// What a finished take is worth in measures, which is what its tempo comes out
+// of: a fixed Measure says so itself, AUTO and FREE are one bar.
+int TakeMeasures(const MixerChannel& ch)
+{
+  const int m = ch.measure.load(std::memory_order_relaxed);
+  return m >= 1 ? m : 1;
+}
+
 // The first finished loop claims the session timing, rounded up to a whole
-// number of measures (Loop Length AUTO); later loops keep it.
-void ClaimLoopGrid(unsigned frames, double rate)
+// number of measures (Loop Length AUTO); later loops keep it. With no tempo yet
+// the take is the tempo instead: `takeMeasures` - the channel's own Measure, one
+// bar for AUTO and FREE - tells what the loop is worth, and the grid becomes the
+// loop's exact length so his audio is never cut to fit a rounded BPM.
+void ClaimLoopGrid(unsigned frames, double rate, int takeMeasures)
 {
   if (frames == 0 || rate <= 0.0) return;
   if (g_gridMeasures.load(std::memory_order_relaxed) != 0) return;
+  if (!TempoDefined()) {
+    const int measures = takeMeasures < 1 ? 1 : takeMeasures;
+    const double bpm = TempoFromLoopFrames(frames, rate, measures);
+    if (bpm <= 0.0) {
+      // No tempo fits the loop: the session stays undefined and the take plays
+      // its own length, like a FREE track. The readout says so.
+      g_tempoOutOfRange.store(1, std::memory_order_relaxed);
+      return;
+    }
+    g_tempo.store(bpm, std::memory_order_relaxed);
+    g_tempoOutOfRange.store(0, std::memory_order_relaxed);
+    g_gridMeasures.store(measures, std::memory_order_relaxed);
+    g_loopRate.store(rate, std::memory_order_relaxed);
+    g_loopFrames.store(frames, std::memory_order_relaxed);
+    return;
+  }
   const double mf = SessionMeasureFrames(rate);
   int measures = mf > 0.0 ? static_cast<int>(std::ceil(frames / mf)) : 0;
   if (measures < 1) measures = 1;
@@ -916,8 +984,10 @@ void SaveTimingSettings()
   if (!g_iniPath[0]) return;
   char value[64];
 
-  std::sprintf(value, "%.1f", g_tempo.load(std::memory_order_relaxed));
-  WritePrivateProfileStringA(kIniSectionTiming, "Bpm", value, g_iniPath);
+  // The tempo is not a machine setting: a session starts without one and gets
+  // it from the tap, the keyboard or the first loop, so nothing here stores it.
+  // An old Bpm key from an earlier build is dropped the first time this runs.
+  WritePrivateProfileStringA(kIniSectionTiming, "Bpm", nullptr, g_iniPath);
   std::sprintf(value, "%d", g_beatNum.load(std::memory_order_relaxed));
   WritePrivateProfileStringA(kIniSectionTiming, "BeatNumerator", value, g_iniPath);
   std::sprintf(value, "%d", g_beatDen.load(std::memory_order_relaxed));
@@ -985,11 +1055,8 @@ void LoadTimingSettings()
   if (!g_iniPath[0]) return;
 
   char text[32];
-  GetPrivateProfileStringA(kIniSectionTiming, "Bpm", "120.0", text, sizeof(text), g_iniPath);
-  const double bpm = std::strtod(text, nullptr);
-  if (bpm >= kTempoMin && bpm <= kTempoMax)
-    g_tempo.store(std::round(bpm * 10.0) / 10.0);
-
+  // No Bpm is read: the session tempo starts undefined and the player, the tap
+  // or the first loop give it. See SaveTimingSettings.
   GetPrivateProfileStringA(kIniSectionTiming, "BeatNumerator", "4", text, sizeof(text), g_iniPath);
   const int num = std::atoi(text);
   GetPrivateProfileStringA(kIniSectionTiming, "BeatDenominator", "4", text, sizeof(text), g_iniPath);
@@ -1391,7 +1458,8 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
                             static_cast<unsigned long long>(pos),
                         std::memory_order_relaxed);
       if (!grid)
-        ClaimLoopGrid(pos, ch.recordRate.load(std::memory_order_relaxed));
+        ClaimLoopGrid(pos, ch.recordRate.load(std::memory_order_relaxed),
+                      TakeMeasures(ch));
     }
   }
 
@@ -1795,23 +1863,176 @@ void FillRefreshCombo(HWND h)
   SelectComboItemByData(h, g_meterRefreshMs);
 }
 
-// Tempo is typed as well as picked, so the list is a set of suggestions and the
-// current value is put in the edit field verbatim.
-void FillTempoCombo(HWND h)
+// ------------------------------------------------------- the tempo text box
+void RefreshTimingControls();
+void UpdatePosition();
+// The tempo is typed, not picked from a list: a box that takes digits and one
+// dot with at most two decimals, and that stays empty while the session has no
+// tempo yet. A combobox cannot say that - an empty combo looks broken and a
+// filled one looks chosen - so the empty box *is* the undefined state.
+constexpr int kTempoDigits = 2;        // decimals the format allows
+constexpr int kTempoTextMax = 6;       // "250.00"
+
+// True when the characters are ones the box may hold while he types: digits, at
+// most one dot, at most two decimals. Empty is legal and means no tempo.
+bool TempoShapeOk(const std::string& text)
 {
-  const double tempo = g_tempo.load(std::memory_order_relaxed);
-  g_optionsUiSyncInProgress = true;
-  SendMessageA(h, CB_RESETCONTENT, 0, 0);
-  for (double v = 40.0; v <= 250.0; v += 10.0) {
-    char label[32];
-    std::sprintf(label, "%.1f", v);
-    SendMessageA(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+  if (text.size() > kTempoTextMax) return false;
+  size_t dot = std::string::npos;
+  for (size_t i = 0; i < text.size(); ++i) {
+    const char c = text[i];
+    if (c == '.') {
+      if (dot != std::string::npos) return false;
+      dot = i;
+    } else if (c < '0' || c > '9') {
+      return false;
+    }
   }
-  char current[32];
-  std::sprintf(current, "%.1f", tempo);
-  SendMessageA(h, CB_SETCURSEL, -1, 0);
-  SetWindowTextA(h, current);
-  g_optionsUiSyncInProgress = false;
+  return dot == std::string::npos || text.size() - dot - 1 <= static_cast<size_t>(kTempoDigits);
+}
+
+// True when the text is a whole tempo the engine can use.
+bool TempoValueOf(const std::string& text, double& out)
+{
+  if (text.empty() || text == "." || !TempoShapeOk(text)) return false;
+  if (text.back() == '.') return false;      // "120." is still being typed
+  const double v = std::strtod(text.c_str(), nullptr);
+  if (v < kTempoMin || v > kTempoMax) return false;
+  out = RoundTempo(v);
+  return true;
+}
+
+std::string EditWindowText(HWND h)
+{
+  if (!h) return std::string();
+  char text[32] = {};
+  GetWindowTextA(h, text, static_cast<int>(sizeof(text)));
+  return std::string(text);
+}
+
+// Writes the tempo of the session into the box. The flag keeps our own text
+// change from looking like something he typed.
+void SyncTempoEdit(HWND edit, bool force)
+{
+  if (!edit || (!force && GetFocus() == edit)) return;
+  const std::string want = TempoText();
+  if (EditWindowText(edit) == want) return;
+  g_timingUiSyncInProgress = true;
+  SetWindowTextA(edit, want.c_str());
+  g_timingUiSyncInProgress = false;
+}
+
+void SetTempoValue(double bpm);
+void ApplyTimingFromMain(HWND h);
+
+// What the box did to the session, handled one message after the keystroke: a
+// complete number in range becomes the tempo, an emptied box is no tempo at all,
+// and anything still half-typed waits for Enter or for the focus to leave.
+void OnTempoEditChanged(HWND edit)
+{
+  if (!edit || g_timingUiSyncInProgress) return;
+  const std::string text = EditWindowText(edit);
+  double bpm = 0.0;
+  if (TempoValueOf(text, bpm)) {
+    ApplyTimingFromMain(g_main);
+    // The panel follows the number right away, so the controls it unlocks light
+    // up while he is still holding the caret in the box.
+    RefreshTimingControls();
+  } else if (text.empty() && TempoDefined()) {
+    SetTempoValue(0.0);
+    SaveTimingSettings();
+    UpdateChannelStrips();
+  }
+}
+
+// The box becomes the session tempo: a whole number in range is applied, an
+// empty box puts the session back to no tempo at all, and anything half typed
+// or out of range is refused by giving the box back what the session has.
+void CommitTempoEdit(HWND edit)
+{
+  if (!edit) return;
+  const std::string text = EditWindowText(edit);
+  double bpm = 0.0;
+  if (TempoValueOf(text, bpm)) {
+    // Even the number the live typing already applied is run through here: it is
+    // what re-reads the box into the panel and lights the controls it unlocks.
+    SetTempoValue(bpm);
+    char label[32];
+    std::snprintf(label, sizeof(label), "%.2f", bpm);
+    if (EditWindowText(edit) != label) {
+      g_timingUiSyncInProgress = true;
+      SetWindowTextA(edit, label);
+      g_timingUiSyncInProgress = false;
+    }
+    return;
+  }
+  if (text.empty()) {
+    if (TempoDefined()) SetTempoValue(0.0);
+    return;
+  }
+  SyncTempoEdit(edit, true);
+}
+
+// One place for every way the tempo changes: tap, typed number, first loop. The
+// grid is rebuilt from it and the panel says which controls it now unlocks.
+void SetTempoValue(double bpm)
+{
+  g_tempo.store(RoundTempo(bpm), std::memory_order_relaxed);
+  g_tempoOutOfRange.store(0, std::memory_order_relaxed);
+  RecomputeSessionGrid();
+  RefreshTimingControls();
+  UpdateLoopInfo();
+  UpdateStatus();
+  if (g_main) UpdatePosition();
+}
+
+// The keys the box accepts. Everything that is not a digit, the one dot it
+// still needs, or an editing key never reaches the text, so the box can only
+// ever hold something the parser understands.
+//
+// This proc only ever reads the box. Writing to it from here - the normalized
+// number, the tempo of a tap - happens in the main window's own message handling
+// after the character has been dealt with: an edit that is still inside its
+// WM_CHAR processing does not take a SetWindowText kindly, and the text comes
+// out mangled.
+WNDPROC g_tempoEditPrev = nullptr;
+
+LRESULT CALLBACK TempoEditProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+  if (m == WM_CHAR && w >= 32) {
+    // Everything below 32 is an editing or clipboard key and goes through
+    // untouched; what is left has to keep the text a number.
+    const char c = static_cast<char>(w);
+    std::string text = EditWindowText(h);
+    int sel = 0, end = 0;
+    SendMessageA(h, EM_GETSEL, reinterpret_cast<WPARAM>(&sel),
+                 reinterpret_cast<LPARAM>(&end));
+    if (sel >= 0 && end >= sel && end <= static_cast<int>(text.size()))
+      text.erase(static_cast<size_t>(sel), static_cast<size_t>(end - sel));
+    if (c >= '0' && c <= '9') text.insert(static_cast<size_t>(sel), 1, c);
+    else if (c == '.' && text.find('.') == std::string::npos)
+      text.insert(static_cast<size_t>(sel), 1, '.');
+    else return 0;
+    if (!TempoShapeOk(text)) return 0;
+  } else if (m == WM_KEYDOWN && w == VK_RETURN) {
+    PostMessageA(g_main, kMsgTempoCommit, reinterpret_cast<WPARAM>(h), 0);
+    return 0;
+  } else if (m == WM_PASTE) {
+    // Pasted text goes through the same format check as a typed character.
+    std::string clip;
+    if (OpenClipboard(h)) {
+      HANDLE data = GetClipboardData(CF_TEXT);
+      if (data) {
+        const char* p = static_cast<const char*>(GlobalLock(data));
+        if (p) { clip = p; GlobalUnlock(data); }
+      }
+      CloseClipboard();
+      size_t end = clip.find_first_of(" \r\n\t,");
+      if (end != std::string::npos) clip.erase(end);
+      if (!TempoShapeOk(clip)) return 0;
+    }
+  }
+  return CallWindowProcA(g_tempoEditPrev, h, m, w, l);
 }
 
 void FillBeatCombo(HWND h)
@@ -1951,8 +2172,15 @@ void CreateTimingPanel(HWND h)
   const int col1 = kTimingLeft, col2 = 178, col3 = 274;
 
   AddControl(h, "STATIC", "Tempo (BPM):", SS_LEFT, col1, labelA, 110, 14, 0);
-  AddControl(h, "COMBOBOX", "", CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP,
-             col1, ctlA, 96, 220, IDC_CMB_TEMPO);
+  // The box is empty at the start because the session has no tempo yet; TAP,
+  // a typed number or the first loop fill it.
+  HWND tempo = AddControl(h, "EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP | WS_GROUP,
+                          col1, ctlA, 96, 24, IDC_EDIT_TEMPO);
+  g_tempoEditPrev = reinterpret_cast<WNDPROC>(
+      SetWindowLongPtrA(tempo, GWLP_WNDPROC,
+                        reinterpret_cast<LONG_PTR>(TempoEditProc)));
+  SendMessageA(tempo, EM_SETCUEBANNER, TRUE,
+               reinterpret_cast<LPARAM>("senza tempo"));
   AddControl(h, "BUTTON", "TAP", BS_PUSHBUTTON | WS_TABSTOP,
              col1 + 102, ctlA - 1, 48, 26, IDC_BTN_TAP);
   AddControl(h, "STATIC", "Beat:", SS_LEFT, col2, labelA, 88, 14, 0);
@@ -2065,7 +2293,8 @@ void RefreshTimingControls()
 {
   if (!g_main) return;
   g_timingUiSyncInProgress = true;
-  FillTempoCombo(GetDlgItem(g_main, IDC_CMB_TEMPO));
+  const BOOL hasTempo = TempoDefined() ? TRUE : FALSE;
+  SyncTempoEdit(GetDlgItem(g_main, IDC_EDIT_TEMPO), false);
   FillBeatCombo(GetDlgItem(g_main, IDC_CMB_BEAT));
   FillLoopLengthCombo(GetDlgItem(g_main, IDC_CMB_LOOPLEN));
   FillQuantizeCombo(GetDlgItem(g_main, IDC_CMB_QUANTIZE));
@@ -2097,8 +2326,10 @@ void RefreshTimingControls()
     if (i >= channels) continue;
     FillChannelMeasureCombo(cmb, i);
     // Track:Measure only exists while that track is synced to the loop length,
-    // so the cell of an unsynced track is greyed out rather than misleading.
-    EnableWindow(cmb, g_mixer.ch[i].loopSync.load(std::memory_order_relaxed) ? TRUE : FALSE);
+    // so the cell of an unsynced track is greyed out rather than misleading. A
+    // measure of its own also needs a tempo to be worth anything.
+    EnableWindow(cmb, hasTempo && g_mixer.ch[i].loopSync.load(std::memory_order_relaxed)
+                          ? TRUE : FALSE);
     // "All Start" of the track, and which track the block below edits.
     SendMessageA(chk, BM_SETCHECK,
                  g_mixer.ch[i].allStart.load(std::memory_order_relaxed)
@@ -2131,6 +2362,19 @@ void RefreshTimingControls()
   EnableWindow(GetDlgItem(g_main, IDC_CHK_REVERSE), channels > 0);
   EnableWindow(GetDlgItem(g_main, IDC_CHK_ONESHOT), channels > 0);
   EnableWindow(GetDlgItem(g_main, IDC_CHK_ENDMODE), channels > 0);
+
+  // Nothing in that list counts anything, so it stays open with no tempo. These
+  // ones do: quantize, count-in, the measure lengths, the fade, the click and the
+  // group start all speak in bars, and a bar needs a BPM. They come back the
+  // moment the tempo is tapped, typed, or read off the first loop.
+  EnableWindow(GetDlgItem(g_main, IDC_CMB_QUANTIZE), hasTempo);
+  EnableWindow(GetDlgItem(g_main, IDC_CMB_CIN_REC), hasTempo);
+  EnableWindow(GetDlgItem(g_main, IDC_CMB_CIN_PLAY), hasTempo);
+  EnableWindow(GetDlgItem(g_main, IDC_CMB_LOOPLEN), hasTempo);
+  EnableWindow(GetDlgItem(g_main, IDC_CMB_FADE), hasTempo);
+  EnableWindow(GetDlgItem(g_main, IDC_BTN_METRONOME), hasTempo);
+  EnableWindow(GetDlgItem(g_main, IDC_BTN_ALL),
+               g_drv.started && hasTempo ? TRUE : FALSE);
   g_timingUiSyncInProgress = false;
 }
 
@@ -2159,7 +2403,7 @@ double TapTempo()
   if (span <= 0.0) return 0.0;
   const double bpm = 60000.0 * (g_tapCount - 1) / span;
   if (bpm < kTempoMin || bpm > kTempoMax) return 0.0;
-  return std::round(bpm * 10.0) / 10.0;
+  return RoundTempo(bpm);
 }
 
 // Refreshes the driver list combobox and auto-loads the first driver if needed.
@@ -2242,7 +2486,10 @@ void UpdateToggleText()
 {
   SetWindowTextA(GetDlgItem(g_main, IDC_BTN_TOGGLE),
                  g_drv.started ? "FERMA" : "AVVIA");
-  EnableWindow(GetDlgItem(g_main, IDC_BTN_ALL), g_drv.started);
+  // The group start parks every track on the same quantize boundary, which only
+  // exists once the session has a tempo.
+  EnableWindow(GetDlgItem(g_main, IDC_BTN_ALL),
+               g_drv.started && TempoDefined() ? TRUE : FALSE);
 }
 
 // Updates main window status text with stream and latency information.
@@ -2292,18 +2539,6 @@ void UpdateInfo()
   SetWindowTextA(GetDlgItem(g_opts, IDC_ST_INFO), s);
 }
 
-// Text an editable combo shows. GetWindowText on the combo itself only works
-// for the list part, which is empty when the value was typed instead of picked.
-std::string ComboEditText(HWND combo)
-{
-  if (!combo) return std::string();
-  HWND edit = GetDlgItem(combo, 1001);  // CMC_EDIT: the combo's own edit child
-  if (!edit) edit = combo;
-  char text[32] = {};
-  GetWindowTextA(edit, text, sizeof(text));
-  return std::string(text);
-}
-
 // Handles user parameter changes, stopping stream if live reconfigure is needed.
 void ParamChanged()
 {
@@ -2323,14 +2558,16 @@ void ApplyTimingFromMain(HWND h)
 {
   bool timingChanged = false;
 
-  const std::string tempoText = ComboEditText(GetDlgItem(h, IDC_CMB_TEMPO));
-  const double tempo = std::strtod(tempoText.c_str(), nullptr);
-  if (tempo >= kTempoMin && tempo <= kTempoMax) {
-    const double rounded = std::round(tempo * 10.0) / 10.0;
-    if (rounded != g_tempo.load(std::memory_order_relaxed)) {
-      g_tempo.store(rounded);
-      timingChanged = true;
-    }
+  // A tempo the box can be read as is applied while he types, so the grid and
+  // the readout follow the number straight away. A half-typed "12." or a value
+  // outside 40..250 is simply not a tempo yet and leaves the session alone.
+  double tempo = 0.0;
+  if (TempoValueOf(EditWindowText(GetDlgItem(h, IDC_EDIT_TEMPO)), tempo) &&
+      tempo != g_tempo.load(std::memory_order_relaxed)) {
+    g_tempo.store(tempo, std::memory_order_relaxed);
+    g_tempoOutOfRange.store(0, std::memory_order_relaxed);
+    RecomputeSessionGrid();
+    timingChanged = true;
   }
 
   const int beatSel = static_cast<int>(
@@ -2480,7 +2717,8 @@ void ApplyTimingFromMain(HWND h)
       // which is what the track loops at with the sync off.
       SetTrackLoopSync(ch, sync);
       // Measure only means something to a synced track: the cell follows.
-      EnableWindow(GetDlgItem(h, IDC_CMB_MEASURE_BASE + g_trackTab), sync ? TRUE : FALSE);
+      EnableWindow(GetDlgItem(h, IDC_CMB_MEASURE_BASE + g_trackTab),
+                   sync && TempoDefined() ? TRUE : FALSE);
       timingChanged = true;
     }
     const int rev = SendMessageA(GetDlgItem(h, IDC_CHK_REVERSE), BM_GETCHECK, 0, 0)
@@ -2730,13 +2968,18 @@ void UpdateLoopInfo()
   const unsigned frames = g_loopFrames.load(std::memory_order_relaxed);
   const double rate = g_loopRate.load(std::memory_order_relaxed);
   char text[96];
-  if (measures > 0 && frames > 0 && rate > 0.0)
-    std::snprintf(text, sizeof(text), "%.1f BPM %d/%d | %d misure %.2f s",
+  if (!TempoDefined())
+    std::snprintf(text, sizeof(text),
+                  g_tempoOutOfRange.load(std::memory_order_relaxed)
+                      ? "BPM non definito | loop fuori 40-250"
+                      : "BPM non definito | TAP o primo REC");
+  else if (measures > 0 && frames > 0 && rate > 0.0)
+    std::snprintf(text, sizeof(text), "%.2f BPM %d/%d | %d misure %.2f s",
                   g_tempo.load(std::memory_order_relaxed),
                   g_beatNum.load(std::memory_order_relaxed),
                   g_beatDen.load(std::memory_order_relaxed), measures, frames / rate);
   else
-    std::snprintf(text, sizeof(text), "%.1f BPM %d/%d | misure al primo REC",
+    std::snprintf(text, sizeof(text), "%.2f BPM %d/%d | misure al primo REC",
                   g_tempo.load(std::memory_order_relaxed),
                   g_beatNum.load(std::memory_order_relaxed),
                   g_beatDen.load(std::memory_order_relaxed));
@@ -2813,6 +3056,10 @@ void UpdatePosition()
     std::snprintf(groove, sizeof(groove), "Streaming fermo: il conteggio parte con AVVIA");
   else if (!running)
     std::snprintf(groove, sizeof(groove), "A riposo");
+  else if (!TempoDefined())
+    // Without a tempo there is no session bar to count: each track runs its own
+    // phrase length and nothing lands on a boundary.
+    std::snprintf(groove, sizeof(groove), "A tempo libero");
   else {
     const double mf = SessionMeasureFrames(rate);
     const double bf = SessionBeatFrames(rate);
@@ -2830,9 +3077,14 @@ void UpdatePosition()
     else
       std::snprintf(groove, sizeof(groove), "Misura %d, battuta %d", measure, beat);
   }
-  std::snprintf(text, sizeof(text), "%s - %.1f BPM %d/%d", groove, bpm,
-                g_beatNum.load(std::memory_order_relaxed),
-                g_beatDen.load(std::memory_order_relaxed));
+  if (TempoDefined())
+    std::snprintf(text, sizeof(text), "%s - %.2f BPM %d/%d", groove, bpm,
+                  g_beatNum.load(std::memory_order_relaxed),
+                  g_beatDen.load(std::memory_order_relaxed));
+  else
+    std::snprintf(text, sizeof(text), "%s - BPM non definito %d/%d", groove,
+                  g_beatNum.load(std::memory_order_relaxed),
+                  g_beatDen.load(std::memory_order_relaxed));
   // The unit shows the click in its display; here it is a short suffix so the
   // metronome is visible even with every track at rest.
   if (g_metronome.load(std::memory_order_relaxed) && g_drv.started && rate > 0.0)
@@ -3155,7 +3407,7 @@ void EndOtherTakes(int keep)
     if (m == static_cast<int>(LooperMode::REC)) {
       QuantizeTakeEnd(ch);
       ClaimLoopGrid(ch.length.load(std::memory_order_relaxed),
-                    ch.recordRate.load(std::memory_order_relaxed));
+                    ch.recordRate.load(std::memory_order_relaxed), TakeMeasures(ch));
       SnapToLoopLength(ch);
       ch.recLimitFrames.store(0, std::memory_order_relaxed);
       ch.playPos.store(0, std::memory_order_relaxed);
@@ -3593,7 +3845,7 @@ void ChannelRec(int idx)
     // session timing, never longer. The first finished take defines it.
     QuantizeTakeEnd(ch);
     ClaimLoopGrid(ch.length.load(std::memory_order_relaxed),
-                  ch.recordRate.load(std::memory_order_relaxed));
+                  ch.recordRate.load(std::memory_order_relaxed), TakeMeasures(ch));
     SnapToLoopLength(ch);
     ch.recLimitFrames.store(0, std::memory_order_relaxed);
     ch.playPos.store(0, std::memory_order_relaxed);
@@ -3695,7 +3947,7 @@ void ChannelStop(int idx)
     // Stopping mid-record keeps what was captured and lets it define the timing.
     QuantizeTakeEnd(ch);
     ClaimLoopGrid(ch.length.load(std::memory_order_relaxed),
-                  ch.recordRate.load(std::memory_order_relaxed));
+                  ch.recordRate.load(std::memory_order_relaxed), TakeMeasures(ch));
     SnapToLoopLength(ch);
   }
   ch.recLimitFrames.store(0, std::memory_order_relaxed);
@@ -4576,7 +4828,7 @@ void ExportProject(HWND parent)
   json += line;
   json += "  },\n";
   json += "  \"timing\": {\n";
-  std::sprintf(line, "    \"bpm\": %.1f,\n", g_tempo.load(std::memory_order_relaxed)); json += line;
+  std::sprintf(line, "    \"bpm\": %.2f,\n", g_tempo.load(std::memory_order_relaxed)); json += line;
   std::sprintf(line, "    \"beat\": \"%d/%d\",\n",
                g_beatNum.load(std::memory_order_relaxed),
                g_beatDen.load(std::memory_order_relaxed)); json += line;
@@ -4748,6 +5000,8 @@ void ResetMixer()
   // The clock restarts with the session, so both click trains restart with it.
   g_click = ClickState{};
   g_meta = ClickState{};
+  // A refused loop length is a note about a take that no longer exists.
+  g_tempoOutOfRange.store(0, std::memory_order_relaxed);
   g_meterVal[kMasterMeterSlot] = 0.0f;
 }
 
@@ -5040,8 +5294,12 @@ void ImportProject(HWND parent)
   if (const json::Value* timing = root.Find("timing")) {
     if (timing->type == json::Value::Type::Object) {
       const double bpm = timing->Find("bpm") ? timing->Find("bpm")->Num() : 0.0;
-      if (bpm >= kTempoMin && bpm <= kTempoMax)
-        g_tempo.store(std::round(bpm * 10.0) / 10.0, std::memory_order_relaxed);
+      // A project saved with no tempo comes back with no tempo: the box is empty
+      // and everything that needs a grid waits, exactly like a fresh session.
+      g_tempo.store(bpm >= kTempoMin && bpm <= kTempoMax ? RoundTempo(bpm)
+                                                        : 0.0,
+                    std::memory_order_relaxed);
+      g_tempoOutOfRange.store(0, std::memory_order_relaxed);
 
       if (const json::Value* v = timing->Find("beat")) {
         const std::string beat = v->Str();
@@ -5214,7 +5472,7 @@ void ImportProject(HWND parent)
             ++loadedLoops;
             // The first imported loop carries the project timing over, so a new
             // recording on this machine matches the loops already loaded.
-            ClaimLoopGrid(n, targetRate);
+            ClaimLoopGrid(n, targetRate, TakeMeasures(ch));
           }
         }
       }
@@ -5323,7 +5581,7 @@ LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
 // the program. Only system DLLs are used and nothing but the exe is replaced,
 // so cindylooper.ini and exported projects always survive an update.
 
-constexpr const char* kAppVersion = "0.3.6";
+constexpr const char* kAppVersion = "0.3.7";
 constexpr const char* kIniSectionUpdate = "Update";
 constexpr const char* kReleaseUrl =
     "https://api.github.com/repos/andreottigiulio/cindylooper/releases/latest";
@@ -6054,6 +6312,12 @@ void ShowSplash()
 LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
   switch (m) {
+    case kMsgTempoTyped:
+      OnTempoEditChanged(reinterpret_cast<HWND>(w));
+      return 0;
+    case kMsgTempoCommit:
+      if (!g_timingUiSyncInProgress) CommitTempoEdit(reinterpret_cast<HWND>(w));
+      return 0;
     case kMsgUnloadDriverFromOk:
       if (g_driverOpInProgress) return 0;
       g_driverOpInProgress = true;
@@ -6204,13 +6468,29 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       // instead of waiting for an OK that no longer exists there.
       if (note == CBN_SELCHANGE || note == CBN_EDITCHANGE) {
         const bool timing =
-            id == IDC_CMB_TEMPO || id == IDC_CMB_BEAT || id == IDC_CMB_LOOPLEN ||
+            id == IDC_CMB_BEAT || id == IDC_CMB_LOOPLEN ||
             id == IDC_CMB_QUANTIZE || id == IDC_CMB_CIN_REC ||
             id == IDC_CMB_CIN_PLAY || id == IDC_CMB_FADE ||
             id == IDC_CMB_STARTMODE || id == IDC_CMB_STOPMODE ||
             id == IDC_CMB_RECACTION ||
             (id >= IDC_CMB_MEASURE_BASE && id < IDC_CMB_MEASURE_BASE + kMaxMixerChannels);
         if (timing && !g_timingUiSyncInProgress) ApplyTimingFromMain(h);
+        break;
+      }
+      // The tempo box speaks in EN_* notices, not CBN_*. A number that is whole
+      // and in range becomes the session tempo while he still types it; an
+      // emptied box is the undefined state again; anything half-typed waits for
+      // Enter or for the box to lose focus, where it gets refused.
+      // The tempo box speaks in EN_* notices, not CBN_*. The work is posted to
+      // ourselves: the edit is still inside its own message while these arrive,
+      // and a panel refresh that writes back into it has to wait for that to
+      // finish, or the text comes out mangled.
+      if (note == EN_CHANGE && id == IDC_EDIT_TEMPO) {
+        PostMessageA(h, kMsgTempoTyped, l, 0);
+        break;
+      }
+      if (note == EN_KILLFOCUS && id == IDC_EDIT_TEMPO) {
+        PostMessageA(h, kMsgTempoCommit, l, 0);
         break;
       }
       // The per-channel boxes toggle on the click itself.
@@ -6235,16 +6515,11 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         // TAP acts on the spot, like the pedal on the real unit: no OK needed.
         const double bpm = TapTempo();
         if (bpm > 0.0) {
-          g_tempo.store(bpm, std::memory_order_relaxed);
-          RecomputeSessionGrid();
-          SaveTimingSettings();
-          char label[32];
-          std::sprintf(label, "%.1f", bpm);
-          g_timingUiSyncInProgress = true;
-          SetWindowTextA(GetDlgItem(h, IDC_CMB_TEMPO), label);
-          g_timingUiSyncInProgress = false;
-          UpdateLoopInfo();
-          UpdateStatus();
+          // The tap owns the tempo, so a loop recorded before it keeps its own
+          // length: the grid is rebuilt from the tapped number.
+          SetTempoValue(bpm);
+          SyncTempoEdit(GetDlgItem(h, IDC_EDIT_TEMPO), true);
+          UpdateChannelStrips();
         }
       } else if (id == IDC_BTN_OPTIONS) {
         OpenOptions();
