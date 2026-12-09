@@ -1,6 +1,6 @@
-# Handoff — CindyLooper 0.3.5 (rilasciato)
+# Handoff — CindyLooper 0.3.6 (in sviluppo)
 
-Stato al 2026-12-08. Progetto: host ASIO minimale con mixer di loop multicanale
+Stato al 2026-12-09. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
 estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
 italiano, stringhe letterali solo ASCII (le chiamate `*A` le interpreta in
@@ -14,6 +14,42 @@ comandi, `STOP` tenuto 2 s,
 tastiera `1qaz`..`8ik,`), `v0.3.3` (pannello `Tempo
 sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
 (tempo/beat/misure RC-505, guida al primo avvio).
+
+## Fatto in questo giro (0.3.6, non rilasciato)
+
+1. **`UNDO` sulla striscia di ogni pista** (richiesta: "un pulsante undo ... sul
+   canale a destra del tasto rotondo e stop prima dello slider del volume. ogni
+   canale avra il suo undo"; poi "quando sei davanti alla gente e facile
+   confonderti... se fai una cazzata su un canale undo immediato sullo stesso").
+   Un pulsante da 24 px fra `STOP` e la levetta, classe `CindyLooperUndoBtn`,
+   id `IDC_CH_UNDO_BASE` 3060 + canale (`src/main.cpp:116`, geometria
+   `:199-206`: `kUndoSize` 24, `kUndoLeft` 86, `kUndoTop` 26, `kFaderLeft` 118).
+   `WM_LBUTTONDOWN` chiama `ChannelUndo(idx)` sulla pista della striscia, senza
+   armare niente (`:4046-4094`). Il disegno e' un arco campato a polyline +
+   triangolo (`PaintUndoGlyph` `:4018-4041`): niente font Segoe MDL2, cosi
+   l'exe resta senza prerequisiti a runtime.
+2. **Il pulsante dice da solo se puo lavorare** — `MixerChannel::undoReady`
+   (`:477`) e ricalcolato in `UpdateChannelStrip` con la stessa regola di
+   `ChannelUndo`: `writing || waiting || undoStack.empty()` (`:2609-2614`).
+   Corpo scuro `RGB(78,80,86)` quando c'e' un take da scalare, chiaro
+   `RGB(205,207,212)` a riposo; `InvalidateRect` solo quando il valore cambia.
+3. **Il redo non ha piu' un pulsante** (decisione: "sinceramente il redo mi
+   sembra superfluo. gia un undo a piu livelli e' una roba perfetta... elimina
+   il redo per ora"). Tolti id 3070, `kHistClass`, `HistoryButtonProc` e l'handle
+   `ch.redo`; **restano** `ChannelRedo`/`redoStack`, la quarta chiave della
+   colonna di tastiera (`kKeyRedo`, `z x c v b n m ,`) e il lampeggio rosso del
+   selettore `UNDO/REDO`, per non riscrivere la mappa tasti che ha chiesto. Da
+   decidere con lui se vanno tolti anche quelli.
+4. **Le proporzioni della finestra non cambiano**: i 24 px sono tolti alla
+   levetta (`kFaderLeft` 88 -> 118), non a `kRowWidth`; la finestra resta
+   840x717 con due strisce (verificato dalle sonde, non a occhio).
+5. **Test**: sezione 46 di `tests/timing-test.cpp` (279 controlli,
+   `TUTTI I TEST PASSATI`) — `undoReady` a zero sulla pista vuota, a uno dopo
+   presa e dopo overdub, a riposo mentre la pista registra, di nuovo pronto alla
+   chiusura del take, spento dalla cancellazione (non annullabile), e due piste
+   che non si toccano. `tests/tempo-ui.ps1` (126 OK) verifica la classe, l'ordine
+   rotondo → `STOP` → `UNDO` → levetta, l'asse verticale comune alla levetta, il
+   colore a riposo campionato sul pulsante e l'assenza dell'id 3070.
 
 ## Fatto in questo giro (0.3.5, rilasciato)
 
@@ -429,48 +465,51 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   (`:2143`), `ApplyTimingFromMain` (`:2224`).
 - Display: `AppendReadout` (`:2635`), `TimeLeftSeconds` (`:2645`),
   `UpdatePosition` (`:2675`).
-- Layout/mixer/pittura: `WindowHeightFor` (`:2819`), `LayoutMainWindow`
-  (`:2827`, sposta `Aggiungi canale` + `UNDO/REDO` sotto l'ultima striscia e
-  rialza la finestra), `AddControl` (`:1575`), `UpdateChannelStrip` (`:2553`,
-  LED `:2564-2575`, lampeggiata undo/redo/arresto `:2576-2586`, riga di stato
-  `:2588-2599`), `UpdateChannelStrips` (`:2602`), `CreateChannelControls`
-  (`:2938`), `AddMixerChannel` (`:3006`), `ResetMixer` (`:4489`, include
-  `ch.stop`); `WS_CLIPCHILDREN` sullo stile della finestra principale.
-- Pittura dei pulsanti: `TrackButtonProc` (`:3839`, il tenuto che cancellava e'
+- Layout/mixer/pittura: `WindowHeightFor` (`:2844`), `LayoutMainWindow`
+  (`:2852`, sposta `Aggiungi canale` + `UNDO/REDO` sotto l'ultima striscia e
+  rialza la finestra), `AddControl` (`:1592`), `UpdateChannelStrip` (`:2570`,
+  LED e lampeggiata undo/redo/arresto `:2581-2607`, `undoReady` `:2609-2614`,
+  riga di stato `:2616-2625`), `UpdateChannelStrips` (`:2627`),
+  `CreateChannelControls` (`:2963`), `AddMixerChannel` (`:3038`), `ResetMixer`
+  (`:4605`, include `ch.stop` e `ch.undo`); `WS_CLIPCHILDREN` sullo stile della
+  finestra principale.
+- Pittura dei pulsanti: `TrackButtonProc` (`:3871`, il tenuto che cancellava e'
   stato tolto; `WM_LBUTTONDOWN` = cattura + cronologia armata o `ChannelCycle`,
-  `WM_LBUTTONUP` = rilascio, `WM_PAINT` = cerchio + LED con la lampeggiata) e
-  `StopButtonProc` (`:3917`, press = `ChannelStop`, `SetTimer(h,1,kHoldClearMs)`,
-  2 s = `ChannelClear`, glifo quadrato). `TrackLedColor` (`:3829`).
-- Tastiera: `kTrackKeys[4][8]` (`:3988`) con `TrackKeyFor` (`:3996`) e
-  `HandleTrackKey` (`:4010`); intercettazione nel ciclo dei messaggi di
-  `WinMain` (`:6175`), prima di `TranslateMessage`, vincolata a
+  `WM_LBUTTONUP` = rilascio, `WM_PAINT` = cerchio + LED con la lampeggiata),
+  `StopButtonProc` (`:3949`, press = `ChannelStop`, `SetTimer(h,1,kHoldClearMs)`,
+  2 s = `ChannelClear`, glifo quadrato) e `UndoButtonProc` (`:4048`, press =
+  `ChannelUndo` della propria pista, corpo scuro/chiaro secondo `undoReady`) con
+  `PaintUndoGlyph` (`:4018`). `TrackLedColor` (`:3861`).
+- Tastiera: `kTrackKeys[4][8]` (`:4104`) con `TrackKeyFor` (`:4112`) e
+  `HandleTrackKey` (`:4126`); intercettazione nel ciclo dei messaggi di
+  `WinMain` (`:6299`), prima di `TranslateMessage`, vincolata a
   `GetActiveWindow() == g_main`.
-- Audio: `OnBufferSwitch` (`:1209`) con l'orologio `g_streamFrames`, il via
-  posteggiato che scatta (`:1229-1246`, e da 0.3.5 li' `playPos` torna a zero), il
+- Audio: `OnBufferSwitch` (`:1226`) con l'orologio `g_streamFrames`, il via
+  posteggiato che scatta (`:1246-1263`, e da 0.3.5 li' `playPos` torna a zero), il
   play reverse, il taglio su `stopAt`, la rampa `playFade`, la scadenza
-  dell'arresto e il click del count-in; `EnsureAsioDrivers` (`:723`) che pubblica
+  dell'arresto e il click del count-in; `EnsureAsioDrivers` (`:740`) che pubblica
   `asioDrivers`.
-- Azioni canale: `EndOtherTakes` (`:3019`), `NextBoundary` (`:3163`),
-  `QuantizedStart` (`:3183`), `AnythingPlaying` (`:3199`), `CancelPendingStart`
-  (`:3214`), `FadeFrames` (`:3226`), `StopPending` (`:3236`), `ArmPhraseEnd`
-  (`:3243`), `ArmDeferredStop` (`:3273`), `StartChannelMode` (`:3296`),
-  `QuantizeTakeEnd` (`:3355`), `TakeFrameLimit` (`:3440`), `ChannelPlay`
-  (`:3527`), `ChannelStop` (`:3549`), `GroupStartFrame` (`:3590`), `AllStartStop`
-  (`:3607`), `ChannelOverdub` (`:3641`), `ChannelClear` (`:3670`),
-  `ChannelUndo` (`:3700`), `ChannelRedo` (`:3724`), `ChannelCycle` (`:3752`),
-  `ApplyArmedHistory` (`:3782`), `InvalidateTrackButtons` (`:3792`),
-  `ToggleUndoArm` (`:3801`), `DisarmUndoRedo` (`:3813`).
-- Persistenza/progetto: `SaveTimingSettings` (`:884`, chiavi per pista),
-  `LoadTimingSettings` (`:951`), `ExportProject` (`:4222`), `ImportProject`
-  (`:4711`) - li' `mute` del `project.json` viene ancora letto e rimesso in
+- Azioni canale: `EndOtherTakes` (`:3051`), `NextBoundary` (`:3195`),
+  `QuantizedStart` (`:3215`), `AnythingPlaying` (`:3231`), `CancelPendingStart`
+  (`:3246`), `FadeFrames` (`:3258`), `StopPending` (`:3268`), `ArmPhraseEnd`
+  (`:3275`), `ArmDeferredStop` (`:3305`), `StartChannelMode` (`:3328`),
+  `QuantizeTakeEnd` (`:3387`), `TakeFrameLimit` (`:3472`), `ChannelPlay`
+  (`:3559`), `ChannelStop` (`:3581`), `GroupStartFrame` (`:3622`), `AllStartStop`
+  (`:3639`), `ChannelOverdub` (`:3673`), `ChannelClear` (`:3702`),
+  `ChannelUndo` (`:3732`), `ChannelRedo` (`:3756`), `ChannelCycle` (`:3784`),
+  `ApplyArmedHistory` (`:3814`), `InvalidateTrackButtons` (`:3824`),
+  `ToggleUndoArm` (`:3833`), `DisarmUndoRedo` (`:3845`).
+- Persistenza/progetto: `SaveTimingSettings` (`:901`, chiavi per pista),
+  `LoadTimingSettings` (`:968`), `ExportProject` (`:4338`), `ImportProject`
+  (`:4830`) - li' `mute` del `project.json` viene ancora letto e rimesso in
   `ch.mute`, che e' l'unico modo in cui il valore puo arrivare adesso (la
   striscia non ha il pulsante).
-- Opzioni/Splash: `ApplyOptionsFromDialog` (`:2424`), `OpenOptions` (`:2486`),
-  `KeyNameFor` (`:5606`), `PaintSplashKeys` (`:5621`), `SplashNeededHeight`
-  (`:5683`), `PaintSplash` (`:5700`), `SplashProc` (`:5751`, `WM_SIZE` rimette
-  `OK` sul rect del client), `ShowSplash` (`:5794`, si allarga da sola),
-  `MainProc` (`:5838`, `WM_CREATE` `:5901`, pulsante `UNDO/REDO` `:5945`,
-  `WM_TIMER` di lampeggiata `:5952`), `WinMain` (rettolo `WindowHeightFor(1)` e
+- Opzioni/Splash: `ApplyOptionsFromDialog` (`:2441`), `OpenOptions` (`:2503`),
+  `KeyNameFor` (`:5725`), `PaintSplashKeys` (`:5740`), `SplashNeededHeight`
+  (`:5802`), `PaintSplash` (`:5819`), `SplashProc` (`:5870`, `WM_SIZE` rimette
+  `OK` sul rect del client), `ShowSplash` (`:5913`, si allarga da sola),
+  `MainProc` (`:5957`, `WM_CREATE` `:6020`, pulsante `UNDO/REDO` `:6067`,
+  `WM_TIMER` di lampeggiata `:6071`), `WinMain` (rettolo `WindowHeightFor(1)` e
   prima striscia creata prima di `ShowWindow`).
 
 ## Test
@@ -478,9 +517,9 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 - **Harness headless**: `tests/timing-test.cpp` (include `../src/main.cpp` con
   `#define WinMain ...`, driver finto, guida `OnBufferSwitch`). Eseguirlo con
   `powershell -NoProfile -ExecutionPolicy Bypass -File tests/run-timing-test.ps1`
-  (compila con il g++ portatile in `work/tools`, poi lancia). **268 controlli
-  verdi** (`TUTTI I TEST PASSATI`, 0 falliti) sull'albero corrente, 265 prima
-  delle tre prove del dub su pista ferma. Copre: griglia dal primo
+  (compila con il g++ portatile in `work/tools`, poi lancia). **279 controlli
+  verdi** (`TUTTI I TEST PASSATI`, 0 falliti) sull'albero corrente, 268 fino alla
+  0.3.5. Copre: griglia dal primo
   take, cap sui successivi, `FINE REC` anticipato, `FREE`, misure per canale,
   quantize su misura/battuta, count-in REC e PLAY, TAP/tempo, cambio rate,
   undo/redo multilivello, "una lunghezza fissa e un'impostazione, non una
@@ -514,11 +553,17 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   `g_posOrigin`, nell'attesa non esce nulla, e finita l'attesa partono insieme.
   La sezione 33 one-shot e stata riscritta: il riavvio di una one-shot in
   esecuzione ora aspetta il confine (`stopAt = rearm + mf`), prima partiva a meta
-  giro e si fermava dopo una misura, giocandone meno di una.
+  giro e si fermava dopo una misura, giocandone meno di una. Dalla 0.3.6 c'e la
+  **sezione 46** `il tasto undo della striscia segue la storia`: `undoReady` a 0
+  sulla pista vuota, a 1 dopo la presa e dopo l'overdub, di nuovo 1 dopo un
+  `ChannelUndo` che lascia altri take, a 0 mentre la pista registra (`IsRec`) e
+  di nuovo 1 alla chiusura del take, a 0 dopo `ChannelClear` perche il cancellare
+  non e annullabile, e su due piste `undoReady` indipendenti (scalata la ch2, la
+  ch1 resta pronta).
 - **Prova "le opzioni non fanno piu cadere l'app"**: `powershell -File
   tests/options-alive-probe.ps1` -> `alive after start: True`,
-  `title: CindyLooper 0.3.5`, `alive after options: True`.
-- **Prova del timing dalla UI**: `powershell -File tests/tempo-ui.ps1` — **113
+  `title: CindyLooper 0.3.6`, `alive after options: True`.
+- **Prova del timing dalla UI**: `powershell -File tests/tempo-ui.ps1` — **126
   esiti `OK`, 0 falliti** (`==> tempo panel: tutto ok`, finestra `840x717`)
   sull'albero corrente.
   All'inizio salva `bin/cindylooper.ini` in `tests/out/cindylooper.ini.bak` e
@@ -545,7 +590,12 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   Dalla 0.3.4 la stessa prova controlla anche la striscia nuova: per ogni canale
   il pulsante `CindyLooperTrackBtn` (`3000+i`) **e** il `CindyLooperStopBtn`
   (`3050+i`) con il readout `Traccia vuota` (`4200+i`), e che le vecchie basi
-  3100/3300/3400/3500/3800/3900/4000/4100 non esistano piu. In coda c'e il
+  3100/3300/3400/3500/3800/3900/4000/4100 non esistano piu. Dalla 0.3.6 la
+  stessa riga controlla il `CindyLooperUndoBtn` (`3060+i`), che sta a destra
+  dello stop e prima della levetta (confronta i centri x dei controlli, non
+  pixel fissi), che stia sull'asse verticale della levetta, che il suo corpo
+  sia chiaro `RGB(205,207,212)` sulla pista vuota, e che **l'id 3070 non esista
+  di nuovo**: il redo sulla striscia e' stato tolto. In coda c'e il
   blocco tastiera, fatto sull'istanza 2 perche sull'istanza 1 aggiungere una
   striscia cambiava il modo in cui l'ini viene riscritto (`driver restored`
   falliva): `+` aggiunge una pista, `+` ripetuto non ne aggiunge altre, `p` non
@@ -726,8 +776,16 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   solo l'arrotondamento di `ClaimLoopGrid()` (`:676`); la sezione 37 dell'harness
   e` quella che prova il comportamento di fabbrica.
 - Il `Measure` per canale e le impostazioni di gruppo/parametri stanno nel
-  pannello `Tempo sessione`, non sulla striscia: la striscia ha solo il pulsante
-  rotondo, il `STOP` e la levetta, perche' l'unita' per pista ha quelli.
+  pannello `Tempo sessione`, non sulla striscia: la striscia ha il pulsante
+  rotondo, il `STOP`, l'`UNDO` di quella pista e la levetta, perche' l'unita'
+  per pista ha i primi due e la levetta; l'undo diretto sul canale e' una
+  comodita' in piu', non una parita' col 505.
+- **Il pulsante `UNDO` e' provato solo a riposo**: l'harness ne verifica il
+  valore logico (`undoReady`) e la sonda GUI ne verifica posto, asse e colore
+  della pista vuota, ma **il corpo scuro con un take da scalare non e' mai
+  stato visto sullo schermo**, perche' serve una presa reale su ASIO. Lo
+  stesso vale per la pressione: `ChannelUndo` e' provato dall'harness, il click
+  sul pulsante mai.
 - Il pannello ha un costo fisso: 354 px e otto slot creati una volta (quattro
   per riga), e occupa la colonna di sinistra. Dalla rimessa a due colonne il
   prezzo lo paga solo la larghezza (840 px, `kWinWidth`): due piste stanno in

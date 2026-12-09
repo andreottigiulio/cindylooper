@@ -1162,6 +1162,44 @@ int main()
   Check(IsPlay(0) && IsPlay(1) && std::fabs(groupGo - (0.4f + 0.3f)) < 1e-5f,
         "tutti col count-in: finita l'attesa partono insieme dalla testa");
 
+  // ------------------------- 46: il tasto undo della striscia segue la storia
+  // The button paints itself from ch.undoReady, refreshed by UpdateChannelStrip
+  // with the same rule ChannelUndo applies.
+  ResetSession();
+  Check(g_mixer.ch[0].undoReady == 0, "pista vuota: il tasto undo e' a riposo");
+  Record(0, mf, 0.4f);
+  Check(g_mixer.ch[0].undoReady == 1, "una presa: il tasto undo e' pronto");
+  Overdub(0, 0.6f);
+  Check(g_mixer.ch[0].undoReady == 1, "sovraincisione: undo sempre pronto");
+  ChannelUndo(0);
+  Check(g_mixer.ch[0].undoReady == 1, "dopo undo la pista ha ancora take da scalare");
+
+  // A take in progress cannot be stepped through, so the button rests while the
+  // track writes and comes back the moment the take is closed.
+  ChannelRec(0);
+  LetTakeStart(0);
+  RunSilence(200);
+  Check(IsRec(0), "ripresa: la pista sta registrando");
+  Check(g_mixer.ch[0].undoReady == 0, "durante la presa il tasto e' a riposo");
+  ChannelRec(0);
+  Check(IsPlay(0), "presa chiusa: la pista torna in riproduzione");
+  Check(g_mixer.ch[0].undoReady == 1, "presa chiusa: undo e' di nuovo pronto");
+
+  // The erase gesture is not undoable, so it puts the button to rest as well.
+  ChannelClear(0);
+  Check(g_mixer.ch[0].undoReady == 0, "cancellata la pista: il tasto resta zitto");
+
+  // Every track carries its own history: stepping ch2 leaves ch1 alone.
+  ResetSession();
+  Record(0, mf, 0.4f);
+  Record(1, mf, 0.3f);
+  Overdub(1, 0.5f);
+  Check(g_mixer.ch[0].undoReady == 1 && g_mixer.ch[1].undoReady == 1,
+        "due piste: ciascuna ha il suo undo pronto");
+  while (UndoReady(1)) ChannelUndo(1);
+  Check(g_mixer.ch[1].undoReady == 0 && g_mixer.ch[0].undoReady == 1,
+        "scalata la seconda: il suo tasto si spegne, l'altro resta acceso");
+
   std::printf("\n");
   if (g_failures == 0) std::printf("TUTTI I TEST PASSATI\n");
   else std::printf("%d FALLIMENTI\n", g_failures);

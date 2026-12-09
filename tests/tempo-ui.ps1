@@ -184,21 +184,41 @@ for ($i = 0; $i -lt 8; $i++) {
 }
 
 # ---------------------------------------------------------------- la striscia
-# The unit has two buttons and one fader per track: nothing else may live on a
-# strip, and both buttons have to be the painted ones.
+# The unit has two buttons and one fader per track; this mixer adds the undo of
+# that track, so the set of controls on a strip is fixed and nothing else may
+# appear on it. The id 3070 is listed too: the redo button was dropped, a strip
+# must not grow one back.
 $extra = @()
-foreach ($id in @(3100,3300,3400,3500,3800,3900,4000,4100)) {
+foreach ($id in @(3070,3100,3300,3400,3500,3800,3900,4000,4100)) {
   if ([W2]::GetDlgItem($h, $id) -ne [IntPtr]::Zero) { $extra += $id }
 }
-Check "nessun tasto in piu' per canale" ($extra.Count -eq 0) ("rimasti: " + ($extra -join ','))
+Check "nessun altro controllo per canale" ($extra.Count -eq 0) ("rimasti: " + ($extra -join ','))
 for ($i = 0; $i -lt 3; $i++) {
   $b = [W2]::GetDlgItem($h, 3000 + $i)
   $s = [W2]::GetDlgItem($h, 3050 + $i)
+  $u = [W2]::GetDlgItem($h, 3060 + $i)
   Check ("tasto rotondo ch" + ($i + 1)) ([W2]::Cls($b) -eq 'CindyLooperTrackBtn') ("classe='" + [W2]::Cls($b) + "'")
   Check ("tasto stop ch" + ($i + 1)) ([W2]::Cls($s) -eq 'CindyLooperStopBtn') ("classe='" + [W2]::Cls($s) + "'")
+  Check ("tasto undo ch" + ($i + 1)) ([W2]::Cls($u) -eq 'CindyLooperUndoBtn') ("classe='" + [W2]::Cls($u) + "'")
+  $sx = [W2]::CenterX($h, 3050 + $i); $ux = [W2]::CenterX($h, 3060 + $i)
+  $fx = [W2]::CenterX($h, 3200 + $i)
+  $uy = [W2]::CenterY($h, 3060 + $i); $fy = [W2]::CenterY($h, 3200 + $i)
+  # L'ordine chiesto: rotondo, stop, undo, poi lo slider del volume.
+  Check ("undo dopo lo stop ch" + ($i + 1)) ($ux -gt $sx) ("x=" + $ux + " contro " + $sx)
+  Check ("slider dopo undo ch" + ($i + 1)) ($fx -gt $ux) ("x=" + $fx + " contro " + $ux)
+  # Il tasto sta sull'asse dello slider, non sopra o sotto la striscia.
+  Check ("undo centrato sullo slider ch" + ($i + 1)) ([Math]::Abs($uy - $fy) -le 2) ("y=" + $uy + " contro " + $fy)
   $rd = [W2]::Txt([W2]::GetDlgItem($h, 4200 + $i))
   Check ("readout ch" + ($i + 1)) ($rd -eq 'Traccia vuota') ("'" + $rd + "'")
 }
+
+# Senza presa la storia e vuota: il tasto si disegna a riposo, col corpo chiaro.
+$shotHist = [W2]::Grab($h)
+$pxRest = $shotHist.GetPixel([W2]::CenterX($h, 3060) - 8, [W2]::CenterY($h, 3060))
+$restDetail = "rgb=" + $pxRest.R + "," + $pxRest.G + "," + $pxRest.B
+Check "undo a riposo sulla traccia vuota" ([Math]::Abs($pxRest.R - 205) -le 10 -and
+  [Math]::Abs($pxRest.G - 207) -le 10 -and [Math]::Abs($pxRest.B - 212) -le 10) $restDetail
+$shotHist.Dispose()
 
 # An arrested track has a dark LED: the colour has to come out of the painted
 # button, and it is sampled above the play/record marking.
@@ -208,7 +228,7 @@ Check "LED spento sulla traccia vuota" ([Math]::Abs($px.R - 78) -le 14 -and
   [Math]::Abs($px.G - 80) -le 14 -and [Math]::Abs($px.B - 86) -le 14) ("rgb=" + $px.R + "," + $px.G + "," + $px.B)
 $shot.Dispose()
 
-# Undo/Redo e' un selettore globale armato, non un pulsante per canale.
+# Il selettore globale della macchina resta: armato, i tasti rotondi lampeggiano.
 $arm = [W2]::GetDlgItem($h, 4400)
 Check "pulsante UNDO/REDO globale" ($arm -ne [IntPtr]::Zero) ([W2]::Txt($arm))
 [W2]::Click($arm); Start-Sleep -Milliseconds 250

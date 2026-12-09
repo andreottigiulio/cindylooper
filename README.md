@@ -10,6 +10,27 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 > usabili; il mixer ha ancora funzioni essenziali
 > (vedi [Limiti noti](#limiti-noti)).
 
+## Novità 0.3.6
+
+- **`UNDO` sulla striscia di ogni pista**: un pulsante da 24 px fra `STOP` e la
+  levetta del volume. Ogni pressione scala di un take la sola pista che lo
+  porta, quante volte serve; il pulsante si spegne da solo quando la pista non
+  ha più nulla da annullare e mentre sta registrando, perché un take in corso
+  non è annullabile. Sul 505 la cronologia passa dal selettore globale — armare
+  la macchina, poi scegliere la pista — qui l'errore si corregge sul canale dove
+  è stato fatto, senza armare niente.
+- **Il redo non ha più un pulsante**: per ora l'annullamento multi-livello basta
+  a correggere un errore dal vivo. La cronologia dei take annullati resta com'è
+  nel motore: la tastiera (quarta chiave della colonna) e il selettore
+  `UNDO/REDO` lampeggiante continuano a ripristinare.
+- **La finestra non cambia proporzioni**: i 24 px del pulsante sono tolti dalla
+  levetta, non dalla finestra, che resta 840x717 con due strisce.
+- **Test**: sezione 46 della prova senza interfaccia (279 controlli) — il pulsante
+  acceso/spento seguendo la storia della pista, il riposo durante la presa, la
+  cancellazione che non è annullabile, e due piste che non si toccano a
+  vicenda. Le prove sull'interfaccia verificano il posto del pulsante fra
+  `STOP` e la levetta e il suo disegno a riposo.
+
 ## Novità 0.3.5
 
 - **Una pista non può più ripartire fra due battute**: rimettere in coda una
@@ -357,8 +378,8 @@ obj/                oggetti di build MSVC (ignorata da git)
    uscita e il meter del picco del mix.
 5. Ogni striscia ha l'etichetta `Ch N`, una riga di stato (`Registrazione, take 2`,
    `Arresto alla fine, take 3`, `Traccia vuota`), un meter a segmenti
-   (verde/giallo/rosso) sul picco del canale e tre comandi, gli stessi
-   dell'unità per pista:
+   (verde/giallo/rosso) sul picco del canale e quattro comandi, i tre
+   dell'unità per pista più l'annullamento diretto della pista:
    - Il pulsante rotondo `▶/●`: la prima pressione avvia quello che decide
      `Azione Rec` (`REC`, `REC e PLAY`, `PLAY`, `DUB`), poi passa da
      `OVERDUB` a `PLAY` e viceversa; da fermo, con una frase registrata, riparte
@@ -368,12 +389,19 @@ obj/                oggetti di build MSVC (ignorata da git)
      fine loop) senza cancellare il loop; durante un arresto in coda una seconda
      pressione lo chiude subito. **Tenendolo premuto due secondi la pista viene
      cancellata**, cronologia inclusa, come sull'RC-505.
+   - `UNDO`, a destra di `STOP` e prima della levetta, scala di un take **questa
+     pista**: una pressione per ogni presa da togliere, senza armare nulla. Il
+     pulsante è scuro quando c'è qualcosa da annullare e chiaro quando la storia
+     è vuota; si mette a riposo anche mentre la pista sta scrivendo, perché un
+     take in corso non è annullabile. Non ha un pulsante `REDO`: la storia
+     ripristinata resta raggiungibile da tastiera e dal selettore globale.
    - La levetta regola il livello del canale sull'uscita.
    Sotto l'ultima striscia ci sono `Aggiungi canale` e `UNDO/REDO`, il selettore
    armato dell'unità: premuto, fa lampeggiare i pulsanti rotondi delle piste che
    hanno una storia da scalare (verde = undo, rosso = redo) e la pressione su una
-   pista sposta di un take la sua cronologia. Il take corrente si legge nella riga
-   di stato.
+   pista sposta di un take la sua cronologia. È la strada dell'unità, rimasta qui
+   per il redo; per annullare basta di solito il pulsante sulla striscia. Il take
+   corrente si legge nella riga di stato.
    Da tastiera ogni pista ha una colonna di quattro tasti, dall'alto in basso
    `cycle / stop / undo / redo`: `1qaz` per la pista 1, `2wsx` per la 2, `3edc`
    per la 3 e così fino a `8ik,` per l'8. `+` aggiunge un canale. Un tasto tenuto

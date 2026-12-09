@@ -56,6 +56,7 @@ constexpr const char* kOptClass = "CindyLooperOptions";
 constexpr const char* kMeterClass = "CindyLooperMeter";
 constexpr const char* kBtnClass = "CindyLooperTrackBtn";
 constexpr const char* kStopClass = "CindyLooperStopBtn";
+constexpr const char* kUndoClass = "CindyLooperUndoBtn";
 constexpr const char* kSplashClass = "CindyLooperSplash";
 constexpr const char* kAppTitle = "CindyLooper";
 constexpr const char* kIniSectionAudio = "Audio";
@@ -107,10 +108,12 @@ enum : int {
 
   // One control block per mixer channel index (base + channel). The strip has
   // the three controls the unit has per track - the round [play/record] button,
-  // the [stop] button and the volume slider - plus the level meter and the
-  // readout line.
+  // the [stop] button and the volume slider - plus the level meter, the readout
+  // line and the undo button of that track, which is what the unit routes
+  // through its global selector.
   IDC_CH_BTN_BASE    = 3000,
   IDC_CH_STOP_BASE   = 3050,
+  IDC_CH_UNDO_BASE   = 3060,
   IDC_CH_SLIDER_BASE = 3200,
   IDC_CH_METER_BASE  = 3600,
   IDC_MASTER_METER   = 3700,
@@ -184,7 +187,7 @@ constexpr int    kDisplayTop       = kTimingTop + kTimingHeight + 30;
 constexpr int    kDisplayHeight    = 48;    // three wrapped lines
 constexpr int    kMasterTop        = kDisplayTop + kDisplayHeight + 10;
 constexpr int    kMasterHeight     = 44;
-constexpr int    kRowHeight        = 64;   // two buttons + one fader per strip
+constexpr int    kRowHeight        = 64;   // one strip: buttons, fader, meter
 constexpr int    kRowWidth         = 392;
 constexpr int    kBtnSize          = 36;    // the round [play/record] button
 constexpr int    kStopSize         = 28;     // the square [stop] button
@@ -193,7 +196,14 @@ constexpr int    kBtnTop           = 20;
 constexpr int    kStopLeft         = 52;
 constexpr int    kStopTop          = 24;    // both buttons share the same centre
 constexpr int    kStripTextLeft    = 8;     // the readout line runs over them
-constexpr int    kFaderLeft        = 88;    // the fader starts beside the buttons
+// The undo button of the track, beside [stop] and before the fader: on stage a
+// mistake on one channel is corrected on that channel, one press, without
+// arming anything. The strip keeps its width, so the button takes its room from
+// the fader and the window proportions stay exactly as they were.
+constexpr int    kUndoSize         = 24;
+constexpr int    kUndoLeft         = 86;
+constexpr int    kUndoTop          = 26;    // shares the centre of the fader
+constexpr int    kFaderLeft        = 118;   // the fader starts beside the buttons
 constexpr int    kHoldClearMs      = 2000;  // the unit clears a track held 2 s
 constexpr int    kBlinkMs          = 300;   // the track buttons blink when armed
 constexpr int    kMeterWidth       = 108;
@@ -235,11 +245,14 @@ const char* const kSplashSteps[] = {
   "registrazione (rosso) a sovraincisione (giallo) a riproduzione (verde) e "
   "su una pista arrestata rimette in riproduzione la frase gia' presa; "
   "l'altro e' STOP, che arresta la pista come vuole il parametro Arresto e, "
-  "se lo tieni premuto due secondi, cancella la pista. Il disegno qui sotto "
-  "dà i tasti da tastiera: ogni pista ha la sua colonna di quattro chiavi, "
-  "dalla piu' in alto alla piu' in basso. UNDO/REDO sotto le piste arma il "
-  "selettore: i tasti lampeggiano (verde = annulla, rosso = ripristina) e il "
-  "prossimo che premi e' la pista su cui lavorare.",
+  "se lo tieni premuto due secondi, cancella la pista. Accanto c'e' UNDO di "
+  "quella pista sola: ogni pressione toglie l'ultima presa, piu' volte se "
+  "serve, e si spegne da solo quando non c'e' piu' nulla da togliere o mentre "
+  "la pista sta registrando. Il disegno qui sotto dà i tasti da tastiera: "
+  "ogni pista ha la sua colonna di quattro chiavi, dalla piu' in alto alla "
+  "piu' in basso. UNDO/REDO sotto le piste e' il selettore della macchina: i "
+  "tasti lampeggiano (verde = annulla, rosso = ripristina) e il prossimo che "
+  "premi e' la pista su cui lavorare.",
 
   "4.  Con la griglia AUTO il primo take che chiudi decide la lunghezza del "
   "loop e tutte le piste si allineano a quella misura. Nel pannello Tempo "
@@ -452,12 +465,16 @@ struct MixerChannel {
   HWND meter = nullptr;
   HWND btn = nullptr;
   HWND stop = nullptr;
+  HWND undo = nullptr;
   HWND status = nullptr;
   // The colour the round button paints with, and the blink of the armed
   // [UNDO/REDO] selector or of a track waiting for its stop. Both are
   // recomputed by UpdateChannelStrip.
   int led = 0;      // 0 spento, 1 rosso, 2 giallo, 3 verde
   int blink = 0;    // 0 nessuna, 1 verde (undo), 2 rosso (redo), 3 verde (arresto)
+  // Whether the undo button of the strip has a take to step back to, so
+  // UpdateChannelStrip repaints it only when that changes.
+  int undoReady = 0;
 };
 
 struct MixerState {
@@ -2587,6 +2604,14 @@ void UpdateChannelStrip(int idx)
     if (ch.btn) InvalidateRect(ch.btn, nullptr, FALSE);
   }
 
+  // The undo button follows the same rule ChannelUndo applies: a take still in
+  // progress cannot be stepped through, so it rests while the track writes.
+  const int undoReady = (writing || waiting || ch.undoStack.empty()) ? 0 : 1;
+  if (undoReady != ch.undoReady) {
+    ch.undoReady = undoReady;
+    if (ch.undo) InvalidateRect(ch.undo, nullptr, FALSE);
+  }
+
   const char* name = "Arrestata";
   if (led == 1) name = "Registrazione";
   else if (led == 2) name = "Sovraincisione";
@@ -2974,12 +2999,19 @@ void CreateChannelControls(int idx)
                                     x + kStopLeft, y + kStopTop, kStopSize, kStopSize,
                                     IDC_CH_STOP_BASE + idx);
 
+  // The undo of this track: the unit routes the history through its global
+  // selector, here a mistake on a channel is corrected on that channel.
+  g_mixer.ch[idx].undo = AddControl(g_main, kUndoClass, "", WS_TABSTOP,
+                                    x + kUndoLeft, y + kUndoTop, kUndoSize, kUndoSize,
+                                    IDC_CH_UNDO_BASE + idx);
+  g_mixer.ch[idx].undoReady = 0;
+
   g_meterVal[idx] = 0.0f;
   g_mixer.ch[idx].meter = AddControl(g_main, kMeterClass, "", 0,
                                      x + kMeterX, y + 6, kMeterWidth, kMeterHeight,
                                      IDC_CH_METER_BASE + idx);
 
-  // The fader of the track, beside its two buttons.
+  // The fader of the track, beside its three buttons.
   //
   // The trackbar is created hidden: its first paint happens before the range
   // and position exist, and a strip added to a shown window keeps that
@@ -3979,6 +4011,90 @@ LRESULT CALLBACK StopButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
   }
 }
 
+// Draws the hook of the undo button: an open ring walking counterclockwise from
+// the lower left up to the top, where the head points back. Sampled by hand
+// instead of with Arc() because the sweep direction of that call is not worth
+// guessing at.
+void PaintUndoGlyph(HDC dc, int cx, int cy, int r, COLORREF ink)
+{
+  const double kPi = 3.14159265358979323846;
+  POINT ring[10];
+  for (int i = 0; i < 10; ++i) {
+    const double a = (135.0 - 25.0 * i) * kPi / 180.0;
+    ring[i].x = cx + static_cast<long>(std::lround(r * std::cos(a)));
+    ring[i].y = cy + static_cast<long>(std::lround(r * std::sin(a)));
+  }
+  HPEN pen = CreatePen(PS_SOLID, 2, ink);
+  HGDIOBJ old = SelectObject(dc, pen);
+  Polyline(dc, ring, 10);
+  SelectObject(dc, old);
+  DeleteObject(pen);
+
+  const POINT head[3] = { { ring[9].x - 4, ring[9].y },
+                          { ring[9].x + 1, ring[9].y - 3 },
+                          { ring[9].x + 1, ring[9].y + 3 } };
+  HBRUSH fill = CreateSolidBrush(ink);
+  old = SelectObject(dc, fill);
+  SelectObject(dc, GetStockObject(NULL_PEN));
+  Polygon(dc, head, 3);
+  SelectObject(dc, old);
+  DeleteObject(fill);
+}
+
+// The undo button of one track. The unit routes the history through its global
+// selector, where the player has to arm the machine and then pick the track;
+// here the correction of a mistake sits on the track it belongs to. A channel
+// with nothing to step back to is drawn at rest.
+LRESULT CALLBACK UndoButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+  const int idx = GetDlgCtrlID(h) - IDC_CH_UNDO_BASE;
+  const bool valid = idx >= 0 && idx < kMaxMixerChannels;
+  switch (m) {
+    case WM_ERASEBKGND:
+      return 1;                       // WM_PAINT covers the whole area
+    case WM_LBUTTONDOWN: {
+      if (!valid) return 0;
+      SetCapture(h);
+      ChannelUndo(idx);
+      InvalidateRect(h, nullptr, FALSE);
+      return 0;
+    }
+    case WM_LBUTTONUP:
+      if (GetCapture() == h) ReleaseCapture();
+      InvalidateRect(h, nullptr, FALSE);
+      return 0;
+    case WM_PAINT: {
+      PAINTSTRUCT ps{};
+      HDC dc = BeginPaint(h, &ps);
+      RECT rc{};
+      GetClientRect(h, &rc);
+      FillRect(dc, &rc, static_cast<HBRUSH>(GetSysColorBrush(COLOR_BTNFACE)));
+
+      const int ready = valid ? g_mixer.ch[idx].undoReady : 0;
+      const int inset = 1;
+      RECT body{inset, inset, rc.right - inset, rc.bottom - inset};
+      HBRUSH fill = CreateSolidBrush(ready ? RGB(78, 80, 86) : RGB(205, 207, 212));
+      HPEN ring = CreatePen(PS_SOLID, 1, ready ? RGB(30, 31, 35) : RGB(176, 178, 184));
+      HGDIOBJ oldBrush = SelectObject(dc, fill);
+      HGDIOBJ oldPen = SelectObject(dc, ring);
+      RoundRect(dc, body.left, body.top, body.right, body.bottom, 6, 6);
+      PaintUndoGlyph(dc, (rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2, 6,
+                     ready ? RGB(242, 242, 244) : RGB(150, 152, 158));
+
+      SelectObject(dc, oldBrush);
+      SelectObject(dc, oldPen);
+      DeleteObject(fill);
+      DeleteObject(ring);
+      EndPaint(h, &ps);
+      return 0;
+    }
+    case WM_GETDLGCODE:
+      return DLGC_BUTTON;
+    default:
+      return DefWindowProcA(h, m, w, l);
+  }
+}
+
 // ------------------------------------------------------------- track keys
 // Every track owns one column of the keyboard: its four keys are the round
 // button, [stop], undo and redo, so the whole mixer never needs more than the
@@ -4492,12 +4608,15 @@ void ResetMixer()
   g_mixer.count.store(0, std::memory_order_release);
   for (int i = 0; i < kMaxMixerChannels; ++i) {
     MixerChannel& ch = g_mixer.ch[i];
-    HWND controls[] = {ch.frame, ch.label, ch.btn, ch.stop, ch.status, ch.slider, ch.meter};
+    HWND controls[] = {ch.frame, ch.label, ch.btn, ch.stop, ch.undo,
+                       ch.status, ch.slider, ch.meter};
     for (HWND w : controls)
       if (w) DestroyWindow(w);
     ch.frame = ch.label = ch.btn = ch.stop = ch.status = ch.slider = ch.meter = nullptr;
+    ch.undo = nullptr;
     ch.led = 0;
     ch.blink = 0;
+    ch.undoReady = 0;
 
     // With the stream stopped no callback can see the buffers, so the live one
     // and every history snapshot can be released together.
@@ -5107,7 +5226,7 @@ LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
 // the program. Only system DLLs are used and nothing but the exe is replaced,
 // so cindylooper.ini and exported projects always survive an update.
 
-constexpr const char* kAppVersion = "0.3.5";
+constexpr const char* kAppVersion = "0.3.6";
 constexpr const char* kIniSectionUpdate = "Update";
 constexpr const char* kReleaseUrl =
     "https://api.github.com/repos/andreottigiulio/cindylooper/releases/latest";
@@ -6127,6 +6246,11 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
   sc.lpfnWndProc   = &StopButtonProc;
   sc.lpszClassName = kStopClass;
   RegisterClassA(&sc);
+
+  WNDCLASSA hc = bc;
+  hc.lpfnWndProc   = &UndoButtonProc;
+  hc.lpszClassName = kUndoClass;
+  RegisterClassA(&hc);
 
   wc.lpfnWndProc   = &SplashProc;
   wc.lpszClassName = kSplashClass;
