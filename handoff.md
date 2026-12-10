@@ -1,26 +1,28 @@
-# Handoff — CindyLooper 0.3.7 (da rilasciare)
+# Handoff — CindyLooper 0.3.7 (rilasciato)
 
 Stato al 2026-12-10. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
 estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
 italiano, stringhe letterali solo ASCII (le chiamate `*A` le interpreta in
-CP1252, non UTF-8). Base rilasciata: **`v0.3.6`** (commit/tag `67339e6`, zip
-`work/dist/cindylooper-0.3.6-win64.zip`, 369 KB, md5
+CP1252, non UTF-8). Base rilasciata: **`v0.3.7`** (commit/tag `7825a11`, zip
+`work/dist/cindylooper-0.3.7-win64.zip`, 382415 byte = 373 KB, md5
+`6f2b50d1e1d3772b7657b2819afb4d94`, sha256
+`3ced86ad8b1360278a1bcb2011fb165f188679547a1bed694bd8ae0f9a06c724`, solo exe +
+README; nessuna stringa `labor`/`Users`/`.pdb`/`winlibs`/`server` nell'exe).
+**Pubblicata**: `main` e i tag `v0.3.4` `v0.3.5` `v0.3.6` `v0.3.7` sono su origin,
+la release GitHub `v0.3.7` (id `477051160`) ha l'asset
+`cindylooper-0.3.7-win64.zip`, `releases/latest` risponde `v0.3.7` e il `digest`
+che GitHub espone per l'asset e' lo stesso sha256 del file locale, quindi
+l'updater integrato la offre a chi ha una build piu' vecchia. La 0.3.7 porta:
+`ad25884` (metronomo a due toni a scatto), `ce43bdb` (sessione senza BPM),
+`a85d233` + `3cb8523` + `fe93bb3` (redo fuori dal motore, dalla tastiera e dalle
+guide) e `c40386a` (**il mixer si apre gia' con le otto piste**, con la fine del
+selettore `UNDO` globale e di `Aggiungi canale`, vedi "Fatto in questo giro
+(0.3.7)"). Prima `v0.3.6` (commit/tag `67339e6`, zip
+`work/dist/cindylooper-0.3.6-win64.zip` 369 KB, md5
 `4a9f05acec361a316af3cf9cb8cdd16f`, sha256
-`e6f687daaea5c05b5afe06378bfe7b4e2ae3d7d02a590e50fb429188616c6839`, solo exe +
-README; `UNDO` per pista sulla
-striscia, redo
-senza pulsante). **Pubblicata**: `main` e i tag `v0.3.4` `v0.3.5` `v0.3.6` sono
-su origin e la release GitHub `v0.3.6` (id `475218536`) ha l'asset
-`cindylooper-0.3.6-win64.zip`; `releases/latest` risponde `v0.3.6` e il file
-ridisparato ha lo stesso sha256 di quello locale, quindi l'updater integrato la
-offre a chi ha una build piu' vecchia. **Sull'albero di lavoro c'e' la 0.3.7,
-committata e spinta ma non rilasciata**: `ad25884` (metronomo a due toni),
-`ce43bdb` (BPM undefined), `a85d233` e `3cb8523` (selettore `UNDO`, redo fuori dal
-motore, dalla tastiera e dalla guida), `fe93bb3` (guida e mappa tasti senza redo)
-e il giro corrente: **il mixer si apre gia' con le otto piste**, e con la fine del
-selettore `UNDO` globale e di `Aggiungi canale` (vedi "Fatto in questo giro
-(0.3.7)", punto 4). Prima `v0.3.5`
+`e6f687daaea5c05b5afe06378bfe7b4e2ae3d7d02a590e50fb429188616c6839`), con l'`UNDO` per
+pista sulla striscia e il redo senza pulsante. Prima `v0.3.5`
 (ripartenze sul confine della griglia, `TUTTI` a decisione unica; zip 367 KB, md5
 `a50a42a9125fdae32a6121215b31c6c3`), `v0.3.4` (striscia a tre
 comandi, `STOP` tenuto 2 s,
@@ -28,7 +30,7 @@ tastiera `1qaz`..`8ik,`), `v0.3.3` (pannello `Tempo
 sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
 (tempo/beat/misure RC-505, guida al primo avvio).
 
-## Fatto in questo giro (0.3.7, non rilasciato)
+## Fatto in questo giro (0.3.7, rilasciato)
 
 1. **Metronomo a due toni, tasto a scatto** (`ad25884`): `IDC_BTN_METRONOME` 2130
    (`src/main.cpp:112`, creato in `CreateTimingPanel` `:2221`) e' `BS_AUTOCHECKBOX
@@ -677,7 +679,8 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   ridà la griglia di prima.
 - **Prova "le opzioni non fanno piu cadere l'app"**: `powershell -File
   tests/options-alive-probe.ps1` -> `alive after start: True`,
-  `title: CindyLooper 0.3.6`, `alive after options: True`.
+  `title: CindyLooper 0.3.7`, `alive after options: True` (rieseguita su questa
+  build).
 - **Prova del timing dalla UI**: `powershell -File tests/tempo-ui.ps1` — **199
   esiti `OK`, 0 falliti** (`==> tempo panel: tutto ok`, finestra `840x717`)
   sull'albero corrente. Dal 0.3.7 la prova digita nella casella `IDC_EDIT_TEMPO`
@@ -756,29 +759,34 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   gia' pronte quando il programma si apre.") e la nota
   versione senza tagli, perche' `ShowSplash` allarga la
   finestra con `SplashNeededHeight`. Output in `tests/out/` (ignorato da git).
-- **Artifact della release**: `scripts/make-zip.ps1` (default `0.3.6`) mette nello zip solo
+- **Artifact della release**: `scripts/make-zip.ps1 -Version 0.3.7` mette nello zip solo
   `cindylooper.exe` e `README.md`, **mai** `cindylooper.ini`, quindi niente
-  percorsi della macchina di build. Verifica sul binario rilasciato: nessuna
-  stringa `labor`, `C:\Users`, `.pdb`, share `\\server\` o `winlibs`
-  (`grep -a` sull'exe, risultato vuoto) e import limitato alle DLL di sistema
-  (`WININET`, `WINMM`, `MFPlat`, `ole32`, `SHELL32`, `GDI32`, `USER32`,
-  `COMCTL32`, `ADVAPI32`, `KERNEL32` + le `api-ms-win-crt-*`).
-- **Aggiornamento automatico**: `StartUpdateCheck` confronta il tag di
-  `releases/latest` con `kAppVersion` (`UpdateCheckThread` `:5563`), quindi un
-  0.3.3 gia' installato chiede l'aggiornamento **solo dopo** che la release
-  `v0.3.6` esiste su GitHub. Fino al 2026-12-09 `releases/latest` rispondeva
-  ancora `v0.3.3` (verificato con `curl`), e per questo la 0.3.4/0.3.5/0.3.6
-  locali non venivano offerte a nessuno. `ParseRelease` (`:5328`) prende l'asset
+  percorsi della macchina di build. Lo zip di questa release ha due voci
+  (`cindylooper-0.3.7-win64\cindylooper.exe` 1329496 byte e
+  `...\README.md` 47933), 382415 byte totale. Verifica sul binario rilasciato:
+  nessuna stringa `labor`, `Users`, `.pdb`, `server` o `winlibs` (`grep -ac`
+  sull'exe: 0 per ognuno) e import limitato alle DLL di sistema
+  (`WININET`, `WINMM`, `MFPlat`, `MFReadWrite`, `ole32`, `SHELL32`, `GDI32`,
+  `USER32`, `COMCTL32`, `ADVAPI32`, `KERNEL32` + le `api-ms-win-crt-*`).
+- **Aggiornamento automatico**: `StartUpdateCheck` (`:5844`) confronta il tag di
+  `releases/latest` con `kAppVersion` (`UpdateCheckThread` `:5814`), quindi un
+  0.3.6 gia' installato chiede l'aggiornamento **solo dopo** che la release
+  `v0.3.7` esiste su GitHub — ed esiste dalla pubblicazione di questo giro
+  (`releases/latest` risponde `v0.3.7`, verificato con `curl`). Fino al 2026-12-09
+  rispondeva ancora `v0.3.3`, e per questo le build locali non venivano offerte a
+  nessuno. `ParseRelease` (`:5586`) prende l'asset
   `.zip` con `win64` nel nome e, se GitHub espone il `digest`, l'installazione
   verifica lo SHA-256 prima di sostituire il file.
-- **Pubblicazione**: `scripts/publish-release.ps1 -Version 0.3.6 -BodyFile
-  work/dist/release-notes-0.3.6.md` legge lo slug dal remote git, prende il
+- **Pubblicazione**: `scripts/publish-release.ps1 -Version 0.3.7 -BodyFile
+  work/dist/release-notes-0.3.7.md` legge lo slug dal remote git, prende il
   token dal credential helper di git **in memoria** (mai stampato o salvato) e
   fa i due chiamati REST che su questa macchina `gh` non puo fare: crea la
   release sul tag gia' spinto e carica lo zip come asset. Fa parte dell'HRCR,
   perche' le release sono il modo in cui prova le build sugli altri PC.
-  Dopo, `releases/latest` e lo sha256 dell'asset ridisparato vanno confrontati
-  con quelli locali (entrambi `e6f687da...`).
+  Esito di questo giro: release `v0.3.7` id `477051160`, asset
+  `cindylooper-0.3.7-win64.zip` da 382415 byte, `digest` di GitHub
+  `sha256:3ced86ad8b1360278a1bcb2011fb165f188679547a1bed694bd8ae0f9a06c724`
+  uguale allo sha256 calcolato in locale.
 
 ## Semantica da non rompere
 
@@ -987,10 +995,10 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
    l'`UNDO` della striscia: premuto con prese vere, deve scalare un take alla
    volta sulla sola pista e spegnersi quando la storia finisce o mentre registra.
 2. **Pubblicare fa parte dell'HRCR** (chiarito il 2026-12-09: "beh lo devi
-   fare. e' implicito nell'hrcr"), e la 0.3.6 e' infatti pubblicata: `main` e i
-   tag `v0.3.4` `v0.3.5` `v0.3.6` su origin, release GitHub `v0.3.6` con
-   l'asset. Il prossimo giro finisce quindi con `scripts/publish-release.ps1`,
-   non con il tag locale.
+   fare. e' implicito nell'hrcr"), e la 0.3.7 e' infatti pubblicata: `main` e i
+   tag `v0.3.4` `v0.3.5` `v0.3.6` `v0.3.7` su origin, release GitHub `v0.3.7` (id
+   `477051160`) con l'asset. Il prossimo giro finisce quindi con
+   `scripts/publish-release.ps1`, non con il tag locale.
 3. **Salvare la memoria corrente** (e lo stato della guida): il numero di piste
    non e' piu' una cosa da salvare, le otto strisce ci sono sempre; resta che un
    riavvio riporta le impostazioni per pista dall'ini ma non la memoria scelta.
