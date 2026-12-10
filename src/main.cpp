@@ -73,7 +73,6 @@ enum : int {
   IDC_BTN_TOGGLE  = 1002,
   IDC_ST_STATUS   = 1003,
   IDC_ST_LOOP     = 1004,
-  IDC_BTN_ADD_CH  = 1005,
   IDC_BTN_EXPORT  = 1006,
   IDC_BTN_IMPORT  = 1007,
   IDC_BTN_HELP    = 1008,   // reopens the first-run guide
@@ -126,8 +125,6 @@ enum : int {
   IDC_MASTER_SLIDER  = 3701,
   IDC_CH_STATUS_BASE = 4200,
 
-  // The global [UNDO] armed selector of the unit, next to the strips.
-  IDC_BTN_UNDO  = 4400,
   // Rec:Rec Action (the order the track button cycles through) and the
   // per-track choice of what a take does when it reaches the grid end.
   IDC_CMB_RECACTION  = 4401,
@@ -211,7 +208,7 @@ constexpr int    kUndoLeft         = 86;
 constexpr int    kUndoTop          = 26;    // shares the centre of the fader
 constexpr int    kFaderLeft        = 118;   // the fader starts beside the buttons
 constexpr int    kHoldClearMs      = 2000;  // the unit clears a track held 2 s
-constexpr int    kBlinkMs          = 300;   // the track buttons blink when armed
+constexpr int    kBlinkMs          = 300;   // the round button blinks on a queued stop
 constexpr int    kMeterWidth       = 108;
 constexpr int    kMeterHeight      = 14;
 constexpr int    kMeterX           = 236;
@@ -254,11 +251,10 @@ const char* const kSplashSteps[] = {
   "se lo tieni premuto due secondi, cancella la pista. Accanto c'e' UNDO di "
   "quella pista sola: ogni pressione toglie l'ultima presa, piu' volte se "
   "serve, e si spegne da solo quando non c'e' piu' nulla da togliere o mentre "
-  "la pista sta registrando. Il disegno qui sotto dà i tasti da tastiera: "
-  "ogni pista ha la sua colonna di tre chiavi, dalla piu' in alto alla "
-  "piu' in basso. UNDO sotto le piste e' il selettore della macchina: finche' "
-  "e' armato i tasti delle piste lampeggiano in verde e quello che premi e' la "
-  "pista su cui lavorare, una misura annullata per volta.",
+  "la pista sta registrando. Le otto piste sono gia' tutte li' quando apri: "
+  "non c'e' un canale da aggiungere. Il disegno qui sotto da' i tasti da "
+  "tastiera: ogni pista ha la sua colonna di tre chiavi, dalla piu' in alto "
+  "alla piu' in basso, e la colonna e' la stessa delle piste.",
 
   "4.  Con la griglia AUTO il primo take che chiudi decide la lunghezza del "
   "loop e tutte le piste si allineano a quella misura. Nel pannello Tempo "
@@ -478,11 +474,10 @@ struct MixerChannel {
   HWND stop = nullptr;
   HWND undo = nullptr;
   HWND status = nullptr;
-  // The colour the round button paints with, and the blink of the armed
-  // [UNDO] selector or of a track waiting for its stop. Both are
-  // recomputed by UpdateChannelStrip.
+  // The colour the round button paints with, and the blink it shows while a stop
+  // is queued. Both are recomputed by UpdateChannelStrip.
   int led = 0;      // 0 spento, 1 rosso, 2 giallo, 3 verde
-  int blink = 0;    // 0 nessuna, 1 verde (undo), 3 verde (arresto)
+  int blink = 0;    // 0 nessuna, 3 verde (arresto in coda)
   // Whether the undo button of the strip has a take to step back to, so
   // UpdateChannelStrip repaints it only when that changes.
   int undoReady = 0;
@@ -644,10 +639,9 @@ int g_trackTab = 0;
 // registrazione -> sovraincisione -> riproduzione (what the unit ships with),
 // 1 = registrazione -> riproduzione -> sovraincisione.
 std::atomic<int> g_recAction{kRecActionOverdub};
-// The [UNDO] selector of the unit is armed: while it is on, the track
-// buttons blink and pressing one steps that track's history back.
-int g_undoArm = 0;
+// Phase of the green blink a strip shows while its arrest is running out.
 int g_blinkOn = 0;
+int g_blinkTimer = 0;   // timer 2 is only alive while something blinks
 // Play:Fade Time, in measures (the unit offers 1..64; the useful range for a
 // loop station fit in these four steps).
 std::atomic<int> g_fadeMeasures{1};
@@ -2891,8 +2885,8 @@ void SetTextIfChanged(HWND w, const char* text)
   if (std::strcmp(current, text) != 0) SetWindowTextA(w, text);
 }
 
-// Re-syncs one strip: the colour of the round button, the blink the armed
-// [UNDO] selector asks for, and the readout line of the track.
+// Re-syncs one strip: the colour of the round button, the blink of a queued
+// stop, and the readout line of the track.
 void UpdateChannelStrip(int idx)
 {
   MixerChannel& ch = g_mixer.ch[idx];
@@ -2916,13 +2910,9 @@ void UpdateChannelStrip(int idx)
   // exactly like the unit where the selector works while the loop runs.
   const bool writing = shown == static_cast<int>(LooperMode::REC) ||
                        shown == static_cast<int>(LooperMode::OVERDUB);
-  int blink = 0;
-  if (g_undoArm && !writing) {
-    if (!ch.undoStack.empty()) blink = 1;
-  } else if (StopPending(ch)) {
-    // The unit keeps the track LED blinking until the arrest is reached.
-    blink = 3;
-  }
+  // The only blink the round button still carries: the unit keeps it green
+  // until a queued arrest reaches the end of the phrase.
+  const int blink = StopPending(ch) ? 3 : 0;
   if (led != ch.led || blink != ch.blink) {
     ch.led = led;
     ch.blink = blink;
@@ -2953,6 +2943,19 @@ void UpdateChannelStrips()
 {
   const int n = g_mixer.count.load(std::memory_order_acquire);
   for (int i = 0; i < n; ++i) UpdateChannelStrip(i);
+  bool blinking = false;
+  for (int i = 0; i < n; ++i)
+    if (g_mixer.ch[i].blink) blinking = true;
+  if (g_main) {
+    if (blinking && !g_blinkTimer) {
+      SetTimer(g_main, 2, kBlinkMs, nullptr);
+      g_blinkTimer = 1;
+    } else if (!blinking && g_blinkTimer) {
+      KillTimer(g_main, 2);
+      g_blinkTimer = 0;
+      g_blinkOn = 0;
+    }
+  }
 }
 
 // Shows the session timing: tempo and meter always, plus the loop length in
@@ -3183,28 +3186,19 @@ void UpdatePosition()
 }
 
 // The window is as tall as the taller of its two columns: the session column
-// ends under the master row, the mixer column ends under its Aggiungi canale.
+// ends under the master row, the mixer column under its last strip. Eight
+// strips stacked are shorter than the session column, so the height is the
+// session one and never moves.
 int WindowHeightFor(int strips)
 {
   const int stripsBottom = kStripTop + strips * kRowHeight + 40;
   return stripsBottom > kLeftBottom ? stripsBottom : kLeftBottom;
 }
 
-// Repositions the buttons that close the mixer column and resizes the window
-// for n rows.
-void LayoutMainWindow(int n)
+// Sizes the window for the full mixer.
+void LayoutMainWindow()
 {
-  const int addY = kStripTop + n * kRowHeight + 4;
-
-  HWND add = GetDlgItem(g_main, IDC_BTN_ADD_CH);
-  if (add) {
-    SetWindowPos(add, nullptr, kStripLeft, addY, 160, 26, SWP_NOZORDER);
-    EnableWindow(add, n < kMaxMixerChannels);
-  }
-  HWND arm = GetDlgItem(g_main, IDC_BTN_UNDO);
-  if (arm) SetWindowPos(arm, nullptr, kStripLeft + 168, addY, 160, 26, SWP_NOZORDER);
-
-  RECT rc{0, 0, kWinWidth, WindowHeightFor(n)};
+  RECT rc{0, 0, kWinWidth, WindowHeightFor(kMaxMixerChannels)};
   const DWORD style = static_cast<DWORD>(GetWindowLongA(g_main, GWL_STYLE));
   AdjustWindowRect(&rc, style, FALSE);
   SetWindowPos(g_main, nullptr, 0, 0, rc.right - rc.left, rc.bottom - rc.top,
@@ -3377,15 +3371,15 @@ void CreateChannelControls(int idx)
   InvalidateRect(g_mixer.ch[idx].status, nullptr, TRUE);
 }
 
-// Publishes a new channel to the audio thread and grows the window.
-void AddMixerChannel()
+// Builds the whole mixer at once: the unit has its tracks already there, so the
+// session starts with eight strips and a take can go on any of them without
+// asking for a channel first.
+void BuildMixerChannels()
 {
-  const int n = g_mixer.count.load(std::memory_order_acquire);
-  if (n >= kMaxMixerChannels) return;
-  CreateChannelControls(n);
-  g_mixer.count.store(n + 1, std::memory_order_release);
-  LayoutMainWindow(n + 1);
-  RefreshTimingControls();   // the new slot gets its measure combo back
+  for (int i = 0; i < kMaxMixerChannels; ++i) CreateChannelControls(i);
+  g_mixer.count.store(kMaxMixerChannels, std::memory_order_release);
+  LayoutMainWindow();
+  RefreshTimingControls();
 }
 
 // RC-505 rule: only one track records or overdubs at a time. Starting a take
@@ -4113,49 +4107,12 @@ void ChannelCycle(int idx)
   else ChannelRec(idx);
 }
 
-// While [UNDO] is armed the blinking buttons are the way into the history: a
-// green one steps that track back, a dark one has nothing left to undo.
-void ApplyArmedHistory(int idx)
-{
-  const int n = g_mixer.count.load(std::memory_order_acquire);
-  if (idx < 0 || idx >= n) return;
-  const MixerChannel& ch = g_mixer.ch[idx];
-  if (ch.blink == 1) ChannelUndo(idx);
-}
-
 // Repaints every round button, which is how the blink reaches the screen.
 void InvalidateTrackButtons()
 {
   const int n = g_mixer.count.load(std::memory_order_acquire);
   for (int i = 0; i < n && i < kMaxMixerChannels; ++i)
     if (g_mixer.ch[i].btn) InvalidateRect(g_mixer.ch[i].btn, nullptr, FALSE);
-}
-
-// The [UNDO] button of the unit: one press arms the selector, the next
-// one leaves it again.
-void ToggleUndoArm(HWND h)
-{
-  g_undoArm = g_undoArm ? 0 : 1;
-  g_blinkOn = 0;
-  SendMessageA(GetDlgItem(h, IDC_BTN_UNDO), BM_SETCHECK,
-               g_undoArm ? BST_CHECKED : BST_UNCHECKED, 0);
-  if (g_undoArm) SetTimer(h, 2, kBlinkMs, nullptr);
-  else KillTimer(h, 2);
-  UpdateChannelStrips();
-  InvalidateTrackButtons();
-}
-
-void DisarmUndo()
-{
-  if (!g_undoArm) return;
-  g_undoArm = 0;
-  g_blinkOn = 0;
-  if (g_main) {
-    KillTimer(g_main, 2);
-    HWND b = GetDlgItem(g_main, IDC_BTN_UNDO);
-    if (b) SendMessageA(b, BM_SETCHECK, BST_UNCHECKED, 0);
-  }
-  UpdateChannelStrips();
 }
 
 // The LED of the button, in the colours the unit prints in its legend:
@@ -4183,8 +4140,7 @@ LRESULT CALLBACK TrackButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
       SetCapture(h);
       // The unit reacts on the press: this button only moves the track to the
       // next mode, the erase gesture belongs to [stop].
-      if (g_undoArm) ApplyArmedHistory(idx);
-      else ChannelCycle(idx);
+      ChannelCycle(idx);
       InvalidateRect(h, nullptr, FALSE);
       return 0;
     }
@@ -4423,18 +4379,12 @@ bool TrackKeyFor(WPARAM key, int& idx, int& action)
   return false;
 }
 
-// The keys of the mixer, plus "+" for Aggiungi canale. A key held down is one
-// press: the unit's buttons do not run through the modes on their own either.
+// The keys of the mixer: one column of three per track, all eight already on
+// the desk. A key held down is one press: the unit's buttons do not run through
+// the modes on their own either.
 bool HandleTrackKey(WPARAM key, LPARAM lparam)
 {
   if (lparam & 0x40000000) return false;        // auto-repeat
-  // VK_OEM_PLUS is the US "=" key and VK_OEM_3 the Italian "e/+" one: the two
-  // physical positions a layout puts a plus on. Keys here are virtual codes, so
-  // the row above works the same on any layout.
-  if (key == VK_OEM_PLUS || key == VK_OEM_3 || key == VK_ADD) {
-    AddMixerChannel();
-    return true;
-  }
   int idx = 0, action = 0;
   if (!TrackKeyFor(key, idx, action)) return false;
   if (idx >= g_mixer.count.load(std::memory_order_acquire)) return true;
@@ -4905,7 +4855,6 @@ bool IsSafeRelativePath(const std::string& p)
 // stopped: the audio callback must not see a buffer being freed.
 void ResetMixer()
 {
-  DisarmUndo();
   g_mixer.count.store(0, std::memory_order_release);
   for (int i = 0; i < kMaxMixerChannels; ++i) {
     MixerChannel& ch = g_mixer.ch[i];
@@ -5241,7 +5190,6 @@ void ImportProject(HWND parent)
   }
 
   ResetMixer();
-  LayoutMainWindow(0);
 
   // The groove belongs to the project too: tempo, meter, grid, quantize and
   // the count-ins are restored before the strips are rebuilt.
@@ -5308,13 +5256,14 @@ void ImportProject(HWND parent)
                  static_cast<LPARAM>(std::lround(mg * 100.0)));
 
   int loadedLoops = 0;
-  for (int i = 0; i < wanted; ++i) {
+  // Every strip comes back, empty ones included: the desk always has eight.
+  for (int i = 0; i < kMaxMixerChannels; ++i) {
     CreateChannelControls(i);
     g_mixer.count.store(i + 1, std::memory_order_release);
 
     MixerChannel& ch = g_mixer.ch[i];
     const json::Value* entry =
-        (chanList && i < listed) ? &chanList->items[i] : nullptr;
+        (chanList && i < listed && i < wanted) ? &chanList->items[i] : nullptr;
 
     double gain = 0.8;
     int muted = 0;
@@ -5433,7 +5382,7 @@ void ImportProject(HWND parent)
     }
     UpdateChannelStrip(i);
   }
-  LayoutMainWindow(wanted);
+  LayoutMainWindow();
 
   UpdateToggleText();
   UpdateStatus();
@@ -6102,7 +6051,8 @@ void PaintSplashKeys(HDC dc, int top)
   SetTextColor(dc, RGB(70, 70, 66));
   RECT plus{ kSplashTextL, top + 34 + 3 * (kKeyCellH + kKeyRowGap),
              kSplashTextL + kSplashTextW, top + kSplashKeysHeight };
-  DrawTextA(dc, "+  =  Aggiungi canale (fino a 8 piste)", -1, &plus, DT_LEFT);
+  DrawTextA(dc, "Otto piste, tutte gia' pronte quando il programma si apre.",
+            -1, &plus, DT_LEFT);
 }
 
 // The height the guide needs: the steps as they wrap, the map of the keys and
@@ -6371,20 +6321,12 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       g_masterMeter = AddControl(h, kMeterClass, "", 0, kMeterX, kMasterTop + 15,
                                  kMeterWidth, kMeterHeight, IDC_MASTER_METER);
 
-      // The button closes the mixer column, under the last strip.
-      AddControl(h, "BUTTON", "Aggiungi canale", BS_PUSHBUTTON | WS_TABSTOP,
-                 kStripLeft, kStripTop + kRowHeight + 4, 160, 26, IDC_BTN_ADD_CH);
-      // The [UNDO] selector of the unit: armed, the track buttons blink and
-      // one press steps that track's history back, as many times as pressed.
-      AddControl(h, "BUTTON", "UNDO", BS_CHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
-                 kStripLeft + 168, kStripTop + kRowHeight + 4, 160, 26,
-                 IDC_BTN_UNDO);
       ApplyMeterRefresh(h);
       StartUpdateCheck(h);
       break;
     case WM_TIMER:
       if (w == 2) {
-        // The armed selector blinks its track buttons: the phase only moves
+        // Timer 2 lives only while some strip is blinking: the phase only moves
         // pixels, the state itself is what UpdateChannelStrip decides.
         g_blinkOn = g_blinkOn ? 0 : 1;
         InvalidateTrackButtons();
@@ -6487,12 +6429,8 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         UpdateStatus();
       } else if (id == IDC_BTN_ALL) {
         AllStartStop();
-      } else if (id == IDC_BTN_ADD_CH) {
-        AddMixerChannel();
       } else if (id == IDC_BTN_HELP) {
         ShowSplash();
-      } else if (id == IDC_BTN_UNDO) {
-        ToggleUndoArm(h);
       }
       break;
     }
@@ -6590,7 +6528,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
   icc.dwICC = ICC_BAR_CLASSES;   // registers msctls_trackbar32
   InitCommonControlsEx(&icc);
 
-  RECT rc{0, 0, kWinWidth, WindowHeightFor(1)};
+  RECT rc{0, 0, kWinWidth, WindowHeightFor(kMaxMixerChannels)};
   DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
   AdjustWindowRect(&rc, style, FALSE);
   char title[64];
@@ -6600,10 +6538,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
                            rc.right - rc.left, rc.bottom - rc.top,
                            nullptr, nullptr, hInst, nullptr);
   if (!g_main) { CoUninitialize(); return 1; }
-  // The first strip is built while the window is still hidden, like the master
+  // The strips are built while the window is still hidden, like the master
   // row: a control created on an already-painted window can keep an unpainted
   // label, which is what made "Ch 1" disappear.
-  AddMixerChannel();
+  BuildMixerChannels();
   ShowWindow(g_main, show);
   UpdateWindow(g_main);
 

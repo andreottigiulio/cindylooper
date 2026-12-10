@@ -3,13 +3,12 @@
   ones the user actually sees: a control whose thumb never gets painted looks
   fine in a PrintWindow capture and broken here.
 
-  Usage:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\window-shot.ps1 [-Channels 3]
+  Usage:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\window-shot.ps1
 
-  -Channels N clicks "Aggiungi canale" N times, so the strips are built while
-  the window is already visible: that is when a trackbar can end up painted
-  without its thumb.
+  Il mixer si apre gia' con le sue otto piste, quindi le strisce create prima di
+  ShowWindow sono quelle che si vedono: lo screenshot le controlla tutte.
 #>
-param([int]$Channels = 0)
+param()
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Add-Type -ReferencedAssemblies System.Drawing @"
 using System;using System.Text;using System.Drawing;using System.Runtime.InteropServices;
@@ -102,17 +101,15 @@ Start-Sleep -Milliseconds 1800
 $h = [Shot]::Find([uint32]$p.Id, 'CindyLooperMain')
 if (-not $h) { Write-Output 'FAIL: finestra principale non trovata'; Stop-Process -Id $p.Id -Force; exit 1 }
 
-# Two extra strips, so several sliders are created after the window is visible.
+# Nessuna strisca da aggiungere: la macchina le ha gia' tutte e otto.
 $png = Join-Path $work 'main-screen.png'
-if ($Channels -gt 0) {
-  $add = [Shot]::GetDlgItem($h, 1005)              # IDC_BTN_ADD_CH
-  $bmClick = [UInt32]0x00F5                        # BM_CLICK
-  for ($i = 0; $i -lt $Channels; $i++) {
-    [Shot]::SendMessage($add, $bmClick, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-    Start-Sleep -Milliseconds 300
-  }
-  Write-Output ("strisce aggiunte: " + $Channels)
+$strips = 0
+for ($i = 0; $i -lt 8; $i++) {
+  if ([Shot]::GetDlgItem($h, 3000 + $i) -ne [IntPtr]::Zero) { $strips++ }
 }
+Write-Output ("piste all'avvio: " + $strips)
+if ([Shot]::GetDlgItem($h, 1005) -ne [IntPtr]::Zero) { Write-Output 'FAIL: esiste ancora Aggiungi canale' }
+if ([Shot]::GetDlgItem($h, 4400) -ne [IntPtr]::Zero) { Write-Output 'FAIL: esiste ancora il selettore UNDO' }
 # Put the window where nothing can be on top of it, and prove it is really the
 # window under that point before trusting the pixels.
 [Shot]::ShowWindow($h, 1) | Out-Null            # SW_SHOWNORMAL

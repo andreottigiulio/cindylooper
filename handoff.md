@@ -17,13 +17,59 @@ ridisparato ha lo stesso sha256 di quello locale, quindi l'updater integrato la
 offre a chi ha una build piu' vecchia. **Sull'albero di lavoro c'e' la 0.3.7,
 committata e spinta ma non rilasciata**: `ad25884` (metronomo a due toni),
 `ce43bdb` (BPM undefined), `a85d233` e `3cb8523` (selettore `UNDO`, redo fuori dal
-motore, dalla tastiera e dalla guida). Prima `v0.3.5`
+motore, dalla tastiera e dalla guida), `fe93bb3` (guida e mappa tasti senza redo)
+e il giro corrente: **il mixer si apre gia' con le otto piste**, e con la fine del
+selettore `UNDO` globale e di `Aggiungi canale` (vedi "Fatto in questo giro
+(0.3.7)", punto 4). Prima `v0.3.5`
 (ripartenze sul confine della griglia, `TUTTI` a decisione unica; zip 367 KB, md5
 `a50a42a9125fdae32a6121215b31c6c3`), `v0.3.4` (striscia a tre
 comandi, `STOP` tenuto 2 s,
 tastiera `1qaz`..`8ik,`), `v0.3.3` (pannello `Tempo
 sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
 (tempo/beat/misure RC-505, guida al primo avvio).
+
+## Fatto in questo giro (0.3.7, non rilasciato)
+
+1. **Metronomo a due toni, tasto a scatto** (`ad25884`): `IDC_BTN_METRONOME` 2130
+   (`src/main.cpp:112`, creato in `CreateTimingPanel` `:2221`) e' `BS_AUTOCHECKBOX
+   | BS_PUSHLIKE`, quindi una pressione lo lascia premuto e la seconda lo spegne.
+   Il click nasce gia' a due toni (`TI` accento sul primo beat, `TA` sugli altri).
+2. **La sessione parte senza BPM** (`ce43bdb`, richiesta: "il bpm inizialmente e'
+   undefined"): `g_tempo` vale `0.0` (`:580`) e `TempoDefined()` (`:676`) e'
+   l'unico test. La combo diventa casella di testo con il formato a due decimali:
+   `IDC_EDIT_TEMPO` 2013 (`:94`), `TempoShapeOk` (`:1870`), `TempoValueOf`
+   (`:1887`), `SyncTempoEdit` (`:1907`) e la subclass `TempoEditProc` (`:1992`).
+   `MeasureFrames` (`:660`) con tempo non definito torna `0`, quindi la griglia e'
+   libera e il primo take la reclama con `TakeMeasures` (`:739`) /
+   `ClaimLoopGrid` (`:750`); `TAP` ha precedenza solo su una sessione ancora senza
+   tempo. L'ini **non** salva il BPM.
+3. **Il redo e' uscito del tutto, e il selettore sotto le strisce pure**
+   (`a85d233`, `3cb8523`, `fe93bb3`): via `ChannelRedo`, `redoStack` e
+   `StepHistory` (resta `StepUndo` `:3475`), via la quarta riga della tastiera e
+   via dalle tre guide (testo, disegno, README).
+4. **Otto piste gia' all'avvio, niente `Aggiungi canale` e niente selettore
+   `UNDO` globale** (richiesta: "non serve il tasto undo a destra di 'aggiungi
+   canale' visto che l'undo sta su ogni canale. / a pensarci bene a questo punto
+   non serve manco 'aggiungi canale' / fai partire direttamente il programma con 8
+   canali"). Usciti `IDC_BTN_ADD_CH` 1005 e `IDC_BTN_UNDO` 4400, e con loro
+   `AddMixerChannel`, `g_undoArm`, `ApplyArmedHistory`, `ToggleUndoArm`,
+   `DisarmUndo` e il ramo `+`/`VK_OEM_PLUS`/`VK_OEM_3`/`VK_ADD` di
+   `HandleTrackKey` (`:4385`).
+   - Al loro posto `BuildMixerChannels()` (`:3377`): crea le otto strisce e fissa
+     `g_mixer.count` a `kMaxMixerChannels`, chiamato in `WinMain` `:6544` **prima**
+     di `ShowWindow` (le strisce nate su una finestra gia dipinta tenevano
+     l'etichetta `Ch N` bianca, lo stesso difetto del trackbar).
+   - `LayoutMainWindow()` (`:3199`) non ha piu' il parametro: otto righe da 64 px
+     finiscono a 522 px contro i 688 della colonna sinistra, quindi
+     `WindowHeightFor(8)` (`:3192`) e' ancora `kLeftBottom` e la finestra resta
+     **840x717**.
+   - `ImportProject` (`:5084`) ricostruisce sempre otto strisce e carica il
+     progetto solo dove esiste una traccia salvata.
+   - Il lampeggio del tondo ora e' **solo** l'arresto in coda: `blink =
+     StopPending(ch) ? 3 : 0` in `UpdateChannelStrip` (`:2915`), e il ciclo del
+     timer 2 se lo prende `UpdateChannelStrips` (`:2942-2954`) con `g_blinkTimer`
+     (`:644`), acceso solo finche' qualche striscia lampeggia. `MainProc`
+     `WM_TIMER` `w == 2` (`:6328`) muove soltanto la fase (`g_blinkOn` `:643`).
 
 ## Fatto in questo giro (0.3.6, rilasciato)
 
@@ -52,8 +98,10 @@ sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
    quarta chiave della colonna (`kKeyRedo` e la fila `z x c v b n m ,`) pure dalla
    guida ("ovviamente pure la mappatura tasti non ha senso che abbia il redo.
    cambiala. anche nello splash screen"), via il
-   lampeggio rosso. Il selettore sotto l'ultima striscia si chiama `UNDO`
-   (`IDC_BTN_UNDO`, sempre id 4400) e lampeggia verde solo dove c'e' un undo.
+   lampeggio rosso. Il selettore sotto l'ultima striscia si chiamava `UNDO`
+   (`IDC_BTN_UNDO`, id 4400) e lampeggia verde solo dove c'e' un undo — **nel giro
+   delle otto piste e' stato tolto del tutto**, perche' l'undo sta gia' su ogni
+   striscia.
 4. **Le proporzioni della finestra non cambiano**: i 24 px sono tolti alla
    levetta (`kFaderLeft` 88 -> 118), non a `kRowWidth`; la finestra resta
    840x717 con due strisce (verificato dalle sonde, non a occhio).
@@ -445,113 +493,126 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   `IDC_BTN_METRONOME = 2130` (`:113`). Blocco striscia (`:120-127`):
   `IDC_CH_BTN_BASE` 3000, `IDC_CH_STOP_BASE` 3050, `IDC_CH_UNDO_BASE` 3060,
   `IDC_CH_SLIDER_BASE` 3200, `IDC_CH_METER_BASE` 3600,
-  `IDC_MASTER_METER` 3700, `IDC_MASTER_SLIDER` 3701, `IDC_CH_STATUS_BASE` 4200;
-  selettore armato `IDC_BTN_UNDO` 4400 (`:130`), `IDC_CMB_RECACTION` 4401,
-  `IDC_CHK_ENDMODE` 4402 (`:121-134`). Le basi dei pulsanti tolte (3100/3300/
-  3400/3500/3800/3900/4000/4100 e il 3070 del redo) non esistono piu.
+  `IDC_MASTER_METER` 3700, `IDC_MASTER_SLIDER` 3701, `IDC_CH_STATUS_BASE` 4200
+  (`:119-126`), `IDC_CMB_RECACTION` 4401 e `IDC_CHK_ENDMODE` 4402 (`:130-131`).
+  Le basi dei pulsanti tolti (3100/3300/3400/3500/3800/3900/4000/4100, il 3070 del
+  redo, il **1005 di `Aggiungi canale`** e il **4400 del selettore `UNDO`**) non
+  esistono piu': `tests/tempo-ui.ps1` e `tests/window-shot.ps1` verificano che
+  1005 e 4400 siano assenti.
 - Classi di pittura: `kBtnClass` `CindyLooperTrackBtn`, **`kStopClass`
   `CindyLooperStopBtn` e `kUndoClass` `CindyLooperUndoBtn` (`:57-59`)**,
   registrate in `WinMain` (`:6550-6578`, ognuna riusa il `WNDCLASSA` precedente e
   cambia solo `lpfnWndProc`). La classe del pulsante redo (`kHistClass`) non esiste
   piu.
-- Costanti: `kRates`/`kBeats` (`:139`/`:143`), `kTempoMin` (`:147`),
-  `kMaxGridMeasures` (`:153`), `kStartImmediate` (`:156`), `kUnity` (`:169`),
-  layout `kTimingTop` (`:182`), `kDisplayTop` (`:192`), `kMasterTop` (`:194`),
-  **`kRowHeight` 64 (`:196`)** con `kRowWidth`/`kBtnSize`/`kStopSize`/`kBtnLeft`/
-  `kBtnTop`/`kStopLeft`/`kStopTop`/`kStripTextLeft`/`kFaderLeft`/`kHoldClearMs`/
-  `kBlinkMs` 300 (`:214`)/`kMeterWidth`/`kMeterX` (`:197-215`), `kLeftWidth`
-  (`:222`), guida `kSplash*` (`:231-240`) + `kSplashSteps[]` (`:240`) +
-  `kSplashNoteBody` (`:258`) + le costanti del disegno tastiera (`:291-296`) +
-  `kSplashKeysHeight` 132 per tre righe (`:297`), `kAppVersion` (`:5538`).
-- Stato tempo: `g_tempo` (`:585`, `0.0` = non definito), `g_loopFrames` (`:592`),
-  `g_loopRate` (`:593`), `g_loopLenPref` (`:596`), `g_countInRec`/`g_countInPlay`
-  (`:600-601`), `g_streamFrames` (`:608`), `g_click` (`:623`),
-  `g_measurePref[]` (`:629`), `g_startPref`/`g_allStartPref`/`g_stopPref`/
-  `g_reversePref`/`g_oneShotPref` (`:633-639`), `g_trackTab` (`:642`),
-  `g_fadeMeasures` (`:653`), `g_posOrigin` (`:656`), e dalla 0.3.5
-  `g_groupStart`/`g_groupStartAt` (`:661-662`), che dicono a `StartChannelMode`
-  che il frame lo ha gia deciso `GroupStartFrame`.
-- Canale: `struct MixerChannel` (`:412`) con `measure`, `startMode`/`allStart`,
-  `stopMode`/`reverse`/`oneShot`, la rampa `playFade`/`fadeStep`,
-  `fadingOut`/`stopAt`, `pendingMode`/`pendingAt`, `undoStack` (unico contenitore
-  della cronologia), i campi UI `btn`, `stop`, `undo`, `slider`, `meter`, `status`,
-  `label`, `frame`, `led`, `blink` (`:413-489`).
-- Griglia: `MeasureFrames` (`:666`, `0` senza BPM), `SessionMeasureFrames`
-  (`:672`), `TempoDefined` (`:682`), `RecomputeSessionGrid` (`:706`),
-  `ClearSessionGrid` (`:721`), `TakeMeasures` (`:745`), `ClaimLoopGrid`
-  (`:756`), `ReleaseGridIfEmpty` (`:3500`).
-- Pannello tempo: `TempoShapeOk` (`:1876`), `TempoValueOf` (`:1893`),
-  `SyncTempoEdit` (`:1913`), `TempoEditProc` (`:1998`, la subclass della casella),
-  `FillMeasureChoices` (`:2053`), `FillFadeTimeCombo` (`:2097`),
-  `FillStartModeCombo` (`:2111`), `FillStopModeCombo` (`:2122`),
-  `FillRecActionCombo` (`:2136`), `CreateTimingPanel` (`:2160`, la riga
-  `Parametri del canale`), `InvalidateFreed` (`:2279`), `RefreshTimingControls`
-  (`:2290`), `TapTempo` (`:2385`), `UpdateToggleText` (`:2483`),
-  `ApplyTimingFromMain` (`:2555`).
-- Display: `AppendReadout` (`:2990`), `TimeLeftSeconds` (`:3000`),
-  `UpdatePosition` (`:3030`).
-- Layout/mixer/pittura: `WindowHeightFor` (`:3187`), `LayoutMainWindow`
-  (`:3195`, sposta `Aggiungi canale` + `UNDO` sotto l'ultima striscia e
-  rialza la finestra), `AddControl` (`:1730`), `UpdateChannelStrip` (`:2896`,
-  LED e lampeggiata `:2915-2929` — verde 1 per un undo in attesa, verde 3 per
-  l'arresto in coda), `undoReady` del pulsante di pista `:2932-2938`,
-  `UpdateChannelStrips` (`:2952`),
-  `CreateChannelControls` (`:3306`), `AddMixerChannel` (`:3381`), `ResetMixer`
-  (`:4906`, libera `undoStack` di ogni pista); `WS_CLIPCHILDREN` sullo stile della
-  finestra principale.
-- Pittura dei pulsanti: `TrackButtonProc` (`:4174`, il tenuto che cancellava e'
-  stato tolto; `WM_LBUTTONDOWN` = cattura + cronologia armata o `ChannelCycle`,
-  `WM_LBUTTONUP` = rilascio, `WM_PAINT` = cerchio + LED con la lampeggiata),
-  `StopButtonProc` (`:4252`, press = `ChannelStop`, `SetTimer(h,1,kHoldClearMs)`,
-  2 s = `ChannelClear`, glifo quadrato) e `UndoButtonProc` (`:4351`, press =
-  `ChannelUndo` della propria pista, corpo scuro/chiaro secondo `undoReady`) con
-  `PaintUndoGlyph` (`:4321`). `TrackLedColor` (`:4164`).
-- Tastiera: `kTrackKeys[3][8]` (`:4407`) con le righe `1..8`,
+- Costanti: `kRates`/`kBeats` (`:136`/`:140`), `kTempoMin` (`:144`),
+  `kMaxGridMeasures` (`:150`), `kStartImmediate` (`:153`), `kUnity` (`:166`),
+  `kMaxMixerChannels` 8 (`:172`), `kMaxLoopSeconds` 30 (`:173`), layout
+  `kTimingTop` 150 / `kTimingHeight` 398 (`:179-180`), `kDisplayTop` (`:189`),
+  `kMasterTop` (`:191`), **`kRowHeight` 64 (`:193`)** con `kRowWidth` 392
+  (`:194`), `kBtnSize`/`kStopSize`/`kBtnLeft`/`kBtnTop`/`kStopLeft`/`kStopTop`/
+  `kUndoSize` 24 (`:206`)/`kUndoLeft` 86 (`:207`)/`kFaderLeft` 118 (`:209`)/
+  `kStripTextLeft`/`kHoldClearMs`/`kBlinkMs` 300 (`:211`)/`kMeterWidth` (`:212`),
+  `kStripLeft` 430 / `kWinWidth` = 834 client (`:220-222`), `kLeftWidth` 418
+  (`:219`), guida `kSplash*` (`:230-240`) + `kSplashSteps[]` (`:237`) +
+  `kSplashNoteBody` (`:281`) + le costanti del disegno tastiera (`:288-292`,
+  `rowShift[3] = {0, 5, 8}` in `PaintSplashKeys` `:6002`) + `kSplashKeysHeight`
+  132 per tre righe (`:293`), `kAppVersion` `0.3.7` (`:5488`).
+- Stato tempo: `g_tempo` (`:580`, `0.0` = non definito), `g_loopFrames` (`:586`),
+  `g_loopRate` (`:587`), `g_loopLenPref` (`:590`), `g_countInRec`/`g_countInPlay`
+  (`:594-595`), `g_streamFrames` (`:602`), `g_click` (`:617`),
+  `g_measurePref[]` (`:623`), `g_startPref`/`g_allStartPref`/`g_stopPref`/
+  `g_reversePref`/`g_oneShotPref`/`g_loopSyncPref` (`:627-635`), `g_trackTab`
+  (`:636`), `g_blinkOn`/`g_blinkTimer` (`:643-644`, il timer 2 vive solo mentre
+  qualcosa lampeggia), `g_fadeMeasures` (`:646`), `g_posOrigin` (`:649`), e dalla
+  0.3.5 `g_groupStart`/`g_groupStartAt` (`:654-655`), che dicono a
+  `StartChannelMode` che il frame lo ha gia deciso `GroupStartFrame`.
+- Canale: `struct MixerChannel` (`:408`, buffer creato alla prima presa da
+  `EnsureChannelBuffer` `:493`, quindi otto strisce costano zero finche' una pista
+  non registra) con `measure`, `startMode`/`allStart`, `stopMode`/`reverse`/
+  `oneShot`, la rampa `playFade`/`fadeStep`, `fadingOut`/`stopAt`,
+  `pendingMode`/`pendingAt`, `undoStack` (`:465`, unico contenitore della
+  cronologia) e i campi UI `frame`/`label`/`slider`/`meter`/`btn`/`stop`/`undo`/
+  `status` + `led` (`:479`)/`blink` (`:480`, solo 3 = arresto in coda)/
+  `undoReady` (`:483`).
+- Griglia: `MeasureFrames` (`:660`, `0` senza BPM), `SessionMeasureFrames`
+  (`:666`), `TempoDefined` (`:676`), `RoundTempo` (`:678`), `TempoText` (`:681`),
+  `RecomputeSessionGrid` (`:700`), `ClearSessionGrid` (`:715`), `TakeMeasures`
+  (`:739`), `ClaimLoopGrid` (`:750`), `ReleaseGridIfEmpty` (`:3494`).
+- Pannello tempo: `TempoShapeOk` (`:1870`), `TempoValueOf` (`:1887`),
+  `SyncTempoEdit` (`:1907`), `OnTempoEditChanged` (`:1923`), `CommitTempoEdit`
+  (`:1943`), `SetTempoValue` (`:1970`), `TempoEditProc` (`:1992`, la subclass della
+  casella), `FillBeatCombo` (`:2030`), `FillMeasureChoices` (`:2047`),
+  `FillFadeTimeCombo` (`:2091`), `FillStartModeCombo` (`:2105`),
+  `FillStopModeCombo` (`:2116`), `FillRecActionCombo` (`:2130`),
+  `CreateTimingPanel` (`:2154`, la riga `Parametri del canale`), `InvalidateFreed`
+  (`:2273`), `RefreshTimingControls` (`:2284`), `TapTempo` (`:2379`),
+  `UpdateToggleText` (`:2477`), `ApplyTimingFromMain` (`:2549`).
+- Display: `AppendReadout` (`:2993`), `TimeLeftSeconds` (`:3003`),
+  `UpdatePosition` (`:3033`).
+- Layout/mixer/pittura: `WindowHeightFor` (`:3192`), `LayoutMainWindow`
+  (`:3199`, **senza parametro**: ridimensiona la finestra su
+  `WindowHeightFor(kMaxMixerChannels)`, perche' non c'e' piu' nessun pulsante da
+  riposizionare sotto le strisce), `AddControl` (`:1724`), `UpdateChannelStrip`
+  (`:2890`, LED e lampeggiata `:2912-2920` — resta solo il verde 3 dell'arresto in
+  coda), `undoReady` del pulsante di pista `:2924-2928`, `UpdateChannelStrips`
+  (`:2942`, che accende e spegne il timer 2 secondo `g_blinkTimer`),
+  `CreateChannelControls` (`:3300`), **`BuildMixerChannels` (`:3377`)** al posto di
+  `AddMixerChannel`, `ResetMixer` (`:4856`, libera `undoStack` di ogni pista);
+  `WS_CLIPCHILDREN` sullo stile della finestra principale.
+- Pittura dei pulsanti: `TrackButtonProc` (`:4131`, il tenuto che cancellava e'
+  stato tolto; `WM_LBUTTONDOWN` = `ChannelCycle` della propria pista,
+  `WM_LBUTTONUP` = rilascio, `WM_PAINT` = cerchio + LED con la lampeggiata
+  `:4158-4162`), `StopButtonProc` (`:4208`, press = `ChannelStop`,
+  `SetTimer(h,1,kHoldClearMs)`, 2 s = `ChannelClear`, glifo quadrato) e
+  `UndoButtonProc` (`:4307`, press = `ChannelUndo` della propria pista, corpo
+  scuro/chiaro secondo `undoReady` `:4332`) con `PaintUndoGlyph` (`:4277`).
+  `TrackLedColor` (`:4121`).
+- Tastiera: `kTrackKeys[3][8]` (`:4363`) con le righe `1..8`,
   `Q W E R T Y U I`, `A S D F G H J K` (`1qa`..`8ik`, colonna = pista,
-  riga = azione `kKeyCycle`/`kKeyStop`/`kKeyUndo` `:4406`); `TrackKeyFor`
-  (`:4414`) e `HandleTrackKey` (`:4428`); intercettazione nel ciclo dei messaggi
-  di `WinMain` (`:6623`), prima di `TranslateMessage`, vincolata a
-  `GetActiveWindow() == g_main`. La quarta riga (redo) non c'e' piu'.
-- Cronologia take: `struct TakeState` con `HistoryBytes` (`:3428`),
-  `TrimHistory` (`:3437`), `BeginTakeHistory` (`:3447`) e `StepUndo` (`:3481`);
-  `MixerChannel::undoStack` e' l'unico contenitore, non esiste piu'
-  `redoStack`.
-- Audio: `OnBufferSwitch` (`:1370`) con l'orologio `g_streamFrames`, il via
-  posteggiato che scatta (`:1391-1405`, e da 0.3.5 li' `playPos` torna a zero), il
-  play reverse, il taglio su `stopAt`, la rampa `playFade`, la scadenza
-  dell'arresto e il click del count-in; `EnsureAsioDrivers` (`:819`) che pubblica
-  `asioDrivers`.
-- Azioni canale: `EndOtherTakes` (`:3394`), `NextBoundary` (`:3523`),
-  `QuantizedStart` (`:3543`), `AnythingPlaying` (`:3559`), `CancelPendingStart`
-  (`:3574`), `FadeFrames` (`:3586`), `StopPending` (`:3596`), `ArmPhraseEnd`
-  (`:3603`), `ArmDeferredStop` (`:3633`), `StartChannelMode` (`:3656`),
-  `QuantizeTakeEnd` (`:3715`), `TakeFrameLimit` (`:3800`), `ChannelPlay`
-  (`:3887`), `ChannelStop` (`:3909`), `GroupStartFrame` (`:3950`), `AllStartStop`
-  (`:3967`), `ChannelOverdub` (`:4001`), `ChannelClear` (`:4030`),
-  `ChannelUndo` (`:4059`), `ChannelCycle` (`:4088`),
-  `ApplyArmedHistory` (`:4118`), `InvalidateTrackButtons` (`:4127`),
-  `ToggleUndoArm` (`:4136`), `DisarmUndo` (`:4148`). `ChannelRedo` non c'e' piu:
-  `ApplyArmedHistory` scalare un take solo quando il selettore lampeggia verde.
-- Persistenza/progetto: `SaveTimingSettings` (`:980`, chiavi per pista, **senza
-  `Bpm`**), `LoadTimingSettings` (`:1051`), `ExportProject` (`:4639`), `ImportProject`
-  (`:5135`) - li' `mute` del `project.json` viene ancora letto e rimesso in
+  riga = azione `kKeyCycle`/`kKeyStop`/`kKeyUndo` `:4362`); `TrackKeyFor`
+  (`:4370`) e `HandleTrackKey` (`:4385`); intercettazione nel ciclo dei messaggi
+  di `WinMain` (`:6562`), prima di `TranslateMessage`, vincolata a
+  `GetActiveWindow() == g_main`. La quarta riga (redo) e il `+` non ci sono piu'.
+- Cronologia take: `struct TakeState` (`:398`, cap `kMaxHistoryBytes` `:176`) con
+  `HistoryBytes` (`:3422`), `TrimHistory` (`:3431`), `BeginTakeHistory` (`:3441`)
+  e `StepUndo` (`:3475`); `MixerChannel::undoStack` e' l'unico contenitore, non
+  esiste piu' `redoStack`.
+- Audio: `OnBufferSwitch` (`:1364`) con l'orologio `g_streamFrames`, il via
+  posteggiato che scatta (e da 0.3.5 li' `playPos` torna a zero), il play reverse,
+  il taglio su `stopAt`, la rampa `playFade`, la scadenza dell'arresto e il click
+  del count-in; `EnsureAsioDrivers` (`:813`) che pubblica `asioDrivers`.
+- Azioni canale: `EndOtherTakes` (`:3388`), `NextBoundary` (`:3517`),
+  `QuantizedStart` (`:3537`), `AnythingPlaying` (`:3553`), `CancelPendingStart`
+  (`:3568`), `FadeFrames` (`:3580`), `StopPending` (`:3590`), `ArmPhraseEnd`
+  (`:3597`), `ArmDeferredStop` (`:3627`), `StartChannelMode` (`:3650`),
+  `QuantizeTakeEnd` (`:3709`), `TakeFrameLimit` (`:3794`), `ChannelPlay`
+  (`:3881`), `ChannelStop` (`:3903`), `GroupStartFrame` (`:3944`), `AllStartStop`
+  (`:3961`), `ChannelOverdub` (`:3995`), `ChannelClear` (`:4024`),
+  `ChannelUndo` (`:4053`), `ChannelCycle` (`:4082`), `InvalidateTrackButtons`
+  (`:4111`). Non esistono piu' `ChannelRedo`, `ApplyArmedHistory`,
+  `ToggleUndoArm`, `DisarmUndo` e `AddMixerChannel`: l'undo si fa solo dal
+  pulsante della striscia o dalla riga `undo` della tastiera.
+- Persistenza/progetto: `SaveTimingSettings` (`:974`, chiavi per pista, **senza
+  `Bpm`**), `LoadTimingSettings` (`:1045`), `ExportProject` (`:4589`), `ImportProject`
+  (`:5084`) - li' `mute` del `project.json` viene ancora letto e rimesso in
   `ch.mute`, che e' l'unico modo in cui il valore puo arrivare adesso (la
-  striscia non ha il pulsante).
-- Opzioni/Splash: `ApplyOptionsFromDialog` (`:2767`), `OpenOptions` (`:2829`),
-  `KeyNameFor` (`:6034`), `PaintSplashKeys` (`:6048`, tre righe: `rotondo`,
-  `stop`, `undo`), `SplashNeededHeight` (`:6110`), `PaintSplash` (`:6127`),
-  `SplashProc` (`:6178`, `WM_SIZE` rimette
-  `OK` sul rect del client), `ShowSplash` (`:6221`, si allarga da sola),
-  `MainProc` (`:6265`, `WM_CREATE` `:6334`, pulsante `UNDO` `:6381`,
-  `WM_TIMER` di lampeggiata `:6385`), `WinMain` (rettolo `WindowHeightFor(1)` e
-  prima striscia creata prima di `ShowWindow`).
+  striscia non ha il pulsante), e le strisce ricostruite sono sempre otto.
+- Opzioni/Splash: `ApplyOptionsFromDialog` (`:2761`), `OpenOptions` (`:2823`),
+  `KeyNameFor` (`:5983`), `PaintSplashKeys` (`:5997`, tre righe: `rotondo`,
+  `stop`, `undo`; `rowShift[3] = {0, 5, 8}` `:6001`), `SplashNeededHeight`
+  (`:6060`), `PaintSplash` (`:6077`), `SplashProc` (`:6128`, `WM_SIZE` rimette
+  `OK` sul rect del client), `ShowSplash` (`:6171`, si allarga da sola),
+  `MainProc` (`:6215`, `WM_CREATE` `:6284` **senza** `Aggiungi canale` ne'
+  selettore `UNDO`, `WM_TIMER` di lampeggiata `:6327`), `WinMain` (rettolo
+  `WindowHeightFor(kMaxMixerChannels)` e `BuildMixerChannels()` `:6544` prima di
+  `ShowWindow`).
 
 ## Test
 
 - **Harness headless**: `tests/timing-test.cpp` (include `../src/main.cpp` con
   `#define WinMain ...`, driver finto, guida `OnBufferSwitch`). Eseguirlo con
   `powershell -NoProfile -ExecutionPolicy Bypass -File tests/run-timing-test.ps1`
-  (compila con il g++ portatile in `work/tools`, poi lancia). **326 controlli
+  (compila con il g++ portatile in `work/tools`, poi lancia). **325 controlli
   verdi** (`TUTTI I TEST PASSATI`, 0 falliti) sull'albero corrente, 279 fino alla
   0.3.6. Copre: griglia dal primo
   take, cap sui successivi, `FINE REC` anticipato, `FREE`, misure per canale,
@@ -597,8 +658,13 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   non e annullabile, e su due piste `undoReady` indipendenti (scalata la ch2, la
   ch1 resta pronta). Dal 0.3.7 le sezioni 13, 16 e 42 sono riscritte senza
   ripristino: l'ultimo livello toglie anche il loop base, una pressione di troppo
-  non muove niente, e il selettore armato lampeggia solo dove c'e' un undo
-  (`blink` resta `0` su una pista senza storia).
+  non muove niente, e la **sezione 42** `il tasto rotondo lampeggia per il solo
+  arresto in coda` verifica che un undo non faccia lampeggiare niente (`blink`
+  resta `0`, perche' l'undo si preme sul pulsante della striscia) e che `blink`
+  vada a `3` solo con l'arresto in coda armato, per poi spegnersi quando il
+  confine arriva. La **sezione 43** ha anche `la macchina ha otto piste, tutte
+  gia' all'avvio`, la colonna `8 i k` che pilota l'ultima pista e `+`/`VK_ADD`/
+  `VK_OEM_3` che non aggiungono nulla.
   Dalla 0.3.7 ci sono le **sezioni 47 e 48**. 47 `il metronomo a due toni sulla
   griglia`: spento di fabbrica e silenzioso, un click per battuta col `TI` piu'
   forte del `TA` a inizio misura, il count-in che ne suona quattro non otto, e il
@@ -612,12 +678,13 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 - **Prova "le opzioni non fanno piu cadere l'app"**: `powershell -File
   tests/options-alive-probe.ps1` -> `alive after start: True`,
   `title: CindyLooper 0.3.6`, `alive after options: True`.
-- **Prova del timing dalla UI**: `powershell -File tests/tempo-ui.ps1` — **160
+- **Prova del timing dalla UI**: `powershell -File tests/tempo-ui.ps1` — **199
   esiti `OK`, 0 falliti** (`==> tempo panel: tutto ok`, finestra `840x717`)
   sull'albero corrente. Dal 0.3.7 la prova digita nella casella `IDC_EDIT_TEMPO`
   (2013) e legge i due decimali, controlla che i controlli legati alle battute
-  siano spenti finche' il BPM non c'e', e che il selettore sotto l'ultima striscia
-  si chiami `UNDO`. **Legge il testo della casella con UI Automation** (`W4::Name`,
+  siano spenti finche' il BPM non c'e', e che **le piste siano otto all'avvio** con
+  gli id 1005 (`Aggiungi canale`) e 4400 (selettore `UNDO`) assenti. **Legge il
+  testo della casella con UI Automation** (`W4::Name`,
   prima `ValuePattern` poi `Current.Name`): `GetWindowText` su un EDIT di un altro
   processo restituisce vuoto, e il `Current.Name` nudo risponde con l'etichetta
   `Tempo (BPM):`; per lo stesso motivo la sonda non puo tenere il caret, quindi i
@@ -637,9 +704,9 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   (`reverse sul canale 2, one shot sul canale 2, partenza in dissolvenza sul
   canale 2`); il riavvio (ripristino di beat/misure/quantize/count-in/`Fade` e
   del driver ASIO4ALL) e il fatto che `Chiudi` non tocchi l'audio.
-  Due note: **il numero di piste non viene salvato**, quindi dopo il riavvio
-  l'istanza riparte da una striscia e la prova ne riaggiunge due (`1005`) prima
-  di controllare ch2; da un processo esterno **non** si puo scrivere nel campo
+  Due note: **le otto piste ci sono senza premere niente**, prima e dopo il
+  riavvio (`riavvio: otto piste senza aggiungere niente`), quindi le impostazioni
+  di ch2 si vedono subito; da un processo esterno **non** si puo scrivere nel campo
   edit di una combo (si seleziona dalla lista e si notifica `CBN_SELCHANGE`),
   mentre per i pulsanti funziona `BM_CLICK` — ed e proprio un `BM_CLICK` sul
   selettore di pista che ha fatto uscire il blocco del punto 12.
@@ -651,11 +718,13 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   dello stop e prima della levetta (confronta i centri x dei controlli, non
   pixel fissi), che stia sull'asse verticale della levetta, che il suo corpo
   sia chiaro `RGB(205,207,212)` sulla pista vuota, e che **l'id 3070 non esista
-  di nuovo**: il redo sulla striscia e' stato tolto. In coda c'e il
-  blocco tastiera, fatto sull'istanza 2 perche sull'istanza 1 aggiungere una
-  striscia cambiava il modo in cui l'ini viene riscritto (`driver restored`
-  falliva): `+` aggiunge una pista, `+` ripetuto non ne aggiunge altre, `p` non
-  aggiunge nulla.
+  di nuovo**: il redo sulla striscia e' stato tolto. Dal 0.3.7 controlla anche
+  l'assenza di 1005 e 4400 e che la griglia `Misure per canale` mostri tutti e otto
+  gli slot (`2027` compreso). In coda c'e il
+  blocco tastiera, fatto sull'istanza 2 perche' li' la finestra e' gia' pulita:
+  `before -eq 8` (otto piste prima di toccare i tasti), le colonne `1qa`..`8ik`
+  che muovono la pista giusta, e `+`/`p` che **non** aggiungono nulla perche' non
+  c'e' piu' niente da aggiungere.
   Due correzioni di **sonda**, non dell'app: i cinque click di `TAP` ora sono
   ancorati a scadenze assolute (`$tap0 = Get-Date` + `Start-Sleep`) perche il
   ritmo reale usciva 108.9 BPM con i `Sleep(500)` sincroni che sommano il tempo
@@ -667,25 +736,24 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   Salva `tests/out/timing-panel.png` (840x717) e
   `tests/out/tempo-ui.log`.
 - **Cattura dallo schermo** (l'unica che vede i pixel veri): `powershell -File
-  tests/window-shot.ps1 -Channels 3` preme `Aggiungi canale` tre volte a finestra
-  gia visibile e salva `tests/out/main-screen.png` e
-  `tests/out/sliders-zoom.png`. Lo zoom non usa una coordinata fissa:
+  tests/window-shot.ps1` — **senza piu' il parametro `-Channels`**, perche' non c'e'
+  niente da aggiungere: apre il programma e basta. Salva `tests/out/main-screen.png`
+  e `tests/out/sliders-zoom.png`. Lo zoom non usa una coordinata fissa:
   `Shot::LeftOf`/`Shot::TopOf` chiedono a `GetDlgItem` + `GetWindowRect` dove sta
   il primo fader di pista (`IDC_CH_SLIDER_BASE = 3200`) e il ritaglio parte da
-  li, quindi segue il layout; l'ultima prova stampa `colonna piste a (485,40)`.
-  Ultima prova: 4 piste (`slot1..slot4=True`) con per ognuna il pulsante rotondo
-  (`IDC_CH_BTN_BASE + i`), il `STOP` (`IDC_CH_STOP_BASE + i`), la levetta e il
-  readout `Traccia vuota`, le etichette `Ch 1`..`Ch 4` e `Aggiungi canale` in
-  fondo alla colonna; a sinistra `Avvio di gruppo`, `Parametri del canale` e le
-  tre righe di display sopra `Master`, senza sovrapposizioni. Provate anche 8
-  piste (`-Channels 7`): `slot1..slot8=True`, la colonna arriva in fondo senza
-  tagli. Lo script cambia
-  il numero di piste nell'ini: rimettere a posto
-  `tests/out/cindylooper.ini.keep` dopo (ultima verifica: `ini invariato`).
+  li, quindi segue il layout; l'ultima prova stampa `colonna piste a (551,63)`.
+  Ultima prova: `piste all'avvio: 8` con `slot1..slot8=True`, e per ognuna il
+  pulsante rotondo (`IDC_CH_BTN_BASE + i`), il `STOP` (`IDC_CH_STOP_BASE + i`),
+  l'`UNDO` (`IDC_CH_UNDO_BASE + i`), la levetta e il readout `Traccia vuota`; a
+  sinistra `Avvio di gruppo`, `Parametri del canale` e le tre righe di display
+  sopra `Master`, senza sovrapposizioni, e **sotto l'ultima striscia non c'e' piu'
+  nessun pulsante** (la prova fallisce se 1005 o 4400 esistono). La finestra e'
+  sempre `840x717`, percio' lo script non tocca l'ini.
 - **Screenshot guida**: `tests/splash-shot.ps1` -> `tests/out/splash.png`
   (nasconde l'ini per simulare il primo avvio, verifica `Ho capito` e `?`, e
   **rimette a posto l'ini**); l'ultima prova mostra i tre passi, il disegno della
-  tastiera a **tre righe** (`rotondo`, `stop`, `undo` + la nota sul `+`) e la nota
+  tastiera a **tre righe** (`rotondo`, `stop`, `undo` + la nota "Otto piste, tutte
+  gia' pronte quando il programma si apre.") e la nota
   versione senza tagli, perche' `ShowSplash` allarga la
   finestra con `SplashNeededHeight`. Output in `tests/out/` (ignorato da git).
 - **Artifact della release**: `scripts/make-zip.ps1` (default `0.3.6`) mette nello zip solo
@@ -770,15 +838,17 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   `g_timingUiSyncInProgress`, altrimenti il ripopolamento si ri-applica da solo.
 - Il trackbar di una pista si crea **nascosto**, si da range e posizione, e solo
   poi si mostra: creato visibile su una finestra gia mostrata resta disegnato
-  senza cursore finche non ci si clicca sopra. La **prima** striscia va creata
-  prima di `ShowWindow`/`UpdateWindow` (`WinMain` `:5502-5503`) per lo stesso
-  motivo — vale per ogni figlio dipinto a mano, ed e cosi che `Ch 1` era
+  senza cursore finche non ci si clicca sopra. **Tutte** le strisce vanno create
+  prima di `ShowWindow`/`UpdateWindow` (`BuildMixerChannels()` `:6544`) per lo
+  stesso motivo — vale per ogni figlio dipinto a mano, ed e cosi che `Ch 1` era
   sparito.
 - La finestra ha due colonne e la sua altezza e **quella della colonna piu
-  alta** (`WindowHeightFor` `:2692`): la sinistra finisce sotto il master
-  (`kLeftBottom` `:191`), la destra sotto `Aggiungi canale`. `kChannelsTop` non
+  alta** (`WindowHeightFor` `:3192`): la sinistra finisce sotto il master
+  (`kLeftBottom` `:223`), la destra a `kStripTop + n * kRowHeight + 40` = 522 px
+  con otto piste, quindi vince la sinistra e l'altezza non cambia mai al variare
+  delle strisce. `kChannelsTop` non
   esiste piu e nessuna coordinata delle strisce e assoluta: tutto parte da
-  `kStripLeft`/`kStripTop` (`:188-189`) e da `kRowHeight`. Il display e il
+  `kStripLeft`/`kStripTop` (`:220-221`) e da `kRowHeight`. Il display e il
   master occupano bande separate perche condividerle significava il testo sopra lo
   slider (`:174-176`).
 - `WS_CLIPCHILDREN` protegge i figli dalla pittura del padre, ma non cancella i
@@ -827,11 +897,11 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 - Il display e testo normale su tre righe (groove + stato piste + parametri
   accesi), non le pagine `Sys:Display` dell'unita: `LEVEL`/`REVERSE`/`1SHOT`/
   `MULTI` come pagine selezionabili e il numero di memoria non ci sono.
-- **Il numero di piste non viene salvato**: ogni istanza riparte da una
-  striscia (una sola `AddMixerChannel()` in `WinMain`), quindi dopo un riavvio
-  le impostazioni della pista 2 esistono nell'ini ma non si vedono finche la
-  striscia non viene riaggiunta. E il motivo per cui `tests/tempo-ui.ps1`
-  ripreme `Aggiungi canale` dopo il riavvio.
+- **Le otto piste non sono un'impostazione**: `BuildMixerChannels()` le crea
+  sempre tutte e `g_mixer.count` resta 8, quindi non c'e' piu' nulla da
+  persistere sul numero di strisce (e `tests/tempo-ui.ps1` non deve piu' premere
+  niente dopo il riavvio). I buffer pero' restano pigri
+  (`EnsureChannelBuffer` `:493`): otto strisce vuote non costano RAM.
 - Il conteggio parte dalla battuta della prima partenza di gruppo dopo lo stop,
   non e una posizione assoluta del nastro.
 - **La Loop Length AUTO e misurata in misure intere, per eccesso**: con i default
@@ -841,7 +911,7 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   13,7 s a 120 BPM 4/4 diventa 14,0 s = 7 misure. Il manuale esprime la Loop
   Length in numero di misure, quindi l'unita dovrebbe fare altrettanto, ma non e
   stato misurato sul 505 vero. Se vuole la durata esatta della frase, si cambia
-  solo l'arrotondamento di `ClaimLoopGrid()` (`:676`); la sezione 37 dell'harness
+  solo l'arrotondamento di `ClaimLoopGrid()` (`:750`); la sezione 37 dell'harness
   e` quella che prova il comportamento di fabbrica.
 - Il `Measure` per canale e le impostazioni di gruppo/parametri stanno nel
   pannello `Tempo sessione`, non sulla striscia: la striscia ha il pulsante
@@ -854,20 +924,20 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   stato visto sullo schermo**, perche' serve una presa reale su ASIO. Lo
   stesso vale per la pressione: `ChannelUndo` e' provato dall'harness, il click
   sul pulsante mai.
-- Il pannello ha un costo fisso: 354 px e otto slot creati una volta (quattro
-  per riga), e occupa la colonna di sinistra. Dalla rimessa a due colonne il
-  prezzo lo paga solo la larghezza (840 px, `kWinWidth`): due piste stanno in
-  **840x717** (verificato dalla sonda su questa build) e otto in ~786 px di
-  altezza, quindi `Aggiungi canale` resta visibile anche su uno schermo da 1080.
-  Su un netbook stretto i 430 px di colonna piste sono pero il vincolo nuovo.
+- Il pannello ha un costo fisso: 398 px (`kTimingHeight` `:180`) e otto slot creati
+  una volta (quattro per riga), e occupa la colonna di sinistra. Dalla rimessa a
+  due colonne il prezzo lo paga solo la larghezza (840 px, `kWinWidth`): con otto
+  piste la finestra e' **840x717** (verificato dalla sonda su questa build), perche'
+  la colonna piste finisce a 522 px e la sinistra a 688. Su un netbook stretto i
+  430 px di colonna piste sono pero' il vincolo nuovo, e adesso le otto strisce si
+  vedono sempre: non c'e' piu' il caso "ne aggiungo due e la finestra cresce".
 - I tasti della pista funzionano solo quando la finestra principale e' quella
   attiva (`GetActiveWindow() == g_main`) e vengono intercettati nel ciclo dei
   messaggi prima di `TranslateMessage`: con il dialogo `Opzioni audio` o la guida
   aperti i tasti non pilotano il mixer, come deve essere.
-- Il tasto che aggiunge un canale e' una posizione fisica: `VK_OEM_PLUS` (la
-  tastiera US mette il `+` li) e `VK_OEM_3` (la tastiera italiana lo mette sul
-  `e`, quindi serve `Shift`) e il `+` del tastierino. La mappa `1qa`..`8ik`
-  usa i codici virtuali, quindi riga e lettere restano uguali su ogni layout.
+- La mappa `1qa`..`8ik` usa i codici virtuali, quindi riga e lettere restano
+  uguali su ogni layout; non e' una scelta, e' il motivo per cui le colonne si
+  leggono in diagonale come sulla tastiera vera.
 - Il `mute` di `project.json` non ha piu un controllo nell'interfaccia: il campo
   resta perche' un progetto salvato con un canale mutato si importa ancora muto,
   ma sulla striscia non c'e' niente da ripremere (l'unita' non ha il muting per
@@ -921,8 +991,9 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
    tag `v0.3.4` `v0.3.5` `v0.3.6` su origin, release GitHub `v0.3.6` con
    l'asset. Il prossimo giro finisce quindi con `scripts/publish-release.ps1`,
    non con il tag locale.
-3. **Salvare il numero di piste** (e la memoria corrente): senza, un riavvio
-   perde le strisce e nasconde le impostazioni gia nell'ini.
+3. **Salvare la memoria corrente** (e lo stato della guida): il numero di piste
+   non e' piu' una cosa da salvare, le otto strisce ci sono sempre; resta che un
+   riavvio riporta le impostazioni per pista dall'ini ma non la memoria scelta.
 4. Per canale: `Pan` e `Play Level` in dB (oggi e una posizione 0..100), poi
    `Play Mode` MULTI/SINGLE e `Loop Sync`.
 5. `Sys:Display` a pagine (`MEMORY NUMBER` / `LEVEL` / `REVERSE` / `1SHOT` /

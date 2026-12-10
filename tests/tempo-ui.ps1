@@ -120,6 +120,10 @@ function Check([string]$name, [bool]$ok, [string]$got) {
   else { Write-Output ("  FAIL {0}: {1}" -f $name, $got); $script:fail++ }
 }
 
+# Quante strisce ci sono davvero sulla finestra (il pulsante rotondo di ognuna).
+function StripCount([IntPtr]$hwnd) { $n = 0; for ($i = 0; $i -lt 8; $i++) {
+  if ([W2]::GetDlgItem($hwnd, 3000 + $i) -ne [IntPtr]::Zero) { $n++ } }; $n }
+
 Dump-State "before"
 
 # The test rewrites tempo, grid and channel counts, so keep his real config and
@@ -229,15 +233,14 @@ Check "il readout torna non definito" (([W2]::Txt([W2]::GetDlgItem($h, 1004)) -m
 Start-Sleep -Milliseconds 250
 Check "il BPM digitato resta in casella" (([W4]::Name($tempoCtl) -eq '120.00')) ("testo='" + [W4]::Name($tempoCtl) + "'")
 
-# The app starts with one strip: two AVVIA-channel clicks make three, so the
-# grid must show slot 3 and keep slot 4 hidden.
-[W2]::Cmd($h, 1005)
-Start-Sleep -Milliseconds 250
-[W2]::Cmd($h, 1005)
-Start-Sleep -Milliseconds 450
+# Le otto piste ci sono gia' all'avvio, senza aggiungere niente: la griglia le
+# mostra tutte e sotto le strisce non c'e' piu' nessun pulsante.
+Check "le piste sono otto" ((StripCount $h) -eq 8) ("piste=" + (StripCount $h))
+Check "niente pulsante Aggiungi canale" ([W2]::GetDlgItem($h, 1005) -eq [IntPtr]::Zero) ("id 1005 presente")
+Check "niente selettore UNDO globale" ([W2]::GetDlgItem($h, 4400) -eq [IntPtr]::Zero) ("id 4400 presente")
 Check "ch1 measure combo" ([W2]::IsWindowVisible([W2]::GetDlgItem($h, 2020))) ("sel=" + [W2]::CurSel([W2]::GetDlgItem($h, 2020)))
 Check "ch3 measure combo" ([W2]::IsWindowVisible([W2]::GetDlgItem($h, 2022))) ("sel=" + [W2]::CurSel([W2]::GetDlgItem($h, 2022)))
-Check "ch4 combo hidden" (-not [W2]::IsWindowVisible([W2]::GetDlgItem($h, 2023))) ("visible=" + [W2]::IsWindowVisible([W2]::GetDlgItem($h, 2023)))
+Check "ch8 measure combo" ([W2]::IsWindowVisible([W2]::GetDlgItem($h, 2027))) ("sel=" + [W2]::CurSel([W2]::GetDlgItem($h, 2027)))
 
 # Beat 3/4, loop di 2 misure, quantize MISURA, count-in REC on, ch1 = 4, ch2 = FREE.
 # Selecting by the visible label keeps the test honest if the combo layout changes.
@@ -287,7 +290,7 @@ Check "TUTTI e readout coerenti" ($allOn -eq ($posTxt -notmatch 'Streaming fermo
 for ($i = 0; $i -lt 8; $i++) {
   $chk = [W2]::GetDlgItem($h, 2060 + $i)
   $tab = [W2]::GetDlgItem($h, 2080 + $i)
-  $want = $i -lt 3   # three strips: slots 4..8 stay hidden, like the measure grid
+  $want = $true   # otto piste dall'avvio: tutti gli slot della griglia esistono
   Check ("slot " + ($i + 1) + " avvio di gruppo + selettore") ($chk -ne [IntPtr]::Zero -and $tab -ne [IntPtr]::Zero -and
     ([W2]::IsWindowVisible($chk) -eq $want) -and ([W2]::IsWindowVisible($tab) -eq $want))
     ("all=" + [W2]::IsWindowVisible($chk) + " tab=" + [W2]::IsWindowVisible($tab) + " etichetta='" + [W2]::Txt($tab) + "'")
@@ -303,7 +306,7 @@ foreach ($id in @(3070,3100,3300,3400,3500,3800,3900,4000,4100)) {
   if ([W2]::GetDlgItem($h, $id) -ne [IntPtr]::Zero) { $extra += $id }
 }
 Check "nessun altro controllo per canale" ($extra.Count -eq 0) ("rimasti: " + ($extra -join ','))
-for ($i = 0; $i -lt 3; $i++) {
+for ($i = 0; $i -lt 8; $i++) {
   $b = [W2]::GetDlgItem($h, 3000 + $i)
   $s = [W2]::GetDlgItem($h, 3050 + $i)
   $u = [W2]::GetDlgItem($h, 3060 + $i)
@@ -338,16 +341,10 @@ Check "LED spento sulla traccia vuota" ([Math]::Abs($px.R - 78) -le 14 -and
   [Math]::Abs($px.G - 80) -le 14 -and [Math]::Abs($px.B - 86) -le 14) ("rgb=" + $px.R + "," + $px.G + "," + $px.B)
 $shot.Dispose()
 
-# Il selettore globale della macchina resta: armato, i tasti rotondi lampeggiano.
-# Si chiama UNDO, perche' e' l'unica cosa che fa: il nome con il ripristino era
-# rimasto su un pulsante che il ripristino non lo offre piu'.
-$arm = [W2]::GetDlgItem($h, 4400)
-$armText = [W2]::Txt($arm)
-Check "pulsante UNDO globale" ($armText -eq 'UNDO') ("testo='" + $armText + "'")
-[W2]::Click($arm); Start-Sleep -Milliseconds 250
-Check "selettore armato" ([W2]::GetCheck($arm) -eq 1) ("check=" + [W2]::GetCheck($arm))
-[W2]::Click($arm); Start-Sleep -Milliseconds 250
-Check "selettore disarmato" ([W2]::GetCheck($arm) -eq 0) ("check=" + [W2]::GetCheck($arm))
+# Il selettore globale non c'e' piu': l'Undo vive sul pulsante di ogni striscia,
+# quindi sotto le piste non resta niente da armare.
+Check "nessun selettore UNDO sotto le piste" ([W2]::GetDlgItem($h, 4400) -eq [IntPtr]::Zero) ("id 4400")
+Check "nessun pulsante Aggiungi canale" ([W2]::GetDlgItem($h, 1005) -eq [IntPtr]::Zero) ("id 1005")
 
 # ------------------------------------------------------------------ il metronomo
 # He asked for a key, not a checkbox: press it and it stays down with the click
@@ -547,12 +544,9 @@ Check "count-in restored"  ((SelText 2018) -eq "1 MISURA") ("'" + (SelText 2018)
 Check "ch1 restored"       ((SelText 2020) -eq "4")        ("'" + (SelText 2020) + "'")
 Check "Fade Time restored" ((SelText 2100) -eq "2 misure")  ("'" + (SelText 2100) + "'")
 
-# The number of strips is not saved, so a fresh instance starts from one and the
-# per-track settings of channel 2 only show up once that strip exists again.
-[W2]::Cmd($h2, 1005)
-Start-Sleep -Milliseconds 400
-[W2]::Cmd($h2, 1005)
-Start-Sleep -Milliseconds 400
+# Le piste non si salvano perche' sono sempre otto: la seconda istanza le trova
+# gia' tutte, e i parametri per pista di canale 2 si vedono subito.
+Check "riavvio: otto piste senza aggiungere niente" ((StripCount $h2) -eq 8) ("piste=" + (StripCount $h2))
 
 # The per-track settings are not a combo each: check the selector comes back on
 # channel 1 and that channel 2 still carries what was set for it.
@@ -600,18 +594,16 @@ if ($o2) {
 # are read in the message loop, so they have to arrive as posted WM_KEYDOWN
 # messages, which is the path the keyboard of the user takes, and only while
 # the main window is the active one.
-function StripCount([IntPtr]$hwnd) { $n = 0; for ($i = 0; $i -lt 8; $i++) {
-  if ([W2]::GetDlgItem($hwnd, 3000 + $i) -ne [IntPtr]::Zero) { $n++ } }; $n }
-
 [W2]::SetForegroundWindow($h2) | Out-Null
 Start-Sleep -Milliseconds 300
 $before = StripCount $h2
+Check "anche la seconda istanza parte con otto piste" ($before -eq 8) ("piste=" + $before)
 [W2]::Key($h2, 0xBB, 0); Start-Sleep -Milliseconds 500      # '+'
-Check "'+' aggiunge una pista" ((StripCount $h2) -eq $before + 1) ("piste " + $before + " -> " + (StripCount $h2))
+Check "il + non aggiunge una pista" ((StripCount $h2) -eq $before) ("piste " + $before + " -> " + (StripCount $h2))
 [W2]::Key($h2, 0xBB, 1); Start-Sleep -Milliseconds 500      # '+' held down
-Check "la ripetizione di '+' non aggiunge piste" ((StripCount $h2) -eq $before + 1) ("piste " + (StripCount $h2))
+Check "la ripetizione del + non aggiunge piste" ((StripCount $h2) -eq $before) ("piste " + (StripCount $h2))
 [W2]::Key($h2, 0x50, 0); Start-Sleep -Milliseconds 500      # 'p' is not a track key
-Check "'p' non aggiunge piste" ((StripCount $h2) -eq $before + 1) ("piste " + (StripCount $h2))
+Check "'p' non aggiunge piste" ((StripCount $h2) -eq $before) ("piste " + (StripCount $h2))
 Stop-Process -Id $p2.Id -Force -ErrorAction SilentlyContinue
 
 Restore-Ini

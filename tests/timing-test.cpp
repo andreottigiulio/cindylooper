@@ -1063,36 +1063,23 @@ int main()
   ChannelCycle(0);
   Check(IsPlay(0), "tasto: con REC > PLAY la presa si apre in riproduzione");
 
-  // --------------------------- 42: il selettore [UNDO] armato della macchina
+  // ------------------ 42: il tasto rotondo lampeggia per il solo arresto in coda
   ResetSession();
-  AlignBar();
-  Record(0, 200, 0.1f);
+  Record(0, mf, 0.1f);
   Overdub(0, 0.2f);
-  Check(UndoReady(0), "armato: Undo c'e' dopo una sovraincisione");
-  g_undoArm = 1;
   UpdateChannelStrip(0);
-  Check(g_mixer.ch[0].blink == 1, "armato: il tasto lampeggia verde dove puo' Undo");
-  ApplyArmedHistory(0);
-  Check(TakeOf(0) == 1, "armato: la pressione fa Undo su quella traccia");
-  UpdateChannelStrip(0);
-  Check(g_mixer.ch[0].blink == 1, "armato: finche' resta un Undo il tasto e' verde");
-  int armGuard = 0;
-  while (UndoReady(0) && ++armGuard < 8) ApplyArmedHistory(0);
-  UpdateChannelStrip(0);
-  Check(!UndoReady(0) && armGuard < 8, "armato: gli Undo della traccia si esauriscono");
-  Check(g_mixer.ch[0].blink == 0, "armato: senza Undo il tasto resta spento");
-  const int undone = TakeOf(0);
-  ApplyArmedHistory(0);
-  Check(TakeOf(0) == undone, "armato: premere un tasto spento non fa niente");
+  Check(UndoReady(0), "la pista ha un take da annullare");
+  Check(g_mixer.ch[0].blink == 0,
+        "l'Undo non fa lampeggiare niente: si preme sul pulsante della striscia");
+  g_mixer.ch[0].stopMode.store(kStopLoopEnd);
   ChannelStop(0);
-  ChannelRec(0);
-  LetTakeStart(0);
+  Check(StopPending(g_mixer.ch[0]), "arresto in coda armato");
   UpdateChannelStrip(0);
-  Check(g_mixer.ch[0].blink == 0, "armato: in registrazione il tasto non lampeggia");
-  ChannelRec(0);
-  g_undoArm = 0;
+  Check(g_mixer.ch[0].blink == 3, "arresto in coda: il tasto lampeggia verde");
+  RunSilence(static_cast<int>(mf) + 2);
   UpdateChannelStrip(0);
-  Check(g_mixer.ch[0].blink == 0, "disarmato: nessun lampeggio");
+  Check(!StopPending(g_mixer.ch[0]) && g_mixer.ch[0].blink == 0,
+        "arresto raggiunto: il tasto torna spento");
 
   // ------------------ 43: la tastiera, una colonna di chiavi per ogni pista
   const BYTE kRowCycle[8] = {'1', '2', '3', '4', '5', '6', '7', '8'};
@@ -1139,6 +1126,20 @@ int main()
   const int afterUndo = TakeOf(0);
   Check(!HandleTrackKey('Z', 0) && TakeOf(0) == afterUndo,
         "tasti: Z non e' una chiave della mixer e non rimette il take");
+
+  // La macchina ha le sue otto piste gia' all'avvio: non c'e' un canale da
+  // aggiungere, ne' da tastiera ne' con un pulsante.
+  const int savedCount = g_mixer.count.load();
+  g_mixer.count.store(kMaxMixerChannels);
+  Check(kMaxMixerChannels == 8, "la macchina ha otto piste, tutte gia' all'avvio");
+  Check(HandleTrackKey('8', 0) && IsRec(7),
+        "tasti: la colonna 8 i k pilota anche l'ultima pista");
+  ChannelStop(7);
+  ChannelClear(7);
+  Check(!HandleTrackKey(VK_OEM_PLUS, 0) && !HandleTrackKey(VK_ADD, 0) &&
+            !HandleTrackKey(VK_OEM_3, 0),
+        "tasti: il + non aggiunge niente, le piste sono gia' tutte li'");
+  g_mixer.count.store(savedCount);
 
   // ------------- 44: una pista fermata non puo ripartire fra due battute
   // Con la grigia gia' in esecuzione la rimessa in play di una pista riporta la

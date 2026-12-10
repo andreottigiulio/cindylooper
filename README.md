@@ -39,24 +39,34 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 - **L'ini non salva più il BPM**: `cindylooper.ini` non contiene la chiave `Bpm`,
   che a ogni avvio tornerebbe come un tempo scelto da lui. Il BPM resta invece nel
   progetto esportato, insieme alle misure.
-- **Il selettore globale si chiama `UNDO`, e di ripristino non parla più**: il
-  pulsante sotto l'ultima striscia faceva lampeggiare il verde per l'undo e il
-  rosso per il redo, ma il redo aveva già perso il suo pulsante nella striscia.
-  Ora l'annullamento multilivello è l'unica strada: armato, i tasti delle piste con
-  una storia lampeggiano verdi e ogni pressione ne scala un take; la quarta chiave
-  da tastiera di ogni colonna (la fila `Z`, `z x c v b n m ,`) è libera e lo
-  `redoStack` è uscito dal motore, quindi un take annullato si recupera solo
-  risuonandolo. Le sezioni 13, 16, 42 e 43 della prova senza interfaccia sono
-  riscritte senza ripristino: l'ultimo livello toglie anche il loop base, una
-  pressione di troppo non fa niente, la fila `Z` non è più una chiave della mixer e
-  il selettore armato lampeggia solo dove c'è un undo.
-- **Test**: sezione 48 della prova senza interfaccia (326 controlli) — sessione
+- **Il redo esce dal motore, e con lui il selettore globale**: il pulsante sotto
+  l'ultima striscia faceva lampeggiare il verde per l'undo e il rosso per il redo,
+  ma il redo aveva già perso il suo pulsante nella striscia. L'annullamento
+  multilivello sulla pista è l'unica strada: lo `redoStack` è uscito dal motore, la
+  quarta chiave da tastiera di ogni colonna (la fila `Z`, `z x c v b n m ,`) è
+  libera e un take annullato si recupera solo risuonandolo. Poi il selettore
+  `UNDO` non ha più ragione di esistere — "non serve il tasto undo a destra di
+  aggiungi canale, visto che l'undo sta su ogni canale" — e con lui se ne vanno
+  `g_undoArm`, `ToggleUndoArm`, `ApplyArmedHistory` e il lampeggio verde che
+  segnalava una storia da scalare: sul tasto rotondo resta solo il lampeggio
+  dell'arresto in coda.
+- **Il mixer parte con otto piste, `Aggiungi canale` non c'è più**: "a pensarci
+  bene a questo punto non serve manco aggiungi canale. fai partire direttamente il
+  programma con 8 canali". Le strisce sono tutte create prima che la finestra sia
+  visibile, il tasto `+` non è più una chiave della mixer, e importare un progetto
+  ricostruisce comunque le otto piste caricando i loop dove il progetto li ha
+  messi. La finestra non cambia misure: otto strisce da 64 px finiscono a 522 px,
+  sopra i 688 px della colonna di sinistra, quindi l'altezza resta quella decisa
+  dal pannello.
+- **Test**: sezione 48 della prova senza interfaccia (325 controlli) — sessione
   senza tempo, griglia libera, il primo take che deduce 100.00 e 148.13 con la
   durata esatta conservata, il tempo già scelto che non viene cambiato, le misure
   del canale nel calcolo, i BPM impossibili rifiutati e la casella svuotata che
-  ridà la griglia di prima. La prova sull'interfaccia (160 controlli) digita nella
+  ridà la griglia di prima. La prova sull'interfaccia (199 controlli) digita nella
   casella e legge i due decimali; per farlo passa da UI Automation, perché
-  `GetWindowText` non legge il testo di un controllo di un altro processo.
+  `GetWindowText` non legge il testo di un controllo di un altro processo, e
+  controlla che le otto piste ci siano all'avvio e che gli id dei due pulsanti
+  toolti (1005 e 4400) non esistano più.
 
 ## Novità 0.3.6
 
@@ -426,8 +436,9 @@ obj/                oggetti di build MSVC (ignorata da git)
    produttore. Conferma con `OK`.
 3. `AVVIA` avvia lo streaming, `FERMA` lo interrompe. I parametri si possono cambiare
    solo a stream fermo.
-4. Il mixer parte con un canale. `Aggiungi canale` — o il tasto `+` — crea nuove
-   strisce (massimo 8); l'ingresso selezionato viene sempre monitorato in uscita.
+4. Il mixer si apre con le sue otto piste già pronte: non c'è un canale da
+   aggiungere, la presa va su quella che si preme. L'ingresso selezionato viene
+   sempre monitorato in uscita.
    La riga `Master` sopra i canali ha la levetta che regola il volume dell'intera
    uscita e il meter del picco del mix.
 5. Ogni striscia ha l'etichetta `Ch N`, una riga di stato (`Registrazione, take 2`,
@@ -450,17 +461,14 @@ obj/                oggetti di build MSVC (ignorata da git)
      take in corso non è annullabile. Di ripristino non c'è niente: un take
      scalato torna solo risuonandolo.
    - La levetta regola il livello del canale sull'uscita.
-   Sotto l'ultima striscia ci sono `Aggiungi canale` e `UNDO`, il selettore
-   armato dell'unità: premuto, fa lampeggiare in verde i pulsanti rotondi delle
-   piste che hanno una storia da scalare, e la pressione su una pista ne scala un
-   take — uno per pressione, finché resta armato. È la strada dell'unità, che qui
-   porta solo indietro; per annullare basta di solito il pulsante sulla striscia.
+   Sotto l'ultima striscia non c'è più niente: il selettore armato dell'unità è
+   uscito di scena perché l'annullamento si fa sul pulsante della pista, e il
+   pulsante per aggiungere canali non serve perché le piste sono già otto.
    Il take corrente si legge nella riga di stato.
    Da tastiera ogni pista ha una colonna di tre tasti, dall'alto in basso
    `cycle / stop / undo`: `1qa` per la pista 1, `2ws` per la 2, `3ed`
-   per la 3 e così fino a `8ik` per l'8. `+` aggiunge un canale. Un tasto tenuto
-   premuto non ripete il comando, e i tasti di una pista non ancora creata non
-   fanno nulla.
+   per la 3 e così fino a `8ik` per l'8. Un tasto tenuto
+   premuto non ripete il comando.
    Un solo canale alla volta registra o sovraincide: premere il pulsante rotondo
    su un altro canale chiude il take in corso.
 6. Il tempo della sessione sta nel pannello **Tempo sessione** della finestra
@@ -705,8 +713,10 @@ glielo si chiede.
 
 ## Limiti noti
 
-- **Mixer essenziale**: massimo 8 canali, un solo canale di ingresso condiviso,
-  niente rimozione o riordino, niente pan, volume lineare 0-100 (non in dB) sia
+- **Mixer essenziale**: massimo 8 canali, sempre tutti in vista (non si possono
+  togliere né riordinare, e una pista si svuota solo col `STOP` tenuto due
+  secondi), un solo canale di ingresso condiviso, niente pan, volume lineare 0-100
+  (non in dB) sia
   sui canali sia sul master, che agisce solo sull'uscita e non sui meter dei
   singoli canali.
   Il meter è un picco (non RMS) su scala dB da -48 dB a 0 dB, aggiornato
@@ -729,8 +739,8 @@ glielo si chiede.
   dell'RC-505 e il loro livello non è regolabile; il
   count-in dura una sola misura e viene saltato quando qualche canale sta già
   suonando. Non esiste sincronia MIDI né un rhythm pattern. L'overdub è
-  cumulativo: ogni passata aggiunge l'ingresso al loop e si annulla con il
-  selettore `UNDO` o cancellando la pista.
+  cumulativo: ogni passata aggiunge l'ingresso al loop e si annulla con l'`UNDO`
+  della pista o cancellandola.
 - **Riavvio**: fermando e riavviando lo streaming i canali mantengono il proprio
   stato; una registrazione interrotta da `FERMA` riprende all'avvio successivo.
 - **Aggiornamenti**: il controllo usa l'API GitHub senza token (limite 60
