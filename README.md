@@ -39,7 +39,18 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 - **L'ini non salva più il BPM**: `cindylooper.ini` non contiene la chiave `Bpm`,
   che a ogni avvio tornerebbe come un tempo scelto da lui. Il BPM resta invece nel
   progetto esportato, insieme alle misure.
-- **Test**: sezione 48 della prova senza interfaccia (323 controlli) — sessione
+- **Il selettore globale si chiama `UNDO`, e di ripristino non parla più**: il
+  pulsante sotto l'ultima striscia faceva lampeggiare il verde per l'undo e il
+  rosso per il redo, ma il redo aveva già perso il suo pulsante nella striscia.
+  Ora l'annullamento multilivello è l'unica strada: armato, i tasti delle piste con
+  una storia lampeggiano verdi e ogni pressione ne scala un take; la quarta chiave
+  da tastiera di ogni colonna (la fila `Z`, `z x c v b n m ,`) è libera e lo
+  `redoStack` è uscito dal motore, quindi un take annullato si recupera solo
+  risuonandolo. Le sezioni 13, 16, 42 e 43 della prova senza interfaccia sono
+  riscritte senza ripristino: l'ultimo livello toglie anche il loop base, una
+  pressione di troppo non fa niente, la fila `Z` non è più una chiave della mixer e
+  il selettore armato lampeggia solo dove c'è un undo.
+- **Test**: sezione 48 della prova senza interfaccia (326 controlli) — sessione
   senza tempo, griglia libera, il primo take che deduce 100.00 e 148.13 con la
   durata esatta conservata, il tempo già scelto che non viene cambiato, le misure
   del canale nel calcolo, i BPM impossibili rifiutati e la casella svuotata che
@@ -436,18 +447,18 @@ obj/                oggetti di build MSVC (ignorata da git)
      pista**: una pressione per ogni presa da togliere, senza armare nulla. Il
      pulsante è scuro quando c'è qualcosa da annullare e chiaro quando la storia
      è vuota; si mette a riposo anche mentre la pista sta scrivendo, perché un
-     take in corso non è annullabile. Non ha un pulsante `REDO`: la storia
-     ripristinata resta raggiungibile da tastiera e dal selettore globale.
+     take in corso non è annullabile. Di ripristino non c'è niente: un take
+     scalato torna solo risuonandolo.
    - La levetta regola il livello del canale sull'uscita.
-   Sotto l'ultima striscia ci sono `Aggiungi canale` e `UNDO/REDO`, il selettore
-   armato dell'unità: premuto, fa lampeggiare i pulsanti rotondi delle piste che
-   hanno una storia da scalare (verde = undo, rosso = redo) e la pressione su una
-   pista sposta di un take la sua cronologia. È la strada dell'unità, rimasta qui
-   per il redo; per annullare basta di solito il pulsante sulla striscia. Il take
-   corrente si legge nella riga di stato.
-   Da tastiera ogni pista ha una colonna di quattro tasti, dall'alto in basso
-   `cycle / stop / undo / redo`: `1qaz` per la pista 1, `2wsx` per la 2, `3edc`
-   per la 3 e così fino a `8ik,` per l'8. `+` aggiunge un canale. Un tasto tenuto
+   Sotto l'ultima striscia ci sono `Aggiungi canale` e `UNDO`, il selettore
+   armato dell'unità: premuto, fa lampeggiare in verde i pulsanti rotondi delle
+   piste che hanno una storia da scalare, e la pressione su una pista ne scala un
+   take — uno per pressione, finché resta armato. È la strada dell'unità, che qui
+   porta solo indietro; per annullare basta di solito il pulsante sulla striscia.
+   Il take corrente si legge nella riga di stato.
+   Da tastiera ogni pista ha una colonna di tre tasti, dall'alto in basso
+   `cycle / stop / undo`: `1qa` per la pista 1, `2ws` per la 2, `3ed`
+   per la 3 e così fino a `8ik` per l'8. `+` aggiunge un canale. Un tasto tenuto
    premuto non ripete il comando, e i tasti di una pista non ancora creata non
    fanno nulla.
    Un solo canale alla volta registra o sovraincide: premere il pulsante rotondo
@@ -710,7 +721,7 @@ glielo si chiede.
   take con un tetto di 64 MB per canale (oltre si perdono i più vecchi); non
   sopravvive alla cancellazione della pista (il `STOP` tenuto due secondi, che la
   azzera) né alla chiusura del programma.
-  Un take in corso non è annullabile: `UNDO`/`REDO` agiscono solo a take chiuso.
+  Un take in corso non è annullabile: l'`UNDO` agisce solo a take chiuso.
 - **Tempo senza display di battute**: il BPM e la durata del loop si vedono, ma
   non c'è un contatore `battuta/misura` durante la riproduzione. Il click del
   count-in è generato dal programma (un tono di 1 kHz, accentato sul primo
@@ -719,7 +730,7 @@ glielo si chiede.
   count-in dura una sola misura e viene saltato quando qualche canale sta già
   suonando. Non esiste sincronia MIDI né un rhythm pattern. L'overdub è
   cumulativo: ogni passata aggiunge l'ingresso al loop e si annulla con il
-  selettore `UNDO/REDO` o cancellando la pista.
+  selettore `UNDO` o cancellando la pista.
 - **Riavvio**: fermando e riavviando lo streaming i canali mantengono il proprio
   stato; una registrazione interrotta da `FERMA` riprende all'avvio successivo.
 - **Aggiornamenti**: il controllo usa l'API GitHub senza token (limite 60

@@ -67,7 +67,6 @@ static bool IsPlay(int idx) { return ModeOf(idx) == static_cast<int>(LooperMode:
 static bool IsRec(int idx) { return ModeOf(idx) == static_cast<int>(LooperMode::REC); }
 static bool IsDub(int idx) { return ModeOf(idx) == static_cast<int>(LooperMode::OVERDUB); }
 static bool UndoReady(int idx) { return !g_mixer.ch[idx].undoStack.empty(); }
-static bool RedoReady(int idx) { return !g_mixer.ch[idx].redoStack.empty(); }
 static int TakeOf(int idx) { return g_mixer.ch[idx].takeVersion.load(); }
 static int UndoDepth(int idx) { return static_cast<int>(g_mixer.ch[idx].undoStack.size()); }
 static int EndModeOf(int idx) { return g_mixer.ch[idx].endMode.load(); }
@@ -376,7 +375,7 @@ int main()
   g_mixer.ch[0].endMode.store(0, std::memory_order_relaxed);
   Check(EndModeOf(0) == 0, "ch1 di nuovo: fine loop = PLAY");
 
-  // ----------------------------------------------- 13: undo/redo semantics
+  // ------------------------------------------------- 13: undo multilivello
   ResetSession();
   AlignBar();
   Record(0, mf);
@@ -391,10 +390,11 @@ int main()
 
   ChannelUndo(0);
   Check(TakeOf(0) == 2 && std::fabs(Data(0)[0] - 0.10f) < 1e-5f, "UNDO scende al take 2");
-  Check(RedoReady(0), "REDO disponibile dopo UNDO");
-  ChannelRedo(0);
-  Check(TakeOf(0) == 3 && std::fabs(Data(0)[0] - 0.30f) < 1e-4f, "REDO riapplica l'overdub");
-  Check(!RedoReady(0) && UndoReady(0), "dopo REDO resta solo UNDO");
+  Check(UndoDepth(0) == 2, "un livello in meno dopo l'annullamento");
+  Check(TakeOf(0) == 2, "l'annullamento resta, non c'e' ripristino da fare");
+  Overdub(0, 0.05f);
+  Check(TakeOf(0) == 3 && std::fabs(Data(0)[0] - 0.15f) < 1e-4f,
+        "la presa dopo UNDO riparte dal take 2");
 
   ChannelUndo(0);
   ChannelUndo(0);
@@ -424,8 +424,7 @@ int main()
   // ----------------------------------- 16: multi-level history and counter
   ResetSession();
   AlignBar();
-  Check(TakeOf(0) == 0 && !UndoReady(0) && !RedoReady(0),
-        "AZZERA azzera la storia e il contatore");
+  Check(TakeOf(0) == 0 && !UndoReady(0), "AZZERA azzera la storia e il contatore");
   Record(0, mf);
   Check(TakeOf(0) == 1 && LenOf(0) == mf && UndoDepth(0) == 1, "take 1 in storia");
   for (int i = 0; i < 20; ++i) Overdub(0, 0.01f);
@@ -433,9 +432,13 @@ int main()
   for (int i = 0; i < 20; ++i) ChannelUndo(0);
   Check(TakeOf(0) == 1, "UNDO percorre tutti i livelli");
   Check(std::fabs(Data(0)[0]) < 1e-6f, "ritorna al loop base pulito");
-  for (int i = 0; i < 20; ++i) ChannelRedo(0);
-  Check(TakeOf(0) == 21, "REDO percorre tutti i livelli in salita");
-  Check(std::fabs(Data(0)[0] - 0.20f) < 1e-3f, "take finale = base + 20 x 0.01");
+  Check(UndoReady(0), "resta l'ultimo livello, quello prima del loop base");
+  ChannelUndo(0);
+  Check(LenOf(0) == 0 && ModeOf(0) == static_cast<int>(LooperMode::STOPPED),
+        "l'ultimo UNDO toglie anche il loop base");
+  Check(!UndoReady(0), "fondo della storia: nessun altro livello");
+  ChannelUndo(0);
+  Check(TakeOf(0) == 0 && LenOf(0) == 0, "un annullamento di troppo non fa niente");
 
   // ------------------------------------- 17: a fixed Measure closes the take
   ResetSession();
@@ -1060,7 +1063,7 @@ int main()
   ChannelCycle(0);
   Check(IsPlay(0), "tasto: con REC > PLAY la presa si apre in riproduzione");
 
-  // --------------------------- 42: il selettore [UNDO/REDO] armato della macchina
+  // --------------------------- 42: il selettore [UNDO] armato della macchina
   ResetSession();
   AlignBar();
   Record(0, 200, 0.1f);
@@ -1077,10 +1080,10 @@ int main()
   while (UndoReady(0) && ++armGuard < 8) ApplyArmedHistory(0);
   UpdateChannelStrip(0);
   Check(!UndoReady(0) && armGuard < 8, "armato: gli Undo della traccia si esauriscono");
-  Check(g_mixer.ch[0].blink == 2, "armato: senza Undo il tasto lampeggia rosso per Redo");
+  Check(g_mixer.ch[0].blink == 0, "armato: senza Undo il tasto resta spento");
   const int undone = TakeOf(0);
   ApplyArmedHistory(0);
-  Check(TakeOf(0) > undone, "armato: la pressione fa Redo su quella traccia");
+  Check(TakeOf(0) == undone, "armato: premere un tasto spento non fa niente");
   ChannelStop(0);
   ChannelRec(0);
   LetTakeStart(0);
@@ -1095,18 +1098,21 @@ int main()
   const BYTE kRowCycle[8] = {'1', '2', '3', '4', '5', '6', '7', '8'};
   const BYTE kRowStop[8]  = {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I'};
   const BYTE kRowUndo[8]  = {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K'};
-  const BYTE kRowRedo[8]  = {'Z', 'X', 'C', 'V', 'B', 'N', 'M', VK_OEM_COMMA};
   int kIdx = -1, kAct = -1;
   bool keysOk = true;
   for (int c = 0; c < 8; ++c) {
     if (!TrackKeyFor(kRowCycle[c], kIdx, kAct) || kIdx != c || kAct != kKeyCycle) keysOk = false;
     if (!TrackKeyFor(kRowStop[c], kIdx, kAct) || kIdx != c || kAct != kKeyStop) keysOk = false;
     if (!TrackKeyFor(kRowUndo[c], kIdx, kAct) || kIdx != c || kAct != kKeyUndo) keysOk = false;
-    if (!TrackKeyFor(kRowRedo[c], kIdx, kAct) || kIdx != c || kAct != kKeyRedo) keysOk = false;
   }
-  Check(keysOk, "tasti: ogni pista ha la sua colonna, 1 q a z fino a 8 i k ,");
+  Check(keysOk, "tasti: ogni pista ha la sua colonna, 1 q a fino a 8 i k");
   Check(!TrackKeyFor('P', kIdx, kAct) && !TrackKeyFor('9', kIdx, kAct),
         "tasti: fuori dalla griglia la chiave non e' della mixer");
+  bool zFree = true;
+  const BYTE kRowZ[8] = {'Z', 'X', 'C', 'V', 'B', 'N', 'M', VK_OEM_COMMA};
+  for (int c = 0; c < 8; ++c)
+    if (TrackKeyFor(kRowZ[c], kIdx, kAct)) zFree = false;
+  Check(zFree, "tasti: la fila Z non e' piu' di nessuno, il ripristino non c'e'");
 
   ChannelStop(0);
   ChannelClear(0);
@@ -1130,8 +1136,9 @@ int main()
   const int takesDone = TakeOf(0);
   Check(HandleTrackKey('A', 0) && TakeOf(0) == takesDone - 1,
         "tasti: A fa Undo sulla pista 1");
-  Check(HandleTrackKey('Z', 0) && TakeOf(0) == takesDone,
-        "tasti: Z fa Redo sulla pista 1");
+  const int afterUndo = TakeOf(0);
+  Check(!HandleTrackKey('Z', 0) && TakeOf(0) == afterUndo,
+        "tasti: Z non e' una chiave della mixer e non rimette il take");
 
   // ------------- 44: una pista fermata non puo ripartire fra due battute
   // Con la grigia gia' in esecuzione la rimessa in play di una pista riporta la

@@ -126,8 +126,8 @@ enum : int {
   IDC_MASTER_SLIDER  = 3701,
   IDC_CH_STATUS_BASE = 4200,
 
-  // The global [UNDO/REDO] armed selector of the unit, next to the strips.
-  IDC_BTN_UNDO_REDO  = 4400,
+  // The global [UNDO] armed selector of the unit, next to the strips.
+  IDC_BTN_UNDO  = 4400,
   // Rec:Rec Action (the order the track button cycles through) and the
   // per-track choice of what a take does when it reaches the grid end.
   IDC_CMB_RECACTION  = 4401,
@@ -255,10 +255,10 @@ const char* const kSplashSteps[] = {
   "quella pista sola: ogni pressione toglie l'ultima presa, piu' volte se "
   "serve, e si spegne da solo quando non c'e' piu' nulla da togliere o mentre "
   "la pista sta registrando. Il disegno qui sotto dà i tasti da tastiera: "
-  "ogni pista ha la sua colonna di quattro chiavi, dalla piu' in alto alla "
-  "piu' in basso. UNDO/REDO sotto le piste e' il selettore della macchina: i "
-  "tasti lampeggiano (verde = annulla, rosso = ripristina) e il prossimo che "
-  "premi e' la pista su cui lavorare.",
+  "ogni pista ha la sua colonna di tre chiavi, dalla piu' in alto alla "
+  "piu' in basso. UNDO sotto le piste e' il selettore della macchina: finche' "
+  "e' armato i tasti delle piste lampeggiano in verde e quello che premi e' la "
+  "pista su cui lavorare, una misura annullata per volta.",
 
   "4.  Con la griglia AUTO il primo take che chiudi decide la lunghezza del "
   "loop e tutte le piste si allineano a quella misura. Nel pannello Tempo "
@@ -294,7 +294,7 @@ constexpr int kKeyGap            = 3;    // between the columns
 constexpr int kKeyRowGap         = 6;    // between the rows
 constexpr int kKeyLabelW         = 96;   // the row names on the left
 constexpr int kKeyGridX          = kSplashTextL + kKeyLabelW;
-constexpr int kSplashKeysHeight  = 158;  // title, headers, four rows, note
+constexpr int kSplashKeysHeight  = 132;  // title, headers, three rows, note
 
 // ---------------------------------------------------- ASIOSampleRate shim
 // With IEEE754_64FLOAT defined, ASIOSampleRate is a simple typedef to double.
@@ -466,10 +466,8 @@ struct MixerChannel {
   std::atomic<int>                  pendingMode{-1};
   std::atomic<unsigned long long>   pendingAt{0};
 
-  // UI thread only: undo/redo history. undoStack holds the states before the
-  // live one (newest last), redoStack the states undone away (nearest last).
+  // UI thread only: undo history, the states before the live one (newest last).
   std::vector<TakeState> undoStack;
-  std::vector<TakeState> redoStack;
 
   // UI thread only: channel strip controls.
   HWND frame = nullptr;
@@ -481,10 +479,10 @@ struct MixerChannel {
   HWND undo = nullptr;
   HWND status = nullptr;
   // The colour the round button paints with, and the blink of the armed
-  // [UNDO/REDO] selector or of a track waiting for its stop. Both are
+  // [UNDO] selector or of a track waiting for its stop. Both are
   // recomputed by UpdateChannelStrip.
   int led = 0;      // 0 spento, 1 rosso, 2 giallo, 3 verde
-  int blink = 0;    // 0 nessuna, 1 verde (undo), 2 rosso (redo), 3 verde (arresto)
+  int blink = 0;    // 0 nessuna, 1 verde (undo), 3 verde (arresto)
   // Whether the undo button of the strip has a take to step back to, so
   // UpdateChannelStrip repaints it only when that changes.
   int undoReady = 0;
@@ -646,8 +644,8 @@ int g_trackTab = 0;
 // registrazione -> sovraincisione -> riproduzione (what the unit ships with),
 // 1 = registrazione -> riproduzione -> sovraincisione.
 std::atomic<int> g_recAction{kRecActionOverdub};
-// The [UNDO/REDO] selector of the unit is armed: while it is on, the track
-// buttons blink and pressing one applies undo or redo to that track.
+// The [UNDO] selector of the unit is armed: while it is on, the track
+// buttons blink and pressing one steps that track's history back.
 int g_undoArm = 0;
 int g_blinkOn = 0;
 // Play:Fade Time, in measures (the unit offers 1..64; the useful range for a
@@ -2894,7 +2892,7 @@ void SetTextIfChanged(HWND w, const char* text)
 }
 
 // Re-syncs one strip: the colour of the round button, the blink the armed
-// [UNDO/REDO] selector asks for, and the readout line of the track.
+// [UNDO] selector asks for, and the readout line of the track.
 void UpdateChannelStrip(int idx)
 {
   MixerChannel& ch = g_mixer.ch[idx];
@@ -2921,7 +2919,6 @@ void UpdateChannelStrip(int idx)
   int blink = 0;
   if (g_undoArm && !writing) {
     if (!ch.undoStack.empty()) blink = 1;
-    else if (!ch.redoStack.empty()) blink = 2;
   } else if (StopPending(ch)) {
     // The unit keeps the track LED blinking until the arrest is reached.
     blink = 3;
@@ -3204,7 +3201,7 @@ void LayoutMainWindow(int n)
     SetWindowPos(add, nullptr, kStripLeft, addY, 160, 26, SWP_NOZORDER);
     EnableWindow(add, n < kMaxMixerChannels);
   }
-  HWND arm = GetDlgItem(g_main, IDC_BTN_UNDO_REDO);
+  HWND arm = GetDlgItem(g_main, IDC_BTN_UNDO);
   if (arm) SetWindowPos(arm, nullptr, kStripLeft + 168, addY, 160, 26, SWP_NOZORDER);
 
   RECT rc{0, 0, kWinWidth, WindowHeightFor(n)};
@@ -3427,12 +3424,11 @@ void FreeHistory(std::vector<TakeState>& stack)
   stack.clear();
 }
 
-// Audio bytes currently kept by both stacks of a channel.
+// Audio bytes currently kept by the undo history of a channel.
 size_t HistoryBytes(const MixerChannel& ch)
 {
   size_t bytes = 0;
   for (const TakeState& s : ch.undoStack) bytes += static_cast<size_t>(s.len) * sizeof(float);
-  for (const TakeState& s : ch.redoStack) bytes += static_cast<size_t>(s.len) * sizeof(float);
   return bytes;
 }
 
@@ -3450,7 +3446,6 @@ void TrimHistory(MixerChannel& ch)
 // the first take is 1, every following take increments it.
 void BeginTakeHistory(MixerChannel& ch)
 {
-  FreeHistory(ch.redoStack);   // a new take supersedes the undone states
   const unsigned len = ch.length.load(std::memory_order_relaxed);
   float* live = ch.data.load(std::memory_order_acquire);
   if (len == 0 || !live) {
@@ -3479,35 +3474,22 @@ void BeginTakeHistory(MixerChannel& ch)
   TrimHistory(ch);
 }
 
-// Moves one step along the history: the snapshot of `from` is copied into the
-// live loop and the loop it replaces is parked in `to`. Undo and redo are the
-// same step in opposite directions. The live buffer keeps its identity and its
-// capacity, so a callback running in PLAY mode never sees another allocation.
-void StepHistory(MixerChannel& ch, std::vector<TakeState>& from,
-                 std::vector<TakeState>& to)
+// Steps one state back: the snapshot on top of the history is copied into the
+// live loop and released - an undone take is not kept anywhere, so there is no
+// step forward again. The live buffer keeps its identity and its capacity, so a
+// callback running in PLAY mode never sees another allocation.
+void StepUndo(MixerChannel& ch)
 {
   float* live = ch.data.load(std::memory_order_relaxed);
   if (!live) return;
-  const TakeState next = from.back();
-
-  TakeState displaced;
-  displaced.len = ch.length.load(std::memory_order_relaxed);
-  displaced.rate = ch.recordRate.load(std::memory_order_relaxed);
-  displaced.version = ch.takeVersion.load(std::memory_order_relaxed);
-  if (displaced.len > 0) {
-    displaced.buf = new (std::nothrow) float[displaced.len];
-    if (!displaced.buf) return;   // nowhere to park the live loop: leave it alone
-    std::memcpy(displaced.buf, live, static_cast<size_t>(displaced.len) * sizeof(float));
-  }
-
-  from.pop_back();
-  to.push_back(displaced);
-  if (next.len > 0)
-    std::memcpy(live, next.buf, static_cast<size_t>(next.len) * sizeof(float));
-  delete[] next.buf;
-  ch.length.store(next.len, std::memory_order_relaxed);
-  ch.recordRate.store(next.rate, std::memory_order_relaxed);
-  ch.takeVersion.store(next.version, std::memory_order_relaxed);
+  const TakeState previous = ch.undoStack.back();
+  ch.undoStack.pop_back();
+  if (previous.len > 0)
+    std::memcpy(live, previous.buf, static_cast<size_t>(previous.len) * sizeof(float));
+  delete[] previous.buf;
+  ch.length.store(previous.len, std::memory_order_relaxed);
+  ch.recordRate.store(previous.rate, std::memory_order_relaxed);
+  ch.takeVersion.store(previous.version, std::memory_order_relaxed);
   // The state that comes back has its own length: nothing is waiting to be
   // un-snapped.
   ch.phraseFrames.store(0, std::memory_order_relaxed);
@@ -4062,7 +4044,6 @@ void ChannelClear(int idx)
   ch.recordRate.store(0.0, std::memory_order_relaxed);
   // Erase is not undoable: the history would otherwise resurrect the loop.
   FreeHistory(ch.undoStack);
-  FreeHistory(ch.redoStack);
   ch.takeVersion.store(0, std::memory_order_relaxed);
 
   // With the last loop gone the session has no timing anymore: the next
@@ -4086,7 +4067,7 @@ void ChannelUndo(int idx)
       ch.pendingMode.load(std::memory_order_acquire) >= 0) return;
   if (ch.undoStack.empty()) return;
 
-  StepHistory(ch, ch.undoStack, ch.redoStack);
+  StepUndo(ch);
   ch.recordPos.store(0, std::memory_order_relaxed);
   const unsigned len = ch.length.load(std::memory_order_relaxed);
   if (ch.playPos.load(std::memory_order_relaxed) >= len)
@@ -4095,29 +4076,6 @@ void ChannelUndo(int idx)
                         : static_cast<int>(LooperMode::STOPPED),
                 std::memory_order_release);
   ReleaseGridIfEmpty();
-  UpdateChannelStrip(idx);
-}
-
-// Steps one state forward again, undoing an undo.
-void ChannelRedo(int idx)
-{
-  const int n = g_mixer.count.load(std::memory_order_acquire);
-  if (idx < 0 || idx >= n) return;
-  MixerChannel& ch = g_mixer.ch[idx];
-  const int mode = ch.mode.load(std::memory_order_acquire);
-  if (mode == static_cast<int>(LooperMode::REC) ||
-      mode == static_cast<int>(LooperMode::OVERDUB) ||
-      ch.pendingMode.load(std::memory_order_acquire) >= 0) return;
-  if (ch.redoStack.empty()) return;
-
-  StepHistory(ch, ch.redoStack, ch.undoStack);
-  ch.recordPos.store(0, std::memory_order_relaxed);
-  const unsigned len = ch.length.load(std::memory_order_relaxed);
-  if (ch.playPos.load(std::memory_order_relaxed) >= len)
-    ch.playPos.store(0, std::memory_order_relaxed);
-  ch.mode.store(len > 0 ? static_cast<int>(LooperMode::PLAY)
-                        : static_cast<int>(LooperMode::STOPPED),
-                std::memory_order_release);
   UpdateChannelStrip(idx);
 }
 
@@ -4155,15 +4113,14 @@ void ChannelCycle(int idx)
   else ChannelRec(idx);
 }
 
-// While [UNDO/REDO] is armed the blinking buttons are the only way into the
-// history: green steps back, red steps forward, a dark one has nothing to do.
+// While [UNDO] is armed the blinking buttons are the way into the history: a
+// green one steps that track back, a dark one has nothing left to undo.
 void ApplyArmedHistory(int idx)
 {
   const int n = g_mixer.count.load(std::memory_order_acquire);
   if (idx < 0 || idx >= n) return;
   const MixerChannel& ch = g_mixer.ch[idx];
   if (ch.blink == 1) ChannelUndo(idx);
-  else if (ch.blink == 2) ChannelRedo(idx);
 }
 
 // Repaints every round button, which is how the blink reaches the screen.
@@ -4174,13 +4131,13 @@ void InvalidateTrackButtons()
     if (g_mixer.ch[i].btn) InvalidateRect(g_mixer.ch[i].btn, nullptr, FALSE);
 }
 
-// The [UNDO/REDO] button of the unit: one press arms the selector, the next
+// The [UNDO] button of the unit: one press arms the selector, the next
 // one leaves it again.
 void ToggleUndoArm(HWND h)
 {
   g_undoArm = g_undoArm ? 0 : 1;
   g_blinkOn = 0;
-  SendMessageA(GetDlgItem(h, IDC_BTN_UNDO_REDO), BM_SETCHECK,
+  SendMessageA(GetDlgItem(h, IDC_BTN_UNDO), BM_SETCHECK,
                g_undoArm ? BST_CHECKED : BST_UNCHECKED, 0);
   if (g_undoArm) SetTimer(h, 2, kBlinkMs, nullptr);
   else KillTimer(h, 2);
@@ -4188,14 +4145,14 @@ void ToggleUndoArm(HWND h)
   InvalidateTrackButtons();
 }
 
-void DisarmUndoRedo()
+void DisarmUndo()
 {
   if (!g_undoArm) return;
   g_undoArm = 0;
   g_blinkOn = 0;
   if (g_main) {
     KillTimer(g_main, 2);
-    HWND b = GetDlgItem(g_main, IDC_BTN_UNDO_REDO);
+    HWND b = GetDlgItem(g_main, IDC_BTN_UNDO);
     if (b) SendMessageA(b, BM_SETCHECK, BST_UNCHECKED, 0);
   }
   UpdateChannelStrips();
@@ -4249,8 +4206,8 @@ LRESULT CALLBACK TrackButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
         blink = g_mixer.ch[idx].blink;
       }
       COLORREF col = TrackLedColor(led);
-      // Green for undo and for a stop still running out, red for redo.
-      if (blink) col = g_blinkOn ? TrackLedColor(blink == 2 ? 1 : 3) : TrackLedColor(0);
+      // Both blinks are green: an undo waiting, or a stop still running out.
+      if (blink) col = g_blinkOn ? TrackLedColor(3) : TrackLedColor(0);
 
       const int d = ((rc.right < rc.bottom ? rc.right : rc.bottom) - 6) & ~1;
       const int left = (rc.right - d) / 2;
@@ -4442,22 +4399,21 @@ LRESULT CALLBACK UndoButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
 }
 
 // ------------------------------------------------------------- track keys
-// Every track owns one column of the keyboard: its four keys are the round
-// button, [stop], undo and redo, so the whole mixer never needs more than the
-// eight keys of a row. Channel 1 is 1/q/a/z, channel 2 is 2/w/s/x and every
+// Every track owns one column of the keyboard: its three keys are the round
+// button, [stop] and undo, so the whole mixer never needs more than the
+// eight keys of a row. Channel 1 is 1/q/a, channel 2 is 2/w/s and every
 // next channel moves one key to the right.
-constexpr int kKeyCycle = 0, kKeyStop = 1, kKeyUndo = 2, kKeyRedo = 3;
-const BYTE kTrackKeys[4][kMaxMixerChannels] = {
+constexpr int kKeyCycle = 0, kKeyStop = 1, kKeyUndo = 2;
+const BYTE kTrackKeys[3][kMaxMixerChannels] = {
   {'1', '2', '3', '4', '5', '6', '7', '8'},
   {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I'},
   {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K'},
-  {'Z', 'X', 'C', 'V', 'B', 'N', 'M', VK_OEM_COMMA},
 };
 
 // Resolves a key into the channel it belongs to and the action it stands for.
 bool TrackKeyFor(WPARAM key, int& idx, int& action)
 {
-  for (int r = 0; r < 4; ++r)
+  for (int r = 0; r < 3; ++r)
     for (int c = 0; c < kMaxMixerChannels; ++c)
       if (key == static_cast<WPARAM>(kTrackKeys[r][c])) {
         idx = c;
@@ -4486,7 +4442,6 @@ bool HandleTrackKey(WPARAM key, LPARAM lparam)
     case kKeyCycle: ChannelCycle(idx); break;
     case kKeyStop:  ChannelStop(idx);  break;
     case kKeyUndo:  ChannelUndo(idx);  break;
-    default:        ChannelRedo(idx);  break;
   }
   return true;
 }
@@ -4950,7 +4905,7 @@ bool IsSafeRelativePath(const std::string& p)
 // stopped: the audio callback must not see a buffer being freed.
 void ResetMixer()
 {
-  DisarmUndoRedo();
+  DisarmUndo();
   g_mixer.count.store(0, std::memory_order_release);
   for (int i = 0; i < kMaxMixerChannels; ++i) {
     MixerChannel& ch = g_mixer.ch[i];
@@ -4967,7 +4922,6 @@ void ResetMixer()
     // With the stream stopped no callback can see the buffers, so the live one
     // and every history snapshot can be released together.
     FreeHistory(ch.undoStack);
-    FreeHistory(ch.redoStack);
     delete[] ch.data.exchange(nullptr);
     ch.maxFrames.store(0, std::memory_order_relaxed);
     ch.length.store(0, std::memory_order_relaxed);
@@ -6082,21 +6036,20 @@ const char* KeyNameFor(BYTE vk)
   static char name[8];
   if (vk >= 'A' && vk <= 'Z') { name[0] = static_cast<char>(vk - 'A' + 'a'); name[1] = 0; }
   else if (vk >= '0' && vk <= '9') { name[0] = static_cast<char>(vk); name[1] = 0; }
-  else if (vk == VK_OEM_COMMA) std::strcpy(name, ",");
   else std::strcpy(name, "?");
   return name;
 }
 
 // Draws the map of the track keys: every track owns one column, read from the
-// round button down to redo. The rows are staggered the way a real keyboard
+// round button down to undo. The rows are staggered the way a real keyboard
 // staggers them - the Q row starts half a key after the digits, the A row
-// three quarters and the Z row one and a quarter - so the picture matches the
-// keys the user is looking at, and a track column is a slant, not a line.
+// three quarters - so the picture matches the keys the user is looking at, and
+// a track column is a slant, not a line.
 void PaintSplashKeys(HDC dc, int top)
 {
-  const char* const rowNames[4] = {"rotondo", "stop", "undo", "redo"};
+  const char* const rowNames[3] = {"rotondo", "stop", "undo"};
   // Row offsets in tenths of a key pitch.
-  const int rowShift[4] = {0, 5, 8, 13};
+  const int rowShift[3] = {0, 5, 8};
   const int pitch = kKeyCellW + kKeyGap;
 
   SetTextColor(dc, RGB(40, 40, 40));
@@ -6120,7 +6073,7 @@ void PaintSplashKeys(HDC dc, int top)
   HGDIOBJ oldFont = SelectObject(dc, caps);
   HGDIOBJ oldBrush = SelectObject(dc, face);
   HGDIOBJ oldPen = SelectObject(dc, edge);
-  for (int r = 0; r < 4; ++r) {
+  for (int r = 0; r < 3; ++r) {
     const int ry = top + 34 + r * (kKeyCellH + kKeyRowGap);
     const int rx = kKeyGridX + (pitch * rowShift[r]) / 10;
     SetTextColor(dc, RGB(70, 70, 66));
@@ -6147,7 +6100,7 @@ void PaintSplashKeys(HDC dc, int top)
   DeleteObject(edge);
 
   SetTextColor(dc, RGB(70, 70, 66));
-  RECT plus{ kSplashTextL, top + 34 + 4 * (kKeyCellH + kKeyRowGap),
+  RECT plus{ kSplashTextL, top + 34 + 3 * (kKeyCellH + kKeyRowGap),
              kSplashTextL + kSplashTextW, top + kSplashKeysHeight };
   DrawTextA(dc, "+  =  Aggiungi canale (fino a 8 piste)", -1, &plus, DT_LEFT);
 }
@@ -6421,11 +6374,11 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       // The button closes the mixer column, under the last strip.
       AddControl(h, "BUTTON", "Aggiungi canale", BS_PUSHBUTTON | WS_TABSTOP,
                  kStripLeft, kStripTop + kRowHeight + 4, 160, 26, IDC_BTN_ADD_CH);
-      // The [UNDO/REDO] selector of the unit: armed, the track buttons blink
-      // and one press steps that track's history.
-      AddControl(h, "BUTTON", "UNDO/REDO", BS_CHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
+      // The [UNDO] selector of the unit: armed, the track buttons blink and
+      // one press steps that track's history back, as many times as pressed.
+      AddControl(h, "BUTTON", "UNDO", BS_CHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
                  kStripLeft + 168, kStripTop + kRowHeight + 4, 160, 26,
-                 IDC_BTN_UNDO_REDO);
+                 IDC_BTN_UNDO);
       ApplyMeterRefresh(h);
       StartUpdateCheck(h);
       break;
@@ -6538,7 +6491,7 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         AddMixerChannel();
       } else if (id == IDC_BTN_HELP) {
         ShowSplash();
-      } else if (id == IDC_BTN_UNDO_REDO) {
+      } else if (id == IDC_BTN_UNDO) {
         ToggleUndoArm(h);
       }
       break;
@@ -6553,7 +6506,6 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       UnloadDriver();          // stop -> dispose -> ASIOExit -> remove driver
       for (int i = 0; i < g_mixer.count.load(); ++i) {
         FreeHistory(g_mixer.ch[i].undoStack);
-        FreeHistory(g_mixer.ch[i].redoStack);
         delete[] g_mixer.ch[i].data.exchange(nullptr);
       }
       PostQuitMessage(0);

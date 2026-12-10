@@ -339,8 +339,11 @@ Check "LED spento sulla traccia vuota" ([Math]::Abs($px.R - 78) -le 14 -and
 $shot.Dispose()
 
 # Il selettore globale della macchina resta: armato, i tasti rotondi lampeggiano.
+# Si chiama UNDO, perche' e' l'unica cosa che fa: il nome con il ripristino era
+# rimasto su un pulsante che il ripristino non lo offre piu'.
 $arm = [W2]::GetDlgItem($h, 4400)
-Check "pulsante UNDO/REDO globale" ($arm -ne [IntPtr]::Zero) ([W2]::Txt($arm))
+$armText = [W2]::Txt($arm)
+Check "pulsante UNDO globale" ($armText -eq 'UNDO') ("testo='" + $armText + "'")
 [W2]::Click($arm); Start-Sleep -Milliseconds 250
 Check "selettore armato" ([W2]::GetCheck($arm) -eq 1) ("check=" + [W2]::GetCheck($arm))
 [W2]::Click($arm); Start-Sleep -Milliseconds 250
@@ -579,7 +582,14 @@ Check "options reopened after restart" ($o2 -ne [IntPtr]::Zero) "$o2"
 if ($o2) {
   $drv = [W2]::GetDlgItem($o2, 2001)
   $drvText = if ($drv -eq [IntPtr]::Zero -or [W2]::CurSel($drv) -lt 0) { "<vuoto>" } else { [W2]::Item($drv, [W2]::CurSel($drv)) }
-  $iniDrv = (Get-Content $ini | Select-String '^Driver=' | Select-Object -First 1).Line -replace '^Driver=', ''
+  # The restarted app is still writing its ini when the options window opens, and
+  # a read landing mid-write sees the key with no value. Ask again until the file
+  # has settled, so the check compares two finished strings.
+  $iniDrv = ''
+  for ($try = 0; $try -lt 10 -and -not $iniDrv; $try++) {
+    $iniDrv = (Get-Content $ini | Select-String '^Driver=' | Select-Object -First 1).Line -replace '^Driver=', ''
+    if (-not $iniDrv) { Start-Sleep -Milliseconds 200 }
+  }
   Check "driver restored" ($drvText -eq $iniDrv) "combo='$drvText' ini='$iniDrv'"
   [W2]::Cmd($o2, 2007)
   Start-Sleep -Milliseconds 300
