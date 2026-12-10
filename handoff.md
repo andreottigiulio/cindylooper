@@ -43,10 +43,12 @@ sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
 3. **Il redo non ha piu' un pulsante** (decisione: "sinceramente il redo mi
    sembra superfluo. gia un undo a piu livelli e' una roba perfetta... elimina
    il redo per ora"). Tolti id 3070, `kHistClass`, `HistoryButtonProc` e l'handle
-   `ch.redo`; **restano** `ChannelRedo`/`redoStack`, la quarta chiave della
-   colonna di tastiera (`kKeyRedo`, `z x c v b n m ,`) e il lampeggio rosso del
-   selettore `UNDO/REDO`, per non riscrivere la mappa tasti che ha chiesto. Da
-   decidere con lui se vanno tolti anche quelli.
+   `ch.redo`. **Nel 0.3.7 il redo e' uscito del tutto** (decisione: "ma non ha
+   senso che il bottone si chiami undo/redo. va bene UNDO. e che sia multilivello"):
+   via `ChannelRedo`, `redoStack` e `StepHistory`, sostituiti da `StepUndo`, via la
+   quarta chiave della colonna (`kKeyRedo` e la fila `z x c v b n m ,`), via il
+   lampeggio rosso. Il selettore sotto l'ultima striscia si chiama `UNDO`
+   (`IDC_BTN_UNDO`, sempre id 4400) e lampeggia verde solo dove c'e' un undo.
 4. **Le proporzioni della finestra non cambiano**: i 24 px sono tolti alla
    levetta (`kFaderLeft` 88 -> 118), non a `kRowWidth`; la finestra resta
    840x717 con due strisce (verificato dalle sonde, non a occhio).
@@ -118,7 +120,8 @@ sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
      `WS_CLIPCHILDREN` non ridisegna da se'.
    - `ResetMixer` passa anche `ch.stop` nell'array dei distrutti e lo rimette a
      `nullptr`; `MixerChannel` ha `HWND stop` e il campo `blink` documentato
-     (0 niente, 1 verde undo, 2 rosso redo, 3 verde arresto in coda).
+     (0 niente, 1 verde undo, 3 verde arresto in coda; il 2 rosso del redo non
+     esiste piu').
    - La finestra resta **840x717** con due piste (richiesta: "bada a mantenere
      le proporzioni della finestra"): la seconda riga della striscia contiene
      pulsante + stop + levetta negli stessi 64 px di prima, e otto piste stanno
