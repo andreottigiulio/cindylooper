@@ -12,6 +12,14 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 
 ## Novità 0.3.7
 
+- **Metronomo classico a due toni, a scatto**: "mi aggiungi per favore un
+  metronomo classico a 2 toni? TI TA TA TA". Il tasto `Metronomo` sta nel pannello
+  **Tempo sessione**, a destra di `Fade`: premuto resta giù, ripremuto si rilascia.
+  `TI` acceso sul primo battere di ogni misura, `TA` più grave sugli altri, tutto
+  generato dentro il callback e agganciato alla griglia della sessione, quindi si
+  riallinea da solo quando cambi BPM, `Beat` o quando una pista prende il confine.
+  Il click esce solo in cassa e non finisce mai registrato in un loop; di fabbrica
+  è spento e sta zitto finché il BPM non c'è.
 - **La sessione parte senza BPM**: il pannello **Tempo sessione** non inventa più
   un 120 di fabbrica. La casella arriva vuota con il segno `senza tempo`, il
   readout dice `BPM non definito | TAP o primo REC` e il display delle piste
@@ -53,12 +61,14 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 - **Il mixer parte con otto piste, `Aggiungi canale` non c'è più**: "a pensarci
   bene a questo punto non serve manco aggiungi canale. fai partire direttamente il
   programma con 8 canali". Le strisce sono tutte create prima che la finestra sia
-  visibile, il tasto `+` non è più una chiave della mixer, e importare un progetto
+  visibile, il tasto `+` non è più una chiave del mixer, e importare un progetto
   ricostruisce comunque le otto piste caricando i loop dove il progetto li ha
   messi. La finestra non cambia misure: otto strisce da 64 px finiscono a 522 px,
   sopra i 688 px della colonna di sinistra, quindi l'altezza resta quella decisa
   dal pannello.
-- **Test**: sezione 48 della prova senza interfaccia (325 controlli) — sessione
+- **Test**: sezioni 47 e 48 della prova senza interfaccia (325 controlli) — il
+  metronomo (spento di fabbrica, un click per battuta, `TI` più forte del `TA`,
+  quattro click nel count-in, nessun click durante una ripresa) e poi sessione
   senza tempo, griglia libera, il primo take che deduce 100.00 e 148.13 con la
   durata esatta conservata, il tempo già scelto che non viene cambiato, le misure
   del canale nel calcolo, i BPM impossibili rifiutati e la casella svuotata che

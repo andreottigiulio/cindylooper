@@ -1,6 +1,6 @@
-# Handoff — CindyLooper 0.3.6 (rilasciato)
+# Handoff — CindyLooper 0.3.7 (da rilasciare)
 
-Stato al 2026-12-09. Progetto: host ASIO minimale con mixer di loop multicanale
+Stato al 2026-12-10. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
 estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
 italiano, stringhe letterali solo ASCII (le chiamate `*A` le interpreta in
