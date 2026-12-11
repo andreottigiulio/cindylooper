@@ -60,6 +60,21 @@ public class T2 {
   public static void Lift(IntPtr h){ SetWindowPos(h, (IntPtr)(-1), 0, 0, 0, 0, 0x0002|0x0001|0x0200); SetForegroundWindow(h); }
 }
 "@
+# La superficie del palloncino si legge da fuori solo con PrintWindow: lo schermo
+# intorno mentisce perche' il palloncino non e' topmost di proposito.
+Add-Type -ReferencedAssemblies System.Drawing, System.Drawing.Primitives @"
+using System;using System.Drawing;using System.Runtime.InteropServices;
+public class T4 {
+  [StructLayout(LayoutKind.Sequential)] public struct RC { public int L,T,R,B; }
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RC r);
+  public static Bitmap Shot(IntPtr h){ RC r; GetWindowRect(h, out r);
+    int w = r.R - r.L, ht = r.B - r.T; if (w <= 0 || ht <= 0) return null;
+    var bmp = new Bitmap(w, ht); using (var g = Graphics.FromImage(bmp)) {
+      IntPtr dc = g.GetHdc(); PrintWindow(h, dc, 2); g.ReleaseHdc(dc); }
+    return bmp; }
+}
+"@
 
 $exe = Join-Path $RepoRoot 'bin\cindylooper.exe'
 $ini = Join-Path $RepoRoot 'bin\cindylooper.ini'
@@ -102,6 +117,25 @@ function Read-Tip([uint32]$procId_, [IntPtr]$ctl, [int]$ms) {
   return ''
 }
 
+# Il palloncino deve anche dipingersi: restituisce chiari/scuri/letti, o il motivo
+# per cui la superficie non si e' potuta misurare.
+function Get-TipPaint([uint32]$procId_) {
+  $tip = [T2]::Find($procId_, 'tooltips_class32')
+  if ($tip -eq [IntPtr]::Zero) { return 'senza finestra' }
+  $bmp = [T4]::Shot($tip)
+  if (-not $bmp) { return 'senza superficie' }
+  $light = 0; $dark = 0; $n = 0
+  for ($y = 1; $y -lt $bmp.Height; $y += 2) { for ($x = 1; $x -lt $bmp.Width; $x += 2) {
+    $px = $bmp.GetPixel($x, $y); $lum = ($px.R + $px.G + $px.B) / 3; $n++
+    if ($lum -gt 190) { $light++ } elseif ($lum -lt 120) { $dark++ } } }
+  $bmp.Dispose()
+  return ('{0}/{1}/{2}' -f $light, $dark, $n)
+}
+function Test-Paint([string]$p) {
+  if ($p -notmatch '^(\d+)/(\d+)/(\d+)$') { return $false }
+  return ([int]$Matches[1] * 5 -gt [int]$Matches[3] * 3) -and ([int]$Matches[2] * 50 -gt [int]$Matches[3])
+}
+
 function Hover([string]$name, [int]$id, [string]$expect, [IntPtr]$hwnd, [uint32]$procId) {
   Park-Mouse
   $ctl = [T2]::GetDlgItem($hwnd, $id)
@@ -112,8 +146,10 @@ function Hover([string]$name, [int]$id, [string]$expect, [IntPtr]$hwnd, [uint32]
   if ($over -ne $ctl) { $sopra = " (sopra " + [T2]::Cls($over) + " id " + [T2]::IdOf($over) + ")" }
   $txt = Read-Tip $procId $ctl 4000
   if ($txt -eq '@fuori') { Check $name $false "id=$id il mouse e' altrove, prova nulla"; return }
-  $ok = ($txt -and ($txt -match [regex]::Escape($expect)))
-  Check $name $ok ("id=$id attivo=" + [T2]::Enabled($ctl) + $sopra + " '" + $txt + "'")
+  # Il testo da solo non basta: un palloncino che non si dipinge ha comunque la
+  # sua stringa. Si misura la superficie, chiara col testo scuro.
+  $paint = if ($txt) { Get-TipPaint $procId } else { 'nessun testo' }
+  Check $name (($txt -and ($txt -match [regex]::Escape($expect))) -and (Test-Paint $paint)) ("id=$id attivo=" + [T2]::Enabled($ctl) + $sopra + " dipinto=" + $paint + " '" + $txt + "'")
 }
 
 # La guida al primo avvio compare senza ini: per vederla si mette da parte la
@@ -171,7 +207,8 @@ function Test-Options([IntPtr]$o, [uint32]$procId) {
     $sopra = ''
     if ($over -ne $ctl) { $sopra = " (sopra " + [T2]::Cls($over) + " id " + [T2]::IdOf($over) + ")" }
     $txt = Read-Tip $procId $ctl 3000
-    Check "opzioni: id $($pair[0])" ($txt -and ($txt -match [regex]::Escape($pair[1]))) ($sopra + " '" + $txt + "'")
+    $paint = if ($txt) { Get-TipPaint $procId } else { 'nessun testo' }
+    Check "opzioni: id $($pair[0])" ($txt -and ($txt -match [regex]::Escape($pair[1])) -and (Test-Paint $paint)) ($sopra + " dipinto=" + $paint + " '" + $txt + "'")
   }
   [void][T2]::SendMessageW([T2]::GetDlgItem($o, 2007), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)  # Chiudi
   Start-Sleep -Milliseconds 400

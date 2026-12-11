@@ -1855,9 +1855,12 @@ HWND TipWindow(HWND owner)
   SendMessageA(tt, TTM_SETDELAYTIME, TTDT_INITIAL, 250);
   SendMessageA(tt, TTM_SETDELAYTIME, TTDT_AUTOPOP, 15000);
   SendMessageA(tt, TTM_SETMAXTIPWIDTH, 0, 320);
-  // Il kit vuole il palloncino chiaro con la scritta scura, come su Windows 95.
-  SendMessageA(tt, TTM_SETTIPBKCOLOR, 0, static_cast<LPARAM>(Cr(g_pal.tool_tip_back)));
-  SendMessageA(tt, TTM_SETTIPTEXTCOLOR, 0, static_cast<LPARAM>(Cr(g_pal.tool_tip_font)));
+  // Nessun TTM_SETTIPBKCOLOR/TTM_SETTIPTEXTCOLOR: senza manifest il processo
+  // prende la comctl32 v5, e li' i colori propri spengono la scritta -- misurato
+  // su tests/out/tipmin.exe, che col colore di default esce chiaro e leggibile
+  // (bordo 219, testo scuro) e coi due messaggi resta un rettangolo piatto
+  // 107,107,107 senza una riga di testo. Il palloncino di sistema e' gia' la
+  // nota chiara con la scritta scura che vuole il kit.
   SetPropA(owner, kTipProperty, tt);
   return tt;
 }
