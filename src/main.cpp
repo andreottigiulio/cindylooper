@@ -5538,7 +5538,7 @@ LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
 // the program. Only system DLLs are used and nothing but the exe is replaced,
 // so cindylooper.ini and exported projects always survive an update.
 
-constexpr const char* kAppVersion = "0.3.7";
+constexpr const char* kAppVersion = "0.3.8";
 constexpr const char* kIniSectionUpdate = "Update";
 constexpr const char* kReleaseUrl =
     "https://api.github.com/repos/andreottigiulio/cindylooper/releases/latest";

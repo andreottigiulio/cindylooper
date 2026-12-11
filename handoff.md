@@ -1,19 +1,27 @@
-# Handoff — CindyLooper 0.3.7 (rilasciato)
+# Handoff — CindyLooper 0.3.8 (rilasciato)
 
-Stato al 2026-12-10. Progetto: host ASIO minimale con mixer di loop multicanale
+Stato al 2026-12-11. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
 estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
 italiano, stringhe letterali solo ASCII (le chiamate `*A` le interpreta in
-CP1252, non UTF-8). Base rilasciata: **`v0.3.7`** (commit/tag `7825a11`, zip
+CP1252, non UTF-8). Base di questo giro: **`v0.3.8`**, l'ancoraggio delle piste alla
+griglia chiesto con "non ci siamo... partono tutte completamente a cazzo di cane
+sfasate": **l'indice 0 del buffer di ogni pista sincronizzata e' l'inizio del loop**,
+non l'istante della pressione, e una pista chiusa a meta' misura riprende da dove sta
+la mano. Il codice e' `f0a43a3` (gia' su origin) piu' i documenti di questo commit;
+zip, tag, id della release e digest dell'asset vengono registrati nel commit subito
+dopo la pubblicazione, come per la 0.3.7. 358 controlli senza interfaccia e 199 della
+prova pannello verdi, exe ricostruita e bonificata dalle stringhe del PC.
+Base precedente rilasciata: **`v0.3.7`** (commit/tag `7825a11`, zip
 `work/dist/cindylooper-0.3.7-win64.zip`, 382415 byte = 373 KB, md5
 `6f2b50d1e1d3772b7657b2819afb4d94`, sha256
 `3ced86ad8b1360278a1bcb2011fb165f188679547a1bed694bd8ae0f9a06c724`, solo exe +
 README; nessuna stringa `labor`/`Users`/`.pdb`/`winlibs`/`server` nell'exe).
-**Pubblicata**: `main` e i tag `v0.3.4` `v0.3.5` `v0.3.6` `v0.3.7` sono su origin,
-la release GitHub `v0.3.7` (id `477051160`) ha l'asset
-`cindylooper-0.3.7-win64.zip`, `releases/latest` risponde `v0.3.7` e il `digest`
+**`v0.3.7` era pubblicata** cosi': release GitHub id `477051160` con l'asset
+`cindylooper-0.3.7-win64.zip`, `releases/latest` rispondeva `v0.3.7` e il `digest`
 che GitHub espone per l'asset e' lo stesso sha256 del file locale, quindi
-l'updater integrato la offre a chi ha una build piu' vecchia. La 0.3.7 porta:
+l'updater integrato l'ha offerta a chi aveva una build piu' vecchia; `main` e i tag
+`v0.3.4` `v0.3.5` `v0.3.6` `v0.3.7` sono su origin. La 0.3.7 porta:
 `ad25884` (metronomo a due toni a scatto), `ce43bdb` (sessione senza BPM),
 `a85d233` + `3cb8523` + `fe93bb3` (redo fuori dal motore, dalla tastiera e dalle
 guide) e `c40386a` (**il mixer si apre gia' con le otto piste**, con la fine del
@@ -29,6 +37,52 @@ comandi, `STOP` tenuto 2 s,
 tastiera `1qaz`..`8ik,`), `v0.3.3` (pannello `Tempo
 sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
 (tempo/beat/misure RC-505, guida al primo avvio).
+
+## Fatto in questo giro (0.3.8, rilasciato)
+
+1. **Il buffer di ogni pista ancorata inizia con il loop, non col tasto**
+   (`f0a43a3`): "io registro tre tracce... poi faccio all stop, poi faccio all start e
+   partono tutte completamente a cazzo di cane sfasate e fuori tempo. non è
+   accettabile. una volta registrata la prima traccia e stabilito il bpm le misure
+   etc, l'inizio della prima traccia deve essere linizio di tutte le altre... il
+   buffer del secondo canale mica può partire da li". Radice trovata nel passaggio di
+   registrazione di `OnBufferSwitch` (`:1454-1466`): il take scriveva da `data[0]`
+   qualunque fosse il frame della pressione, quindi l'indice 0 di una pista era il suo
+   proprio istante e `[TUTTI AVVIA]` — che giustamente riporta ogni pista all'indice 0
+   sullo stesso frame — metteva in play tre origini diverse. Ora
+   `GridOffsetAt(clock, ch)` (`:790`) dice quanti frame della griglia sono gia'
+   scorsi, il callback riempie di silenzio quel tratto e scrive da li', segnando
+   `MixerChannel::gridTake` (`:418`). L'ancoraggio scatta solo con `loopSync` ON, con
+   una griglia e un `g_posOrigin` esistenti, e quindi solo registando sopra una
+   sessione che gira: la prima presa della sessione continua a fondare la griglia dal
+   suo primo campione, e una pista senza sincronia registra da dove premi perche'
+   quello e' il suo contratto.
+2. **`FINE REC` lascia la testa dove sta la mano** (`GridPlayPos` `:804`, usato in
+   `ChannelRec` `:3871-3879` e `EndOtherTakes` `:3444-3450`): prima ogni chiusura
+   riportava `playPos` a 0, meta' del difetto — la nota appena suonata sul `3` veniva
+   risuonata sul `1`. `head` viene catturato **prima** di `QuantizeTakeEnd`/
+   `SnapToLoopLength`, che spostano `recordPos` sul nuovo fine, e vale solo per una
+   presa ancorata: la presa che fonda la griglia riparte comunque da 0. `ChannelStop`
+   in registrazione porta ancora 0 perche' li' la pista si ferma, e la ripartenza dal
+   capo del loop e' cio' che serve al `TUTTI`.
+3. **Il confine di una presa ancorata puo' solo salire** (guardia in
+   `QuantizeTakeEnd` `:3766-3771`): con una griglia da due misure e una nota finita a
+   14000 frame, `llround(len/mf)*mf` scendeva a 9600 e il `memset` di riempimento di
+   `SnapToLoopLength` scriveva silenzio sopra la nota. Ora se l'arrotondamento
+   taglierebbe il registrato si sale alla battuta dopo (`std::ceil`). Verificato che
+   la guardia serve: disattivandola la prova senza interfaccia diventa rossa su
+   "la nota e' ancora al suo posto" e "la fine della nota non e' tagliata dal beat".
+   Stessa verifica per la direzione del riempimento: azzerando tutto il range
+   `snapped` invece del solo tratto oltre `len` i fallimenti diventano 7.
+4. **Sezione 49 della prova senza interfaccia** (`tests/timing-test.cpp`, +28
+   controlli): la tua scena esatta — una misura di batteria, `REC` premuto sul `3`,
+   1000 frame di basso, `FINE REC` — con `recordPos` letto a 4801, `Data(1)[4800]`
+   che contiene la nota e `Data(1)[0]` muto, il `playPos` a 5800 dopo la chiusura, un
+   `Tap` di una misura che pone il basso sul `3` e poi il giro `[TUTTI STOP]` +
+   `[TUTTI AVVIA]` ricatturato e ricontrollato; piu' la presa sul confine (nessun
+   silenzio), la pista non sincronizzata (registra dalla pressione), la presa chiusa
+   dalla griglia da sola e la griglia da due misure. **Prima della correzione questa
+   sezione dava 10 fallimenti**, ora la suite ne conta 358 verdi.
 
 ## Fatto in questo giro (0.3.7, rilasciato)
 
@@ -503,7 +557,7 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   1005 e 4400 siano assenti.
 - Classi di pittura: `kBtnClass` `CindyLooperTrackBtn`, **`kStopClass`
   `CindyLooperStopBtn` e `kUndoClass` `CindyLooperUndoBtn` (`:57-59`)**,
-  registrate in `WinMain` (`:6550-6578`, ognuna riusa il `WNDCLASSA` precedente e
+  registrate in `WinMain` (`:6536-6570`, ognuna riusa il `WNDCLASSA` precedente e
   cambia solo `lpfnWndProc`). La classe del pulsante redo (`kHistClass`) non esiste
   piu.
 - Costanti: `kRates`/`kBeats` (`:136`/`:140`), `kTempoMin` (`:144`),
@@ -517,96 +571,107 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   `kStripLeft` 430 / `kWinWidth` = 834 client (`:220-222`), `kLeftWidth` 418
   (`:219`), guida `kSplash*` (`:230-240`) + `kSplashSteps[]` (`:237`) +
   `kSplashNoteBody` (`:281`) + le costanti del disegno tastiera (`:288-292`,
-  `rowShift[3] = {0, 5, 8}` in `PaintSplashKeys` `:6002`) + `kSplashKeysHeight`
-  132 per tre righe (`:293`), `kAppVersion` `0.3.7` (`:5488`).
-- Stato tempo: `g_tempo` (`:580`, `0.0` = non definito), `g_loopFrames` (`:586`),
-  `g_loopRate` (`:587`), `g_loopLenPref` (`:590`), `g_countInRec`/`g_countInPlay`
-  (`:594-595`), `g_streamFrames` (`:602`), `g_click` (`:617`),
-  `g_measurePref[]` (`:623`), `g_startPref`/`g_allStartPref`/`g_stopPref`/
-  `g_reversePref`/`g_oneShotPref`/`g_loopSyncPref` (`:627-635`), `g_trackTab`
-  (`:636`), `g_blinkOn`/`g_blinkTimer` (`:643-644`, il timer 2 vive solo mentre
-  qualcosa lampeggia), `g_fadeMeasures` (`:646`), `g_posOrigin` (`:649`), e dalla
-  0.3.5 `g_groupStart`/`g_groupStartAt` (`:654-655`), che dicono a
+  `rowShift[3] = {0, 5, 8}` in `PaintSplashKeys` `:6051`) + `kSplashKeysHeight`
+  132 per tre righe (`:293`), `kAppVersion` `0.3.8` (`:5541`).
+- Stato tempo: `g_tempo` (`:586`, `0.0` = non definito), `g_loopFrames` (`:593`),
+  `g_loopRate` (`:594`), `g_loopLenPref` (`:597`), `g_countInRec`/`g_countInPlay`
+  (`:601-602`), `g_streamFrames` (`:609`), `g_click` (`:624`),
+  `g_measurePref[]` (`:630`), `g_startPref`/`g_allStartPref`/`g_stopPref`/
+  `g_reversePref`/`g_oneShotPref`/`g_loopSyncPref` (`:634-642`), `g_trackTab`
+  (`:643`), `g_blinkOn`/`g_blinkTimer` (`:649-650`, il timer 2 vive solo mentre
+  qualcosa lampeggia), `g_fadeMeasures` (`:653`), `g_posOrigin` (`:656`), e dalla
+  0.3.5 `g_groupStart`/`g_groupStartAt` (`:661-662`), che dicono a
   `StartChannelMode` che il frame lo ha gia deciso `GroupStartFrame`.
 - Canale: `struct MixerChannel` (`:408`, buffer creato alla prima presa da
-  `EnsureChannelBuffer` `:493`, quindi otto strisce costano zero finche' una pista
-  non registra) con `measure`, `startMode`/`allStart`, `stopMode`/`reverse`/
+  `EnsureChannelBuffer` `:499`, quindi otto strisce costano zero finche' una pista
+  non registra) con `recordPos` (`:412`) e `gridTake` (`:418`, la presa scritta dentro
+  una griglia gia' esistente: decide `GridPlayPos` e il senso dell'arrotondamento),
+  `measure`, `startMode`/`allStart`, `stopMode`/`reverse`/
   `oneShot`, la rampa `playFade`/`fadeStep`, `fadingOut`/`stopAt`,
-  `pendingMode`/`pendingAt`, `undoStack` (`:465`, unico contenitore della
+  `pendingMode`/`pendingAt`, `undoStack` (`:472`, unico contenitore della
   cronologia) e i campi UI `frame`/`label`/`slider`/`meter`/`btn`/`stop`/`undo`/
-  `status` + `led` (`:479`)/`blink` (`:480`, solo 3 = arresto in coda)/
-  `undoReady` (`:483`).
-- Griglia: `MeasureFrames` (`:660`, `0` senza BPM), `SessionMeasureFrames`
-  (`:666`), `TempoDefined` (`:676`), `RoundTempo` (`:678`), `TempoText` (`:681`),
-  `RecomputeSessionGrid` (`:700`), `ClearSessionGrid` (`:715`), `TakeMeasures`
-  (`:739`), `ClaimLoopGrid` (`:750`), `ReleaseGridIfEmpty` (`:3494`).
-- Pannello tempo: `TempoShapeOk` (`:1870`), `TempoValueOf` (`:1887`),
-  `SyncTempoEdit` (`:1907`), `OnTempoEditChanged` (`:1923`), `CommitTempoEdit`
-  (`:1943`), `SetTempoValue` (`:1970`), `TempoEditProc` (`:1992`, la subclass della
-  casella), `FillBeatCombo` (`:2030`), `FillMeasureChoices` (`:2047`),
-  `FillFadeTimeCombo` (`:2091`), `FillStartModeCombo` (`:2105`),
-  `FillStopModeCombo` (`:2116`), `FillRecActionCombo` (`:2130`),
-  `CreateTimingPanel` (`:2154`, la riga `Parametri del canale`), `InvalidateFreed`
-  (`:2273`), `RefreshTimingControls` (`:2284`), `TapTempo` (`:2379`),
-  `UpdateToggleText` (`:2477`), `ApplyTimingFromMain` (`:2549`).
-- Display: `AppendReadout` (`:2993`), `TimeLeftSeconds` (`:3003`),
-  `UpdatePosition` (`:3033`).
-- Layout/mixer/pittura: `WindowHeightFor` (`:3192`), `LayoutMainWindow`
-  (`:3199`, **senza parametro**: ridimensiona la finestra su
+  `status` + `led` (`:484`)/`blink` (`:485`, solo 3 = arresto in coda)/
+  `undoReady` (`:489`).
+- Griglia: `MeasureFrames` (`:666`, `0` senza BPM), `SessionMeasureFrames`
+  (`:672`), `TempoDefined` (`:682`), `RoundTempo` (`:684`), `TempoText` (`:687`),
+  `RecomputeSessionGrid` (`:706`), `ClearSessionGrid` (`:721`), `TakeMeasures`
+  (`:745`), `ClaimLoopGrid` (`:756`), `GridOffsetAt` (`:790`) e `GridPlayPos`
+  (`:804`) dalla 0.3.8, `ReleaseGridIfEmpty` (`:3539`).
+- Pannello tempo: `TempoShapeOk` (`:1913`), `TempoValueOf` (`:1930`),
+  `SyncTempoEdit` (`:1950`), `OnTempoEditChanged` (`:1966`), `CommitTempoEdit`
+  (`:1986`), `SetTempoValue` (`:2013`), `TempoEditProc` (`:2035`, la subclass della
+  casella), `FillBeatCombo` (`:2073`), `FillMeasureChoices` (`:2090`),
+  `FillFadeTimeCombo` (`:2134`), `FillStartModeCombo` (`:2148`),
+  `FillStopModeCombo` (`:2159`), `FillRecActionCombo` (`:2173`),
+  `CreateTimingPanel` (`:2197`, la riga `Parametri del canale`), `InvalidateFreed`
+  (`:2316`), `RefreshTimingControls` (`:2327`), `TapTempo` (`:2422`),
+  `UpdateToggleText` (`:2520`), `ApplyTimingFromMain` (`:2592`).
+- Display: `AppendReadout` (`:3036`), `TimeLeftSeconds` (`:3046`, che durante una
+  presa ancorata conta i frame che mancano alla fine del loop),
+  `UpdatePosition` (`:3076`).
+- Layout/mixer/pittura: `WindowHeightFor` (`:3235`), `LayoutMainWindow`
+  (`:3242`, **senza parametro**: ridimensiona la finestra su
   `WindowHeightFor(kMaxMixerChannels)`, perche' non c'e' piu' nessun pulsante da
-  riposizionare sotto le strisce), `AddControl` (`:1724`), `UpdateChannelStrip`
-  (`:2890`, LED e lampeggiata `:2912-2920` — resta solo il verde 3 dell'arresto in
-  coda), `undoReady` del pulsante di pista `:2924-2928`, `UpdateChannelStrips`
-  (`:2942`, che accende e spegne il timer 2 secondo `g_blinkTimer`),
-  `CreateChannelControls` (`:3300`), **`BuildMixerChannels` (`:3377`)** al posto di
-  `AddMixerChannel`, `ResetMixer` (`:4856`, libera `undoStack` di ogni pista);
+  riposizionare sotto le strisce), `AddControl` (`:1767`), `UpdateChannelStrip`
+  (`:2933`, LED e lampeggiata `:2947-2960` — resta solo il verde 3 dell'arresto in
+  coda), `undoReady` del pulsante di pista `:2967-2968`, `UpdateChannelStrips`
+  (`:2985`, che accende e spegne il timer 2 secondo `g_blinkTimer`),
+  `CreateChannelControls` (`:3343`), **`BuildMixerChannels` (`:3420`)** al posto di
+  `AddMixerChannel`, `ResetMixer` (`:4910`, libera `undoStack` di ogni pista);
   `WS_CLIPCHILDREN` sullo stile della finestra principale.
-- Pittura dei pulsanti: `TrackButtonProc` (`:4131`, il tenuto che cancellava e'
+- Pittura dei pulsanti: `TrackButtonProc` (`:4185`, il tenuto che cancellava e'
   stato tolto; `WM_LBUTTONDOWN` = `ChannelCycle` della propria pista,
   `WM_LBUTTONUP` = rilascio, `WM_PAINT` = cerchio + LED con la lampeggiata
-  `:4158-4162`), `StopButtonProc` (`:4208`, press = `ChannelStop`,
+  `:4212-4220`), `StopButtonProc` (`:4262`, press = `ChannelStop`,
   `SetTimer(h,1,kHoldClearMs)`, 2 s = `ChannelClear`, glifo quadrato) e
-  `UndoButtonProc` (`:4307`, press = `ChannelUndo` della propria pista, corpo
-  scuro/chiaro secondo `undoReady` `:4332`) con `PaintUndoGlyph` (`:4277`).
-  `TrackLedColor` (`:4121`).
-- Tastiera: `kTrackKeys[3][8]` (`:4363`) con le righe `1..8`,
+  `UndoButtonProc` (`:4361`, press = `ChannelUndo` della propria pista, corpo
+  scuro/chiaro secondo `undoReady` `:4386`) con `PaintUndoGlyph` (`:4331`).
+  `TrackLedColor` (`:4175`).
+- Tastiera: `kTrackKeys[3][8]` (`:4417`) con le righe `1..8`,
   `Q W E R T Y U I`, `A S D F G H J K` (`1qa`..`8ik`, colonna = pista,
-  riga = azione `kKeyCycle`/`kKeyStop`/`kKeyUndo` `:4362`); `TrackKeyFor`
-  (`:4370`) e `HandleTrackKey` (`:4385`); intercettazione nel ciclo dei messaggi
-  di `WinMain` (`:6562`), prima di `TranslateMessage`, vincolata a
+  riga = azione `kKeyCycle`/`kKeyStop`/`kKeyUndo` `:4416`); `TrackKeyFor`
+  (`:4424`) e `HandleTrackKey` (`:4439`); intercettazione nel ciclo dei messaggi
+  di `WinMain` (`:6615`), prima di `TranslateMessage`, vincolata a
   `GetActiveWindow() == g_main`. La quarta riga (redo) e il `+` non ci sono piu'.
 - Cronologia take: `struct TakeState` (`:398`, cap `kMaxHistoryBytes` `:176`) con
-  `HistoryBytes` (`:3422`), `TrimHistory` (`:3431`), `BeginTakeHistory` (`:3441`)
-  e `StepUndo` (`:3475`); `MixerChannel::undoStack` e' l'unico contenitore, non
+  `HistoryBytes` (`:3467`), `TrimHistory` (`:3476`), `BeginTakeHistory` (`:3486`)
+  e `StepUndo` (`:3520`); `MixerChannel::undoStack` e' l'unico contenitore, non
   esiste piu' `redoStack`.
-- Audio: `OnBufferSwitch` (`:1364`) con l'orologio `g_streamFrames`, il via
-  posteggiato che scatta (e da 0.3.5 li' `playPos` torna a zero), il play reverse,
+- Audio: `OnBufferSwitch` (`:1396`) con l'orologio `g_streamFrames`, il via
+  posteggiato che scatta (e da 0.3.5 li' `playPos` torna a zero), l'ancoraggio del
+  take alla griglia `:1454-1466` (riempimento muto + `gridTake`), la chiusura
+  automatica sul confine `:1478-1499`, il play reverse,
   il taglio su `stopAt`, la rampa `playFade`, la scadenza dell'arresto e il click
-  del count-in; `EnsureAsioDrivers` (`:813`) che pubblica `asioDrivers`.
-- Azioni canale: `EndOtherTakes` (`:3388`), `NextBoundary` (`:3517`),
-  `QuantizedStart` (`:3537`), `AnythingPlaying` (`:3553`), `CancelPendingStart`
-  (`:3568`), `FadeFrames` (`:3580`), `StopPending` (`:3590`), `ArmPhraseEnd`
-  (`:3597`), `ArmDeferredStop` (`:3627`), `StartChannelMode` (`:3650`),
-  `QuantizeTakeEnd` (`:3709`), `TakeFrameLimit` (`:3794`), `ChannelPlay`
-  (`:3881`), `ChannelStop` (`:3903`), `GroupStartFrame` (`:3944`), `AllStartStop`
-  (`:3961`), `ChannelOverdub` (`:3995`), `ChannelClear` (`:4024`),
-  `ChannelUndo` (`:4053`), `ChannelCycle` (`:4082`), `InvalidateTrackButtons`
-  (`:4111`). Non esistono piu' `ChannelRedo`, `ApplyArmedHistory`,
+  del count-in; `EnsureAsioDrivers` (`:845`) che pubblica `asioDrivers`.
+- Azioni canale: `EndOtherTakes` (`:3431`, chiusa con `GridPlayPos` `:3448`),
+  `NextBoundary` (`:3562`),
+  `QuantizedStart` (`:3582`), `AnythingPlaying` (`:3598`), `CancelPendingStart`
+  (`:3613`), `FadeFrames` (`:3625`), `StopPending` (`:3635`), `ArmPhraseEnd`
+  (`:3642`), `ArmDeferredStop` (`:3672`), `StartChannelMode` (`:3695`),
+  `QuantizeTakeEnd` (`:3754`, con la guardia `:3766-3770` che non fa scendere il
+  confine sotto il registrato), `SnapToLoopLength` (`:3786`), `TakeFrameLimit` (`:3844`), `ChannelRec`
+  (`:3862`, chiusura `:3871-3879` e presa nuova `:3922-3926`), `ChannelPlay`
+  (`:3934`), `ChannelStop` (`:3956`, che in registrazione azzera `gridTake` `:3981`), `GroupStartFrame` (`:3998`), `AllStartStop`
+  (`:4015`), `ChannelOverdub` (`:4049`), `ChannelClear` (`:4078`),
+  `ChannelUndo` (`:4107`), `ChannelCycle` (`:4136`), `InvalidateTrackButtons`
+  (`:4165`). Non esistono piu' `ChannelRedo`, `ApplyArmedHistory`,
   `ToggleUndoArm`, `DisarmUndo` e `AddMixerChannel`: l'undo si fa solo dal
   pulsante della striscia o dalla riga `undo` della tastiera.
-- Persistenza/progetto: `SaveTimingSettings` (`:974`, chiavi per pista, **senza
-  `Bpm`**), `LoadTimingSettings` (`:1045`), `ExportProject` (`:4589`), `ImportProject`
-  (`:5084`) - li' `mute` del `project.json` viene ancora letto e rimesso in
+- Persistenza/progetto: `SaveTimingSettings` (`:1006`, chiavi per pista, **senza
+  `Bpm`**), `LoadTimingSettings` (`:1077`), `ExportProject` (`:4643`), `ImportProject`
+  (`:5138`) - li' `mute` del `project.json` viene ancora letto e rimesso in
   `ch.mute`, che e' l'unico modo in cui il valore puo arrivare adesso (la
-  striscia non ha il pulsante), e le strisce ricostruite sono sempre otto.
-- Opzioni/Splash: `ApplyOptionsFromDialog` (`:2761`), `OpenOptions` (`:2823`),
-  `KeyNameFor` (`:5983`), `PaintSplashKeys` (`:5997`, tre righe: `rotondo`,
-  `stop`, `undo`; `rowShift[3] = {0, 5, 8}` `:6001`), `SplashNeededHeight`
-  (`:6060`), `PaintSplash` (`:6077`), `SplashProc` (`:6128`, `WM_SIZE` rimette
-  `OK` sul rect del client), `ShowSplash` (`:6171`, si allarga da sola),
-  `MainProc` (`:6215`, `WM_CREATE` `:6284` **senza** `Aggiungi canale` ne'
-  selettore `UNDO`, `WM_TIMER` di lampeggiata `:6327`), `WinMain` (rettolo
-  `WindowHeightFor(kMaxMixerChannels)` e `BuildMixerChannels()` `:6544` prima di
+  striscia non ha il pulsante), e le strisce ricostruite sono sempre otto. Il
+  `project.json` non salva la fase: i frame muti davanti restano dentro il FLAC, per
+  questo un progetto della 0.3.7 importato adesso porta la sua presa alla pressione.
+- Opzioni/Splash: `ApplyOptionsFromDialog` (`:2804`), `OpenOptions` (`:2866`),
+  `KeyNameFor` (`:6037`), `PaintSplashKeys` (`:6051`, tre righe: `rotondo`,
+  `stop`, `undo`; `rowShift[3] = {0, 5, 8}` `:6055`), `SplashNeededHeight`
+  (`:6114`), `PaintSplash` (`:6131`), `SplashProc` (`:6182`, `WM_SIZE` rimette
+  `OK` sul rect del client), `ShowSplash` (`:6225`, si allarga da sola),
+  `MainProc` (`:6269`, `WM_CREATE` `:6338` **senza** `Aggiungi canale` ne'
+  selettore `UNDO`, `WM_TIMER` di lampeggiata `:6382`), `WinMain` (rettolo
+  `WindowHeightFor(kMaxMixerChannels)` e `BuildMixerChannels()` `:6598` prima di
   `ShowWindow`).
 
 ## Test
@@ -614,9 +679,9 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 - **Harness headless**: `tests/timing-test.cpp` (include `../src/main.cpp` con
   `#define WinMain ...`, driver finto, guida `OnBufferSwitch`). Eseguirlo con
   `powershell -NoProfile -ExecutionPolicy Bypass -File tests/run-timing-test.ps1`
-  (compila con il g++ portatile in `work/tools`, poi lancia). **325 controlli
-  verdi** (`TUTTI I TEST PASSATI`, 0 falliti) sull'albero corrente, 279 fino alla
-  0.3.6. Copre: griglia dal primo
+  (compila con il g++ portatile in `work/tools`, poi lancia). **358 controlli
+  verdi** (`TUTTI I TEST PASSATI`, 0 falliti) sull'albero corrente, 325 sulla 0.3.7
+  e 279 fino alla 0.3.6. Copre: griglia dal primo
   take, cap sui successivi, `FINE REC` anticipato, `FREE`, misure per canale,
   quantize su misura/battuta, count-in REC e PLAY, TAP/tempo, cambio rate,
   undo multilivello, "una lunghezza fissa e un'impostazione, non una
@@ -677,9 +742,22 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   misure del canale nel calcolo, `TAP` che ha precedenza solo su una sessione
   ancora senza tempo, i BPM fuori 40-250 rifiutati e la casella svuotata che
   ridà la griglia di prima.
+  Dalla 0.3.8 c'e la **sezione 49** `il buffer di ogni pista inizia con la misura,
+  non col tasto` (28 controlli), che e' il suo caso raccontato: una misura di
+  batteria, `REC` premuto meta' misura e 1000 frame di basso, `FINE REC`. Misura
+  `recordPos` a 4801 (il tratto scorso resta muto davanti), `Data(1)[4800]` = nota e
+  `Data(1)[0]` = 0, `playPos` a 5800 alla chiusura, un `Tap` di una misura col basso
+  che rientra esattamente sul `3` e ci resta dopo `[TUTTI STOP]` + `[TUTTI AVVIA]`;
+  piu la presa sul confine (nessun silenzio), la pista `loopSync` OFF che registra
+  dalla pressione, la chiusura automatica sulla griglia e la griglia da due misure
+  che non perde la nota. **Sull'albero prima della correzione questa sezione dava 10
+  `FAIL`**; due prove in negativo hanno verificato che le guardie servano: con la
+  guardia sull'arrotondamento disattivata i fallimenti sono 2 ("la nota e' ancora al
+  suo posto", "la fine della nota non e' tagliata dal beat"), riempiendo di silenzio
+  tutto il range arrotondato invece del solo tratto oltre `len` diventano 7.
 - **Prova "le opzioni non fanno piu cadere l'app"**: `powershell -File
   tests/options-alive-probe.ps1` -> `alive after start: True`,
-  `title: CindyLooper 0.3.7`, `alive after options: True` (rieseguita su questa
+  `title: CindyLooper 0.3.8`, `alive after options: True` (rieseguita su questa
   build).
 - **Prova del timing dalla UI**: `powershell -File tests/tempo-ui.ps1` — **199
   esiti `OK`, 0 falliti** (`==> tempo panel: tutto ok`, finestra `840x717`)
@@ -828,6 +906,30 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 - `TUTTI AVVIA/STOP` ribasa `g_posOrigin` sul frame del gruppo: dopo uno stop
   totale la battuta 1 e dove la sessione riparte, non dove partì la prima presa
   della giornata.
+- **Il campione 0 del buffer di una pista sincronizzata e l'inizio del loop, non
+  l'istante in cui e stato premuto `REC`.** `GridOffsetAt` (`:790`) sposta la
+  testa della presa dove la griglia e gia arrivata e zerozza il tratto che la
+  pista ha mancato; `gridTake` (`:418`) ricorda che la griglia c'era gia quando
+  la presa e cominciata. Senza questo una nota presa sul `3` si ritrova sul `1`
+  del proprio buffer e `TUTTI AVVIA` riporta in scena l'arrangiamento sfasato.
+- La **prima** presa di una sessione (griglia ancora vuota) resta ancorata sulla
+  pressione: e lei che stabilisce il tempo, non puo mettersi silenzio davanti.
+  La prova 49 lo verifica con `!gridTake`; estendere l'ancoraggio la accorceria
+  di una misura.
+- `loopSync` OFF significa ancoraggio **e** chiusura sulla pressione: `GridOffsetAt`
+  esce subito (`:792`) ed e la via di fuga per la pista libera, non un dettaglio
+  da uniformare al resto.
+- In `ChannelRec` (testa a `:3872`) e `EndOtherTakes` (`:3442`) la testa `head` va letta
+  **prima** di `QuantizeTakeEnd`/`ClaimLoopGrid`/`SnapToLoopLength`: dopo quelle
+  chiamate `recordPos` non e piu il campione suonato, e un `GridPlayPos` costruito
+  tardi rimanda la testa a zero lo stesso.
+- Per una presa ancorata `QuantizeTakeEnd` arrotonda **solo per eccesso**
+  (`:3769`): il `ceil` e portante, perche toglierlo fa capitare la chiusura sulla
+  misura **prima** dell'ultimo campione e il pad successivo scrive silenzio sopra
+  la nota (2 `FAIL` nella prova 49, verificato disattivando il guard).
+- `ChannelStop` continua a riportare `playPos` a 0: una pista fermata deve
+  ripartire dalla testa del loop, ed e proprio questo che rende coerente `TUTTI
+  AVVIA`. `FINE REC` e un'altra cosa perche e una decisione presa a meta frase.
 - La rampa `playFade`/`fadeStep` e di **proprieta del callback**: la UI la arma
   (livello 0 + passo `kUnity / frames + 1`) e `ChannelStop`/`ChannelClear`/
   `ResetMixer` la spengono; nel campione si usa aritmetica fissa 16.16, mai una
@@ -961,19 +1063,35 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   conta i secondi che mancano — pero' con un ASIO reale va verificato che il gesto
   sembri ancora suo. Se da fastidio, la scelta e' se tenere l'attesa anche su
   `REC END` o legarla solo a `MISURA`/`BATTUTA`.
-- Le **registrazioni** restano dove le premi (con `REC END`): se parte una presa
-  fra due battute, la frase nasce fuori tempo e nessun riavvio la rimette a
-  posto. E' il comportamento dell'unita', e la via sua e `Quantize = MISURA` o
-  `BATTUTA`, oppure `Loop sync`.
+- Le **registrazioni** nascono fuori tempo solo su una pista con `Loop sync` OFF
+  (e con `Quantize = REC END`): li la frase parte dove premi e nessun riavvio la
+  rimette a posto, perche' la pista libera e libera di proposito. Su una pista
+  syncata invece il tratto che manca davanti viene riempito di silenzio, quindi
+  la nota presa sul `3` suona sul `3`; `Quantize = MISURA`/`BATTUTA` continua a
+  decidere *quando* la presa comincia, e non va confuso con l'ancoraggio.
+- **Una presa iniziata a meta giro copre solo la parte finale del giro**: la
+  scrittura si ferma al `limit` (`:1466`, griglia o cap del `Measure`) e li la
+  pista va in `PLAY`/`OVERDUB`, percio' su una griglia da una misura chi preme
+  `REC` sul `3` ha due tempi di spazio, non quattro. E' il prezzo del silenzio
+  davanti, e il 505 non allunga il loop in nessun modo.
+- **I loop registrati fino alla 0.3.8 restano ancorati alla pressione**: il loro
+  campione 0 e l'istante del tasto, non l'inizio del giro. Non c'e' migrazione
+  perche' ne' l'ini ne `project.json` salvano la fase (export/import copiano i
+  sample verbatim), e la scelta data a lui e ri-registrare la pista o tenerla
+  `Loop sync` OFF come parte libera.
+- L'ancoraggio nuovo e la ripartenza in fase di `TUTTI AVVIA` sono provati solo
+  dall'harness senza driver: **l'ascolto con un ASIO reale lo deve fare lui**, su
+  questa macchina il driver non parte.
 
 - Il nuovo layout a due colonne e giudicato dagli screenshot automatici (finestra
   sua, `window-shot.ps1`) e non dall'uso: le proporzioni fra le due colonne
   (`kLeftWidth` 418 / `kStripLeft` 430) sono una scelta mia, e lui le deve
   vedere sul suo schermo prima che diventi la forma definitiva.
 - Con un ASIO reale manca ancora l'ascolto di: `TUTTI` dopo uno stop (le piste
-  devono rientrare tutte dal primo campione, sullo stesso frame), la rimessa in
-  coda di una pista fermata a meta misura, il riavvio di una one-shot e il
-  `Count-in PLAY` insieme al gruppo.
+  devono rientrare tutte dal primo campione, sullo stesso frame), **una presa
+  fatta a meta misura e risentita dopo un `TUTTI STOP`/`TUTTI AVVIA`** (il caso
+  della 0.3.8), la rimessa in coda di una pista fermata a meta misura, il riavvio
+  di una one-shot e il `Count-in PLAY` insieme al gruppo.
 
 - La cronologia di undo non entra in `project.json`: dopo import/export i loop
   restano ma il contatore riparte da 1.
@@ -994,11 +1112,14 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
    stop (tutte dal primo campione, sullo stesso frame). Dalla 0.3.6 aggiungere
    l'`UNDO` della striscia: premuto con prese vere, deve scalare un take alla
    volta sulla sola pista e spegnersi quando la storia finisce o mentre registra.
+   Dalla 0.3.8 aggiungere il caso suo: batteria su una misura, `REC` premuto sul
+   `3`, nota di basso, `FINE REC` (deve risuonare sul `3`, non sul `1`), poi
+   `TUTTI STOP` e `TUTTI AVVIA` due volte (l'arrangiamento deve restare composto).
 2. **Pubblicare fa parte dell'HRCR** (chiarito il 2026-12-09: "beh lo devi
-   fare. e' implicito nell'hrcr"), e la 0.3.7 e' infatti pubblicata: `main` e i
-   tag `v0.3.4` `v0.3.5` `v0.3.6` `v0.3.7` su origin, release GitHub `v0.3.7` (id
-   `477051160`) con l'asset. Il prossimo giro finisce quindi con
-   `scripts/publish-release.ps1`, non con il tag locale.
+   fare. e' implicito nell'hrcr"), e la 0.3.8 e' di questo giro: `main`, il tag
+   `v0.3.8` e la release GitHub escono con `scripts/publish-release.ps1`, non con
+   il tag locale. Id della release e hash dell'asset stanno in fondo alla sezione
+   `Test`, perche' si conoscono solo dopo la pubblicazione.
 3. **Salvare la memoria corrente** (e lo stato della guida): il numero di piste
    non e' piu' una cosa da salvare, le otto strisce ci sono sempre; resta che un
    riavvio riporta le impostazioni per pista dall'ini ma non la memoria scelta.

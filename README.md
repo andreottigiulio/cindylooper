@@ -10,6 +10,35 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 > usabili; il mixer ha ancora funzioni essenziali
 > (vedi [Limiti noti](#limiti-noti)).
 
+## Novità 0.3.8
+
+- **L'inizio del buffer è l'inizio della misura, per tutte le piste**: "una volta
+  registrata la prima traccia e stabilito il bpm le misure etc, l'inizio della prima
+  traccia deve essere linizio di tutte le altre… il buffer del secondo canale mica
+  può partire da li". Prima la presa partiva dal campione 0 nel momento in cui
+  premevi `REC`, quindi un take preso sul `3` suonava il suo `3` come se fosse l'`1`: tre
+  piste registrate in momenti diversi, e `[TUTTI AVVIA]` le rimetteva tutte sfasate
+  perché ognuna ripartiva dalla propria origine. Ora il callback scrive dove sta la
+  griglia e lascia muto il tratto già scorso, quindi l'indice 0 di ogni pista
+  sincronizzata è il capo del loop e l'arrangiamento sopravvive a `STOP`/`AVVIA`.
+- **`FINE REC` non riporta più la testa all'1**: una pista chiusa a metà misura
+  riprende da dove sta la mano. Il salto al primo campione era la seconda metà del
+  difetto: la nota appena sentita sul `3` veniva risuonata sul `1`.
+- **Una presa dentro una griglia più lunga di una misura non viene tagliata**:
+  l'arrotondamento del confine può salire ma non scendere, perché il riempimento di
+  silenzio successivo cancellava la frase finita dopo l'ultimo confine di battuta.
+- **Il `Loop sync` resta l'interruttore**: una pista con la sincronia spenta
+  registra da dove premi, che è esattamente ciò che "non sincronizzata" significa
+  sull'RC-505; la prima presa della sessione continua a fondare la griglia con il
+  suo primo campione, e il quantize a `BATTUTA`/`MISURA` porta il `REC` sul confine,
+  quindi di silenzio davanti non ce n'è bisogno.
+- **Test**: sezione 49 della prova senza interfaccia (**358 controlli**), che
+  riproduce il tuo caso — una misura di batteria, un `REC` premuto sul `3`, 1000
+  frame di basso, `FINE REC`, poi `[TUTTI STOP]` e `[TUTTI AVVIA]` — e verifica che
+  la nota stia ancora sul `3`, che la presa chiusa dalla griglia da sola tenga il
+  suo posto e che una griglia da due misure non perda la nota. La prova
+  sull'interfaccia (199 controlli) è invariata.
+
 ## Novità 0.3.7
 
 - **Metronomo classico a due toni, a scatto**: "mi aggiungi per favore un
@@ -735,6 +764,11 @@ glielo si chiede.
 - **Loop mono e di durata fissa**: il buffer è allocato alla prima registrazione per almeno
   30 secondi alla frequenza in uso; cambiare frequenza dopo non ridimensiona i
   buffer già allocati.
+- **Presa a metà loop = solo la parte finale del loop**: su una pista dove premi
+  `REC` dopo il confine la scrittura arriva fino alla fine del loop e lì si chiude
+  (o incatena l'overdub); la parte iniziale della misura si aggiunge con `OVERDUB` sul secondo
+  giro. I loop registrati con una build precedente la 0.3.8 restano ancorati alla
+  pressione di allora: importando un progetto vecchio quella fase non si recupera.
 - **Stato non persistito**: canali, volumi, master e loop vivono solo in memoria e si
   perdono alla chiusura; per conservarli si esporta il progetto.
 - **Undo multilivello ma solo in RAM**: la cronologia di ogni canale conserva i
