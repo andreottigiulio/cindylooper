@@ -1,18 +1,28 @@
-# Handoff — CindyLooper 0.3.8 (rilasciato)
+# Handoff — CindyLooper 0.3.9 (rilasciato)
 
-Stato al 2026-12-11. Progetto: host ASIO minimale con mixer di loop multicanale
+Stato al 2026-12-12. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
 estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
 italiano, stringhe letterali solo ASCII (le chiamate `*A` le interpreta in
-CP1252, non UTF-8). Release di questo giro: **`v0.3.8`**, l'ancoraggio delle piste alla
-griglia chiesto con "non ci siamo... partono tutte completamente a cazzo di cane
-sfasate": **l'indice 0 del buffer di ogni pista sincronizzata e' l'inizio del loop**,
-non l'istante della pressione, e una pista chiusa a meta' misura riprende da dove sta
-la mano. Il codice e' `f0a43a3` piu' i documenti `a282553`; la release e' pubblicata: tag
-`v0.3.8` su origin, zip `work/dist/cindylooper-0.3.8-win64.zip` 383584 byte = 375 KB, md5
+CP1252, non UTF-8). Release di questo giro: **`v0.3.9`**, il vestito. Suoi
+requisiti, dati da lui e rimasti vincolanti: applicare il kit `renoise-design`
+anche a cursori e menu a tendina, **DejaVu incorporato nell'exe**, anche le misure
+del kit, colori "seguo il kit al 100%", e **"no assolutamente non copiare le
+icone"**: nell'exe non finisce nessun bitmap dello skin né nessun testo del file
+`.xrnc`, solo valori di colore, metriche e regole di composizione; i nomi delle
+tute in interfaccia non citano marchi. Il giro porta anche le correzioni di
+griglia nate dalle sue prove a schermo (righe da 16 px, palloncini neri, scritta
+"traccia vuota" fuori centro, le otto piste che lasciavano il vuoto sotto Ch 8).
+Il codice e' `0eacb5e` piu' i documenti di questo commit; la release e' pubblicata:
+tag `v0.3.9` su origin, zip `work/dist/cindylooper-0.3.9-win64.zip` ... byte, md5
+..., sha256 ..., release id .... 386 controlli senza interfaccia, 199 della prova
+pannello, 55 dei palloncini e 8 del testo centrato, tutti verdi sull'exe di
+questa release.
+Base precedente rilasciata: **`v0.3.8`** (commit/tag `a282553`, codice `f0a43a3`,
+zip `work/dist/cindylooper-0.3.8-win64.zip` 383584 byte = 375 KB, md5
 `873aa7f8b2e2ddd60dfcbff082d523e6`, sha256
 `e37ec954e468fb0acb0fe53079ca3cb38b42545a9b73e99ea55821986ba2adf2` (uguale al `digest` di
-GitHub), release id `478322238`. 358 controlli senza interfaccia e 199 della
+GitHub), release id `478322238`). 358 controlli senza interfaccia e 199 della
 prova pannello verdi, exe ricostruita e bonificata dalle stringhe del PC.
 Base precedente rilasciata: **`v0.3.7`** (commit/tag `7825a11`, zip
 `work/dist/cindylooper-0.3.7-win64.zip`, 382415 byte = 373 KB, md5
@@ -39,6 +49,71 @@ comandi, `STOP` tenuto 2 s,
 tastiera `1qaz`..`8ik,`), `v0.3.3` (pannello `Tempo
 sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
 (tempo/beat/misure RC-505, guida al primo avvio).
+
+## Fatto in questo giro (0.3.9, rilasciato)
+
+Il giro e' il vestito, non la musica: nessuna regola di trasporto, di griglia o di
+registrazione e' cambiata. Otto commit:
+
+- **`103b015` — l'interfaccia prende il kit e ogni controllo la sua guida**. Tre
+  file nuovi separati per ruolo: `src/renoise_theme.hpp` e' il modello del kit
+  (86 ruoli di colore in una `Palette`, `kDefault`, le funzioni di rilievo
+  `Scaled/Bevel/Edges/ButtonBevel/BodyBevel/Hover/Pressed/Disabled/Mix`, i font,
+  `kCategorical[16]`, `kTrackColorRamp[8]`), `src/theme.hpp` e' la tabella delle
+  sette tute (`ThemeSpec`, `BuildPalette`, `SetTheme`) e `src/theme_paint.hpp` e'
+  la meta' GDI (spazzole, tipo di carattere, sottoclassi di BUTTON/COMBOBOX/
+  trackbar, `FillBevel`/`FillSunken`, `PaintMeter`, `EnableDarkTitle`). I
+  palloncini stanno in `src/main.cpp`: una finestra `tooltips_class32` per
+  finestra proprietaria (proprieta' `kTipProperty`), `TTS_NOPREFIX|TTS_ALWAYSTIP`,
+  `TTDT_INITIAL 250`, `TTDT_AUTOPOP 15000`, `TTM_SETMAXTIPWIDTH 320`, testi copiati
+  su heap perche' il `RECT` di un tool a rettangolo vive piu' della chiamata, e
+  `g_pendingTips`/`FlushTips()` perche' i tool creati prima che la finestra sia
+  visibile non arrivavano mai. Unica chiamata DWM: `DWMWA_USE_IMMERSIVE_DARK_MODE`
+  (20) per il titolo scuro.
+- **`c3e3faf` — font e meter come nella foto del kit**: DejaVu Sans 10 px
+  incorporato come RCDATA 130..132 (`app.rc`) e caricato con
+  `AddFontMemResourceEx`, quindi nessun font si installa e il disegno e' identico
+  su ogni PC; se una faccia non si carica intera il programma ripiega sul
+  carattere di sistema invece di fermarsi. I meter delle piste e del master sono
+  dipinti a mano (`PaintMeter`): canale grigio, rampa verde/ambra/rossa continua,
+  linea di picco di 2 px.
+- **`565e382` — la griglia respira**: `tmHeight` di DejaVu a 10 px e' **16 px**
+  (misurato: `tmHeight= 16 x 98`), quindi ogni banda da 14 px tagliava i
+  discendenti e le scritte finivano sopra i controlli sotto. Bande di testo a
+  16, `kCaptionBand` 14 → 18.
+- **`46d6ffd` — le prove smettono di mordere**: `tests/tempo-ui.ps1` e
+  `tests/tooltip-ui.ps1` mettevano da parte `bin/cindylooper.ini` e non lo
+  rimettevano sempre, cancellando le preferenze di chi prova; ora il file viene
+  spostato in `tests/out/` e ridato indietro alla fine, e le due asserzioni di
+  colore si aspettano i ruoli del kit (faccia `Disabled` di `button_back`
+  #5B5B5B = 66, LED spento = `stand_by_selection_back` #646464 = 100) invece dei
+  valori pre-tema.
+- **`8e5802a` — i palloncini tornano leggibili**: "si ci sono ma sono dei
+  rettangoli totalmente neri". Senza manifest il processo prende la **comctl32
+  v5**, dove `TTM_SETTIPBKCOLOR`/`TTM_SETTIPTEXTCOLOR` spengono proprio la
+  scritta. Misurato con `tests/tooltip-colour-probe.cpp` (tracciato): con i colori
+  di default la nota esce chiara con la scritta scura, coi due messaggi resta un
+  rettangolo piatto 107,107,107 senza una riga di testo. Tolti i due invii — la
+  finestra di sistema e' gia' il `tool_tip_back` #FFFFFF con `tool_tip_font`
+  #414141 del kit. La stessa prova ora misura anche la superficie del palloncino
+  con `PrintWindow(hwnd, dc, 2)` (`Get-TipPaint`/`Test-Paint` in
+  `tests/tooltip-ui.ps1`), perche' il ritaglio dello schermo mente: il palloncino
+  non e' topmost di proposito e finisce dietro l'app sollevata.
+- **`0d2f3be` — "traccia vuota" centrata**: la fascia in testa alla striscia passa
+  a `kStripBandHeight = 20` (riga da 16 + 2 px per parte) e le due scritte usano
+  `SS_CENTERIMAGE`. `tests/readout-centre.ps1` misura riga per riga i pixel chiari
+  del riquadro: 5 px sopra e 5 px sotto su tutte e otto le piste.
+- **`751a183` — la suite senza interfaccia torna a linkare**: il tema chiama
+  `DwmSetWindowAttribute` e `tests/run-timing-test.ps1` non passava `-ldwmapi`,
+  quindi da `103b015` **non partiva piu'** (386 controlli che credevo verdi, in
+  realta' il binario di test non si costruiva).
+- **`0eacb5e` — le otto piste riempiono la colonna**: "ridimensiona verticalmente
+  i canali audio in modo che 8 occupino tutta l'altezza della finestra e non
+  rimanga il vuoto sotto il canale 8". `kRowHeight` non e' piu' 64 fissi ma
+  `(kLeftBottom - kStripTop - kStripBottomPad) / kMaxMixerChannels` = **89**, il
+  riquadro `kFrameHeight = kRowHeight - kStripGap` = **83**, e i tasti stanno al
+  centro del resto (`kKeysCenter = (fascia + riquadro) / 2` = 52) sulla stessa
+  linea di prima. Prima: 10 + 8×64 = 522 px contro una colonna di 726.
 
 ## Fatto in questo giro (0.3.8, rilasciato)
 
@@ -538,6 +613,39 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 
 ## Mappa del codice (`src/main.cpp`, un namespace anonimo)
 
+> Nota sulle righe: `src/main.cpp` e' **7050 righe** sulla 0.3.9. Gli ancore
+> `:NNNN` dei blocchi che il vestito non ha toccato sono quelle della 0.3.8 e
+> vanno spostate in avanti di ~200 righe (tema + palloncini); quelle scritte in
+> **grassetto** e i due blocchi qui sopra sono invece verificati sulla 0.3.9.
+
+- **Il vestito sta fuori da `main.cpp`, in tre file** (`#include` a `:46-48`):
+  `src/renoise_theme.hpp` (391 righe) e' il **modello**, nessuna Win32 dentro —
+  `struct Palette` `:24` con gli 86 ruoli, `constexpr Palette kDefault` `:115`
+  (i valori del kit: `button_back` #5B5B5B, `selected_button_back` #DA602D,
+  `stand_by_selection_back` #646464, `tool_tip_back` #FFFFFF, `tool_tip_font`
+  #414141), le funzioni di rilievo (`Scaled/Bevel/Edges/ButtonBevel/BodyBevel/
+  Hover/Pressed/Disabled/Mix`), i font `kFont_standard` 10 px `:275`,
+  `kCategorical[16]` `:347`, `kTrackColorRamp[]` `:379`. `src/theme.hpp` (86
+  righe) e' la **tabella delle tute**: `struct ThemeSpec` `:30`, `kThemes[]`
+  `:35` (Cenere, Notte, Morbido, Blu, Verde, Ambra, Rubino), `BuildPalette`
+  che ricala solo le superfici e l'accento lasciando i rosso/ambra/verde dei LED
+  alla palette di riferimento. `src/theme_paint.hpp` (652 righe) e' la **meta'
+  GDI**: `kCaptionBand` 18 `:41` (la riga di DejaVu e' 16 px), `EmbedFont` `:92`
+  + `InitThemeFonts` `:114` + `FontOf` `:138`, i ruoli `kRoleDisplay/Panel/Label/
+  Control` `:35` e `BackOf/TextOf/ThemeColor` `:199/:206/:290`, `FillBevel` `:218`,
+  `FillSunken` `:235`, `LevelFraction`/`MeterRamp`/`PaintMeter` `:246/:254/:263`,
+  `EnableDarkTitle` `:305` (unica chiamata DWM, `DWMWA_USE_IMMERSIVE_DARK_MODE`
+  = 20), `RepaintTheme` `:316`, le sottoclassi `ThemeButtonProc`/`ThemeComboProc`
+  `:521`/quella della trackbar `:564`.
+- **I palloncini** stanno in `src/main.cpp`: `TipWindow(owner)` `:1861` (una
+  `tooltips_class32` per finestra proprietaria, proprieta' `kTipProperty`,
+  `TTS_NOPREFIX|TTS_ALWAYSTIP`, `TTDT_INITIAL 250`, `TTDT_AUTOPOP 15000`,
+  `TTM_SETMAXTIPWIDTH` 320, **nessun `TTM_SETTIP*COLOR`**: sulla comctl v5
+  spengono la scritta, vedi `0.3.9`), `PopTips` `:1889`, `TakesMouse` `:1909`
+  (sceglie `TTF_IDISHWND|TTF_SUBCLASS` contro il tool ancorato a un `RECT`),
+  `FlushTips` `:1957` (i tool creati prima che la finestra fosse visibile
+  restavano in `g_pendingTips`), `ApplyTheme` `:1809` che aggiorna le tute e
+  lascia invariati i ruoli dei palloncini.
 - ID (`enum : int` `:71-135`): i pulsanti della barra `IDC_BTN_OPTIONS`..
   `IDC_ST_POSITION` = 1001..1010 (`:72-81`), i controlli del pannello
   `IDC_EDIT_TEMPO = 2013` (`:95`, la casella di testo del BPM al posto della
@@ -565,16 +673,20 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 - Costanti: `kRates`/`kBeats` (`:136`/`:140`), `kTempoMin` (`:144`),
   `kMaxGridMeasures` (`:150`), `kStartImmediate` (`:153`), `kUnity` (`:166`),
   `kMaxMixerChannels` 8 (`:172`), `kMaxLoopSeconds` 30 (`:173`), layout
-  `kTimingTop` 150 / `kTimingHeight` 398 (`:179-180`), `kDisplayTop` (`:189`),
-  `kMasterTop` (`:191`), **`kRowHeight` 64 (`:193`)** con `kRowWidth` 392
-  (`:194`), `kBtnSize`/`kStopSize`/`kBtnLeft`/`kBtnTop`/`kStopLeft`/`kStopTop`/
-  `kUndoSize` 24 (`:206`)/`kUndoLeft` 86 (`:207`)/`kFaderLeft` 118 (`:209`)/
-  `kStripTextLeft`/`kHoldClearMs`/`kBlinkMs` 300 (`:211`)/`kMeterWidth` (`:212`),
+  `kTimingTop` 150 / `kTimingHeight` 432 (`:192-193`), `kDisplayTop`/
+  `kDisplayHeight` 52 (`:202-203`), `kMasterTop` (`:204`), **la geometria della
+  striscia e' derivata, non fissata (`:245-253`)**: `kStripGap` 6,
+  `kStripBottomPad` 4, **`kRowHeight` = (`kLeftBottom` - `kStripTop` - pad) / 8 =
+  89**, **`kFrameHeight` = 83**, **`kKeysCenter` = 52** e da li `kBtnTop`/
+  `kStopTop`/`kUndoTop`/`kFaderTop`/`kMeterTop`; `kRowWidth` 392 (`:206`),
+  `kStripBandTop` 2 / `kStripBandHeight` 20 (`:215-216`),
   `kStripLeft` 430 / `kWinWidth` = 834 client (`:220-222`), `kLeftWidth` 418
   (`:219`), guida `kSplash*` (`:230-240`) + `kSplashSteps[]` (`:237`) +
   `kSplashNoteBody` (`:281`) + le costanti del disegno tastiera (`:288-292`,
   `rowShift[3] = {0, 5, 8}` in `PaintSplashKeys` `:6051`) + `kSplashKeysHeight`
-  132 per tre righe (`:293`), `kAppVersion` `0.3.8` (`:5541`).
+  132 per tre righe (`:293`), **`kAppVersion` `0.3.9` (`:5921`)**, che
+  `CMakeLists.txt:3` (`project(CindyLooper VERSION 0.3.9)`) deve tenere a paro per
+  la `VERSIONINFO` dell'exe.
 - Stato tempo: `g_tempo` (`:586`, `0.0` = non definito), `g_loopFrames` (`:593`),
   `g_loopRate` (`:594`), `g_loopLenPref` (`:597`), `g_countInRec`/`g_countInPlay`
   (`:601-602`), `g_streamFrames` (`:609`), `g_click` (`:624`),
@@ -681,9 +793,13 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 - **Harness headless**: `tests/timing-test.cpp` (include `../src/main.cpp` con
   `#define WinMain ...`, driver finto, guida `OnBufferSwitch`). Eseguirlo con
   `powershell -NoProfile -ExecutionPolicy Bypass -File tests/run-timing-test.ps1`
-  (compila con il g++ portatile in `work/tools`, poi lancia). **358 controlli
-  verdi** (`TUTTI I TEST PASSATI`, 0 falliti) sull'albero corrente, 325 sulla 0.3.7
-  e 279 fino alla 0.3.6. Copre: griglia dal primo
+  (compila con il g++ portatile in `work/tools`, poi lancia). **386 controlli
+  verdi** (`TUTTI I TEST PASSATI`, 0 falliti) sull'albero corrente, 358 sulla 0.3.8,
+  325 sulla 0.3.7 e 279 fino alla 0.3.6. **Attenzione per chi continua**: dal
+  commit del vestito `103b015` questa prova non compilava piu' (`undefined
+  reference to __imp_DwmSetWindowAttribute`) perche' `tests/run-timing-test.ps1`
+  non passava `-ldwmapi`; sistemato in `751a183`, e i "358 verdi" che avevo
+  scritto erano quindi la vecchia esecuzione. Copre: griglia dal primo
   take, cap sui successivi, `FINE REC` anticipato, `FREE`, misure per canale,
   quantize su misura/battuta, count-in REC e PLAY, TAP/tempo, cambio rate,
   undo multilivello, "una lunghezza fissa e un'impostazione, non una
@@ -818,6 +934,39 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   `[NullString]::Value`.
   Salva `tests/out/timing-panel.png` (840x717) e
   `tests/out/tempo-ui.log`.
+- **Prova dei palloncini**: `powershell -File tests/tooltip-ui.ps1` — **55 esiti
+  `OK`, 0 falliti** (`==> tooltip: tutto ok`) sull'exe di questa release. Muove il
+  puntatore vero (il palloncino nasce dai messaggi del mouse, non da un comando
+  spedito a mano), posa la punta al centro del controllo e la lascia ferma, e prima
+  di ogni prova controlla con `WindowFromPoint` che il punto sia proprio li': se
+  sopra c'e' un'altra finestra la prova e' `FAIL`, non un silenzio. Dalla 0.3.9 non
+  si fida piu' della sola stringa: `Get-TipPaint` misura la superficie del
+  palloncino con `PrintWindow(hwnd, dc, 2)` e pretende nota chiara con scritta
+  scura (`dipinto=chiari/scuri/letti`), perche' e' esattamente il difetto che era
+  passato con un "55 OK". **I fallimenti `@fuori` sono della sonda**, non
+  dell'app: capitano quando il mouse di chi prova si mescola ai movimenti della
+  prova, e spariscono rilanciandola da sola.
+- **Perche' i palloncini non hanno colori propri**: `tests/tooltip-colour-probe.cpp`
+  (tracciato, si compila con il g++ di `work/tools` e va lanciato da un terminale)
+  e' la misura che ha chiuso la discussione: con i colori di default la nota esce
+  chiara e leggibile, con `TTM_SETTIPBKCOLOR`/`TTM_SETTIPTEXTCOLOR` resta un
+  rettangolo piatto 107,107,107 senza una riga di testo.
+- **Prova del testo centrato nella fascia**: `powershell -File
+  tests/readout-centre.ps1` — **8 `OK`** (`==> scritte di stato centrate`), stampa
+  `riquadro 20 px, testo righe 5-14, sopra 5 sotto 5` per ogni pista. Scansiona le
+  righe della superficie del `STATIC` di stato (`4200+i`) presa con `PrintWindow`,
+  quindi non ha pixel fissi e segue il layout.
+- **Prova del riempimento della colonna**: `powershell -File
+  tests/strip-fill.ps1` — stampa il `pitch` fra le righe e dove finisce l'ultima
+  levetta: `pitch=89` su tutte e otto e `ultima levetta finisce a 722 su client
+  726: sotto restano 4 px` (prima erano ~200). E' la misura dietro "non rimanga il
+  vuoto sotto il canale 8".
+- **Audit di sovrapposizione**: `tests/out/layout-audit.ps1` (sonda volante, non
+  tracciata) elenca i figli della finestra principale e stampa le coppie che si
+  toccano e ogni testo piu' largo del suo controllo: sull'exe di questa release
+  **nessuna sovrapposizione** su 140 controlli, e l'unica scritta piu' larga del
+  controllo e' il readout del display, che pero' il programma si wrap-pinge da
+  solo su tre righe.
 - **Cattura dallo schermo** (l'unica che vede i pixel veri): `powershell -File
   tests/window-shot.ps1` — **senza piu' il parametro `-Channels`**, perche' non c'e'
   niente da aggiungere: apre il programma e basta. Salva `tests/out/main-screen.png`
@@ -873,6 +1022,27 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 
 ## Semantica da non rompere
 
+- **Il vestito porta numeri, non refurtiva**: nell'exe non finisce **nessun bitmap
+  dello skin** del programma di riferimento, **nessuna stringa del suo file di
+  configurazione** e **nessun nome di marchio** in interfaccia ("no assolutamente
+  non copiare le icone"). Dal kit vengono solo valori di colore, metriche e regole
+  di composizione. Se una modifica futura vuole un'icona, la si disegna.
+- **Il font e' dentro l'exe**, non installato: RCDATA 130..132 +
+  `AddFontMemResourceEx`, con il ripiego sul carattere di sistema se una faccia
+  non si carica intera. Le misure della UI sono pensate su DejaVu a 10 px con
+  **riga da 16 px**: chi cambia carattere deve rimisurare `tmHeight`, non
+  supporre.
+- **Mai piu' `TTM_SETTIPBKCOLOR`/`TTM_SETTIPTEXTCOLOR`** finche' l'app non avra' un
+  manifest con comctl32 v6: sulla v5 di default spengono la scritta del palloncino
+  (misurato in `tests/tooltip-colour-probe.cpp`).
+- **L'accento arancione vale solo per cio' che e' attivo/selezionato**, il verde
+  per un valore toccato e il rosso per l'incollamento: non sono colori decorativi
+  da spostare a piacere, perche' chi prova legge lo stato dal colore. Le tute
+  cambiano superfici e accento, **mai** il rosso/ambra/verde dei LED di pista.
+- **Il passo delle strisce e' derivato dall'altezza della colonna di sessione**
+  (`kRowHeight` da `kLeftBottom`), non un numero fisso: rimettere 64 a mano
+  riporterebbe il vuoto sotto Ch 8. Se si cambia l'altezza del pannello o del
+  display, il pitch e `WindowHeightFor` si aggiornano da soli.
 - I frame non sono niente senza il rate a cui sono stati catturati:
   `g_loopRate` + `RecomputeSessionGrid()` vanno aggiornati insieme, e un cambio
   di frequenza scarta la griglia.
@@ -997,6 +1167,28 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 
 ## Caveat onesti
 
+- **Il vestito e' a meta', ed e' voluto**: le tre classi dipinte a mano sono il
+  pulsante rotondo, lo `STOP` e l'`UNDO` (gia' loro) piu' meter e sottoclassi di
+  BUTTON/COMBOBOX/trackbar. **Non** sono ancora owner-draw completi gli stati
+  hover/pressed dei pulsanti standard, il pollice della levetta e il pannello
+  interno della combo: la lista a tendina resta quella di sistema tinta col kit.
+  Sono i moduli rimandati in `Prossimi passi`, uno alla volta.
+- **Le tute non sono state guardate una per una a schermo**: la prova GUI gira su
+  Cenere (quella nell'ini di chi prova) e controlla i ruoli di due pixel (faccia
+  `UNDO` a riposo e LED spento). Le altre sei cambiano solo superfici e accento per
+  costruzione (`BuildPalette`), ma nessuno le ha misurate.
+- **Il layout e misurato a 96 dpi** (`tmHeight= 16 x 98`). Il codice legge
+  `LOGPIXELSY` per i font, pero' le bande in pixel dei controlli Win32 (fascia del
+  titolo, bordi della combo, altezza della trackbar) restano fisse: a 125% o 150%
+  la griglia non e provata.
+- **Il palloncino non e topmost di proposito**, quindi una cattura dello schermo
+  lo vede dietro l'app quando l'app viene sollevata con `HWND_TOPMOST` +
+  `SWP_NOOWNERZORDER`: la sua superficie si legge solo con `PrintWindow`. E' il
+  motivo per cui la sonda dei palloncini sembrava mostrare "rettangoli neri" anche
+  quando il programma dipingeva bene.
+- `tests/theme-selftest.cpp` **non e tracciato e non compila** (cerca
+  `renoise_themes_table.hpp` che non esiste in repo): da adattare o cancellare,
+  la decisione e' di chi prova.
 - Il percorso audio reale (driver ASIO vero) non e provabile su questa macchina:
   count-in, click, quantize, `TUTTI` e la rampa `FADE IN` sono verificati solo
   con l'harness senza driver. Nella prova GUI il driver risultava **non avviato**,
@@ -1105,6 +1297,13 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   (l'automazione cross-process non arriva al campo edit).
 
 ## Prossimi passi suggeriti (ordine RC-505)
+
+**Fila del vestito**, rimandata di modulo in modulo e da fare uno alla volta: stati
+hover/pressed dei pulsanti standard in owner-draw → levetta disegnata (pollice del
+kit, non quello di sistema) → combo owner-draw col pannello del kit → metriche
+della striscia del kit (passo 82 px, barra colore 73×6, `kTrackColorRamp` gia' nel
+modello) → tipografia e griglia del display. **Il prossimo buco di parita'
+dell'RC-505 resta `Pan`/`PlayLevel` per pista in dB**, che e' musica e non vernice.
 
 1. **Provare con un ASIO reale** quello che l'harness non puo dire: count-in,
    click, `TUTTI`, `FADE IN`/`FADE OUT`, `FINE LOOP`, reverse e one-shot

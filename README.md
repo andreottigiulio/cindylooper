@@ -10,6 +10,59 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 > usabili; il mixer ha ancora funzioni essenziali
 > (vedi [Limiti noti](#limiti-noti)).
 
+## Novità 0.3.9
+
+- **L'interfaccia è vestita col kit**: palette di ruoli di colore (non colori
+  sparsi), il modello del tasto in rilievo, le scale di carattere e le misure di
+  griglia del kit vengono applicate a finestre, pulsanti, caselle, menu a tendina
+  e cursori. Il carattere è **DejaVu incorporato nell'exe** (RCDATA 130..132,
+  caricato con `AddFontMemResourceEx`): non si installa nulla e il disegno è lo
+  stesso su ogni macchina; se una faccia mancasse il programma ripiega sul
+  carattere di sistema invece di crashare. Sette "tute" — Cenere, Notte, Morbido,
+  Blu, Verde, Ambra, Rubino — si scelgono in **Opzioni audio → Tema
+  dell'interfaccia** e restano salvate nell'ini. Nell'exe non c'è **nessun bitmap
+  dello skin né nessuna stringa del file di configurazione del programma di
+  riferimento**: solo valori di colore, misure e regole di composizione, e i nomi
+  dei temi non citano marchi di terzi.
+- **Ogni controllo ha il suo palloncino di aiuto**: colonna di sessione, pannello
+  tempo, strisce delle piste, master, guida del primo avvio e finestra Opzioni.
+  Il palloncino nasce dal mouse fermo come su Windows 95 (250 ms di attesa, 15 s
+  di permanenza, 320 px di larghezza), non è messo sopra a tutto di proposito, e
+  la sonda `tests/tooltip-ui.ps1` lo prova muovendo il puntatore vero e
+  verificando prima che il controllo sia davvero sotto la punta.
+- **I palloncini si leggono di nuovo**: "si ci sono ma sono dei rettangoli
+  totalmente neri". Senza manifest il processo prende la comctl32 v5, dove
+  `TTM_SETTIPBKCOLOR`/`TTM_SETTIPTEXTCOLOR` spengono la scritta insieme al colore
+  proprio; i due messaggi sono stati tolti e la misura è conservata in
+  `tests/tooltip-colour-probe.cpp`, che con i colori di default esce chiaro con
+  la scritta scura e con quelli propri resta un rettangolo piatto senza testo.
+- **Le righe di testo occupano 16 px**: "rivedi un po le dimensioni delle scritte
+  e dei bottoni che tutti i controlli sono sovrapposti". DejaVu a 10 px rende
+  `tmHeight = 16`, misurato; le bande da 14 px (etichette, titoli dei gruppi,
+  fascia della finestra) sono state allargate alla riga reale, e il display in
+  basso ha una fascia sua: la scritta non tocca più i controlli sotto.
+- **"Traccia vuota" è centrata nel suo riquadro**: "guarda la scritta 'traccia
+  vuota' come è troppo in basso rispetto al rettangolo che la contiene... allora
+  ingrandisci il rettangolo no?". La fascia in testa a ogni striscia è ora 20 px
+  (riga + due pixel per parte) e le due scritte ci stanno al centro; la misura
+  riga per riga dà 5 px sopra e 5 px sotto su tutte e otto le piste
+  (`tests/readout-centre.ps1`).
+- **Le otto piste riempiono la colonna del mixer**: "ridimensiona verticalmente i
+  canali audio in modo che 8 occupino tutta l'altezza della finestra e non rimanga
+  il vuoto sotto il canale 8". Il passo di una striscia non è più 64 px fissi ma
+  l'altezza della colonna di sessione divisa per otto (89 px), e il riquadro cresce
+  con essa (83 px): la fascia del nome resta attaccata in alto, tasti e levetta si
+  centrano nel resto. Prima le otto strisce finivano a 522 px su 726, con due
+  centimetri di vuoto sotto Ch 8.
+- **Test**: la prova sull'interfaccia tempo/transport resta a **199 controlli**,
+  quella dei palloncini è a **55** e ora misura anche la superficie del palloncino
+  (chiaro con la scritta scura) invece di fidarsi della sola stringa; è nuova
+  `tests/readout-centre.ps1` (**8 controlli**, il testo centrato nel riquadro). La
+  suite senza interfaccia **torna a compilare** — al tema mancava il link di
+  `dwmapi`, quindi da `103b015` non partiva più — e dà **386 PASS**. Le prove non
+  cancellano più le preferenze di chi prova: mettono da parte l'ini e la ridanno
+  indietro alla fine.
+
 ## Novità 0.3.8
 
 - **L'inizio del buffer è l'inizio della misura, per tutte le piste**: "una volta
