@@ -1574,6 +1574,116 @@ int main()
   Check(std::fabs(Data(1)[13999] - 0.7f) < 1e-6f, "la fine della nota non e' tagliata dal beat");
   Check(g_mixer.ch[1].playPos.load() == 14000, "la testa continua da dove sta la mano");
 
+  // 50) [TUTTI AVVIA] riporta ogni testa al primo campione, in qualunque modo le
+  // piste si erano fermate: "quando spingo tutti play ovviamente tutti i buffer
+  // devono ripartire contemporaneamente da 0. no da dove avevo stoppato."
+  {
+    const char* names[3] = {"IMMEDIATO", "FADE OUT", "FINE LOOP"};
+    for (int sm = kStopImmediate; sm <= kStopLoopEnd; ++sm) {
+      ResetSession();
+      g_mixer.ch[0].stopMode.store(sm, std::memory_order_relaxed);
+      g_mixer.ch[1].stopMode.store(sm, std::memory_order_relaxed);
+      Record(0, mf, 0.2f);                           // one bar of drums
+      RunSilence(mf / 2);
+      ChannelRec(1);
+      LetTakeStart(1);
+      for (unsigned i = 0; i < 1000; ++i) Block(0.7f);
+      ChannelRec(1);                                 // FINE REC on the 3
+      Check(g_mixer.ch[1].playPos.load() == mf / 2 + 1000,
+            "arresto: la presa chiusa sta dove sta la mano");
+      AllStartStop();                                // [TUTTI STOP]
+      int guard = 0;
+      while ((IsPlay(0) || IsPlay(1) || PendingOf(0) >= 0 || PendingOf(1) >= 0 ||
+              g_mixer.ch[0].stopAt.load() || g_mixer.ch[1].stopAt.load()) &&
+             ++guard < 6 * static_cast<int>(mf))
+        Block(0.0f);
+      char msg[96];
+      std::snprintf(msg, sizeof(msg), "arresto %s: entrambe ferme", names[sm]);
+      Check(ModeOf(0) == static_cast<int>(LooperMode::STOPPED) &&
+                ModeOf(1) == static_cast<int>(LooperMode::STOPPED), msg);
+      std::snprintf(msg, sizeof(msg), "arresto %s: le teste sono a zero", names[sm]);
+      Check(g_mixer.ch[0].playPos.load() == 0 && g_mixer.ch[1].playPos.load() == 0, msg);
+      AllStartStop();                                // [TUTTI AVVIA]
+      LetTakeStart(0);
+      LetTakeStart(1);
+      std::snprintf(msg, sizeof(msg), "arresto %s: TUTTI AVVIA riparte da 0", names[sm]);
+      Check(g_mixer.ch[0].playPos.load() < mf / 2 &&
+                g_mixer.ch[1].playPos.load() < mf / 2 &&
+                PendingOf(0) < 0 && PendingOf(1) < 0, msg);
+      const std::vector<float> out = Tap(static_cast<int>(mf));
+      std::snprintf(msg, sizeof(msg), "arresto %s: sull'1 suona solo la batteria", names[sm]);
+      Check(std::fabs(out[0] - 0.2f) < 1e-4f, msg);
+      std::snprintf(msg, sizeof(msg), "arresto %s: il basso e' ancora sul 3", names[sm]);
+      Check(out[mf / 2] > 0.85f, msg);
+    }
+
+    // A track stopped on its own strip, then brought back by the group: the group
+    // press that finds something running stops everything, the next one starts all
+    // the phrases from their first sample. Nothing may come in mid-loop.
+    ResetSession();
+    Record(0, mf, 0.2f);
+    RunSilence(mf / 2);
+    ChannelRec(1);
+    LetTakeStart(1);
+    for (unsigned i = 0; i < 1000; ++i) Block(0.7f);
+    ChannelRec(1);
+    Check(g_mixer.ch[1].playPos.load() == mf / 2 + 1000, "pista sola: la testa e' in mezzo");
+    ChannelStop(1);
+    Check(ModeOf(1) == static_cast<int>(LooperMode::STOPPED) &&
+              g_mixer.ch[1].playPos.load() == 0 && IsPlay(0),
+          "STOP di pista ferma una pista sola");
+    AllStartStop();                                  // something plays: stops the rest
+    Check(ModeOf(0) == static_cast<int>(LooperMode::STOPPED),
+          "TUTTI con una pista ferma ferma anche l'altra");
+    AllStartStop();                                  // now everything starts
+    LetTakeStart(0);
+    LetTakeStart(1);
+    Check(g_mixer.ch[0].playPos.load() < mf / 2 && g_mixer.ch[1].playPos.load() < mf / 2,
+          "TUTTI AVVIA riporta in scena anche la pista fermata a meta, da 0");
+    {
+      const std::vector<float> out = Tap(static_cast<int>(mf));
+      Check(std::fabs(out[0] - 0.2f) < 1e-4f, "la pista ripresa da sola entra sull'1");
+      Check(out[mf / 2] > 0.85f, "e la sua nota sta ancora sul 3");
+    }
+
+    // Start Mode FADE IN and Reverse move the level or the direction, never the
+    // head: a group start still begins on the first sample of the buffer.
+    ResetSession();
+    Record(0, mf, 0.2f);
+    RunSilence(mf / 2);
+    ChannelRec(1);
+    LetTakeStart(1);
+    for (unsigned i = 0; i < 1000; ++i) Block(0.7f);
+    ChannelRec(1);
+    g_mixer.ch[0].startMode.store(kStartFadeIn, std::memory_order_relaxed);
+    g_mixer.ch[1].startMode.store(kStartFadeIn, std::memory_order_relaxed);
+    AllStartStop();
+    AllStartStop();
+    LetTakeStart(0);
+    LetTakeStart(1);
+    Check(g_mixer.ch[0].playPos.load() < mf / 2 && g_mixer.ch[1].playPos.load() < mf / 2,
+          "FADE IN di partenza non sposta la testa dal primo campione");
+    {
+      const std::vector<float> out = Tap(static_cast<int>(mf));
+      Check(out[0] < 0.2f, "la dissolvenza di partenza porta il livello da zero");
+      Check(out[mf - 1] > 0.19f, "a rampa finita la batteria e' intera");
+    }
+    ResetSession();
+    Record(0, mf, 0.2f);
+    RunSilence(mf / 2);
+    ChannelRec(1);
+    LetTakeStart(1);
+    for (unsigned i = 0; i < 1000; ++i) Block(0.7f);
+    ChannelRec(1);
+    g_mixer.ch[1].reverse.store(1, std::memory_order_relaxed);
+    AllStartStop();
+    AllStartStop();
+    LetTakeStart(0);
+    LetTakeStart(1);
+    Check(g_mixer.ch[1].playPos.load() < mf / 2,
+          "una pista invertita riparte comunque dal primo campione del buffer");
+  }
+
   std::printf("\n");
   if (g_failures == 0) std::printf("TUTTI I TEST PASSATI\n");
   else std::printf("%d FALLIMENTI\n", g_failures);
