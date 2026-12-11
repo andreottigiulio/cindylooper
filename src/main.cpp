@@ -841,6 +841,7 @@ constexpr int kNumMeterRefreshChoices =
 int  g_meterRefreshMs = 50;
 bool g_timerPeriodRaised = false;
 float g_meterDecay = 0.55f;        // per tick, recomputed from g_meterRefreshMs
+float g_meterHoldDecay = 0.91f;    // same, for the peak line
 
 struct SavedSettings {
   std::string driverName;
@@ -1213,6 +1214,9 @@ void ApplyMeterRefresh(HWND main)
     g_timerPeriodRaised = false;
   }
   g_meterDecay = std::pow(0.55f, static_cast<float>(g_meterRefreshMs) / 250.0f);
+  // The peak line is allowed two seconds to fall to a hundredth of the bar,
+  // whatever the refresh interval is.
+  g_meterHoldDecay = std::pow(0.01f, static_cast<float>(g_meterRefreshMs) / 2000.0f);
 }
 
 // Re-reads capabilities and runtime defaults from the currently loaded driver.
@@ -1947,9 +1951,15 @@ HWND AddControl(HWND parent, const char* cls, const char* text, DWORD style,
                            x, y, w, h, parent,
                            reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                            g_hInst, nullptr);
-  SendMessageA(c, WM_SETFONT, reinterpret_cast<WPARAM>(UiFont()), TRUE);
   if (role < 0) role = RoleFor(cls, text, style);
   SetPropA(c, kRoleProperty, reinterpret_cast<HANDLE>(static_cast<INT_PTR>(role)));
+  // On the reference what you read out of a box is written in the mono face, while
+  // captions and buttons stay in the sans one.
+  SendMessageA(c, WM_SETFONT,
+               reinterpret_cast<WPARAM>(role == kRoleDisplay
+                                            ? MonoFontOf(rn::kFont_monospaced.px)
+                                            : UiFont()),
+               TRUE);
   DressControl(c, cls);
   AddTip(c, tip);
   return c;
@@ -3566,32 +3576,14 @@ void LayoutMainWindow()
 }
 
 // -------------------------------------------------------------- level meters
-// Each strip shows a small segmented bar (green / yellow / red) driven by the
-// peak the callback publishes. The UI thread owns the displayed value, so the
-// attack is instant and the decay happens on the indicator timer, rescaled so
-// it fades at the same speed whatever the refresh interval is.
-constexpr int   kMeterSegments = 16;
-constexpr int   kMeterGap      = 2;
+// Each strip shows the kit's own VU, painted by PaintMeter(): a grey channel, the
+// continuous green/amber/red ramp up to the level, and a two pixel peak line. The
+// UI thread owns the displayed values, so the attack is instant and the decay
+// happens on the indicator timer, rescaled so it fades at the same speed whatever
+// the refresh interval is.
 constexpr int   kMasterMeterSlot = kMaxMixerChannels;
-float g_meterVal[kMaxMixerChannels + 1] = {};  // UI thread only; last is master
-
-// dB-scaled number of lit segments for a linear peak level.
-int MeterSegments(float v)
-{
-  if (v <= 0.0f) return 0;
-  const double db = 20.0 * std::log10(v);
-  return Clamp(static_cast<int>((db + 48.0) / 48.0 * kMeterSegments + 0.5),
-               0, kMeterSegments);
-}
-
-// The lit steps of a meter use the three tint of the kit's own VU: green up to
-// the middle, amber on the way up, the red mark at the top.
-rn::Rgb MeterColor(int seg)
-{
-  if (seg >= kMeterSegments - 2) return g_pal.vu_meter_meter_high;
-  if (seg >= kMeterSegments - 6) return g_pal.vu_meter_meter_middle;
-  return g_pal.vu_meter_meter_low;
-}
+float g_meterVal[kMaxMixerChannels + 1] = {};   // UI thread only; last is master
+float g_meterHold[kMaxMixerChannels + 1] = {};  // peak line, much slower decay
 
 LRESULT CALLBACK MeterProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -3607,18 +3599,12 @@ LRESULT CALLBACK MeterProc(HWND h, UINT m, WPARAM w, LPARAM l)
       const int id = GetDlgCtrlID(h);
       const int slot = (id == IDC_MASTER_METER) ? kMasterMeterSlot
                                                 : id - IDC_CH_METER_BASE;
-      const int lit = (slot >= 0 && slot <= kMasterMeterSlot)
-                          ? MeterSegments(g_meterVal[slot]) : 0;
-      const int segW = (rc.right - (kMeterSegments + 1) * kMeterGap) / kMeterSegments;
-
-      // The well of the meter is carved into the strip it belongs to.
-      FillSunken(dc, rc, kMeterWell);
-      for (int s = 0; s < kMeterSegments; ++s) {
-        RECT seg{ kMeterGap + s * (segW + kMeterGap), kMeterGap,
-                  0, rc.bottom - kMeterGap };
-        seg.right = seg.left + segW;
-        FillRect(dc, &seg, RBrush(lit > s ? MeterColor(s) : kMeterRest));
+      double level = 0.0, hold = 0.0;
+      if (slot >= 0 && slot <= kMasterMeterSlot) {
+        level = LevelFraction(g_meterVal[slot]);
+        hold  = LevelFraction(g_meterHold[slot]);
       }
+      PaintMeter(dc, rc, level, hold);
       EndPaint(h, &ps);
       return 0;
     }
@@ -3633,8 +3619,12 @@ void UpdateMeter(int slot, float peak, HWND wnd)
   const float cur = g_meterVal[slot];
   float next = peak > cur ? peak : cur * g_meterDecay;
   if (next < 0.001f) next = 0.0f;
-  if (next != cur) {
+  const float curHold = g_meterHold[slot];
+  float nextHold = peak > curHold ? peak : curHold * g_meterHoldDecay;
+  if (nextHold < 0.001f) nextHold = 0.0f;
+  if (next != cur || nextHold != curHold) {
     g_meterVal[slot] = next;
+    g_meterHold[slot] = nextHold;
     if (wnd) InvalidateRect(wnd, nullptr, FALSE);
   }
 }
@@ -3733,6 +3723,7 @@ void CreateChannelControls(int idx)
   g_mixer.ch[idx].undoReady = 0;
 
   g_meterVal[idx] = 0.0f;
+  g_meterHold[idx] = 0.0f;
   std::snprintf(tip, sizeof(tip), "Livello della pista %d: durante la registrazione mostra cio' che "
                     "sta entrando, in play quello che suona.", idx + 1);
   g_mixer.ch[idx].meter = AddControl(g_main, kMeterClass, "", 0,
@@ -5276,6 +5267,7 @@ void ResetMixer()
     ch.endMode.store(0, std::memory_order_relaxed);
     ch.takeVersion.store(0, std::memory_order_relaxed);
     g_meterVal[i] = 0.0f;
+    g_meterHold[i] = 0.0f;
     ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_relaxed);
     ch.gain.store(0.8f, std::memory_order_relaxed);
     ch.mute.store(0, std::memory_order_relaxed);
@@ -5301,6 +5293,7 @@ void ResetMixer()
   // A refused loop length is a note about a take that no longer exists.
   g_tempoOutOfRange.store(0, std::memory_order_relaxed);
   g_meterVal[kMasterMeterSlot] = 0.0f;
+  g_meterHold[kMasterMeterSlot] = 0.0f;
 }
 
 // Converts one packed PCM sample (8/16/24/32 bit) to float in [-1, 1).

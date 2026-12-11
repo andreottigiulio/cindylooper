@@ -1,8 +1,8 @@
 // src/theme_paint.hpp -- the Win32 half of the suit.
 //
 // Given the numbers in theme.hpp, this header paints them: cached brushes and
-// pens, the embedded typeface, the surface a control sits on, and three
-// subclasses that let the standard button, combo and trackbar keep their own
+// pens, the embedded typeface, the surface a control sits on, the VU meter, and
+// three subclasses that let the standard button, combo and trackbar keep their own
 // behaviour while wearing different colours.
 //
 // Nothing here knows about the application: no window handle, no setting file, no
@@ -20,6 +20,7 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 
+#include <cmath>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -37,11 +38,6 @@ constexpr int kRoleControl = 3;   // an interactive control, painted by itself
 constexpr const char* kHoverProperty = "CindyHover";
 constexpr int kCaptionBand = 14;  // the band of a group title, see PaintThemeGroup
 constexpr int kEdge        = rn::kChromeEdge;
-
-// The VU well is darker than the panel it is sunk into, and an unlit segment
-// sits one step above the well: the kit's meter is a dark channel, not a grey one.
-constexpr rn::Rgb kMeterWell{0x22, 0x22, 0x22};
-constexpr rn::Rgb kMeterRest{0x30, 0x30, 0x30};
 
 COLORREF Cr(rn::Rgb c) { return RGB(c.r, c.g, c.b); }
 
@@ -145,7 +141,7 @@ HFONT FontOf(int px, bool bold)
   HFONT f = CreateFontA(-MulDiv(px, g_fontDpiY, 72), 0, 0, 0,
                         bold ? FW_BOLD : FW_NORMAL, FALSE, FALSE, FALSE,
                         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                        DEFAULT_QUALITY, DEFAULT_PITCH | FF_SWISS, g_fontFamily);
+                        ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, g_fontFamily);
   if (f) g_fontCache.push_back(std::make_pair(key, f));
   return f;
 }
@@ -157,7 +153,7 @@ HFONT MonoFontOf(int px)
     if (e.first == key) return e.second;
   HFONT f = CreateFontA(-MulDiv(px, g_fontDpiY, 72), 0, 0, 0, FW_NORMAL,
                         FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                        CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, FIXED_PITCH | FF_MODERN,
+                        CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, FIXED_PITCH | FF_MODERN,
                         g_fontMonoFamily);
   if (f) g_fontCache.push_back(std::make_pair(key, f));
   return f;
@@ -207,8 +203,11 @@ rn::Rgb BackOf(HWND c, int role)
 
 rn::Rgb TextOf(int role)
 {
+  // In the reference a caption is grey and only what you read out of a box is
+  // white: the title of a panel is the brightest text on it.
   if (role == kRoleDisplay) return g_pal.value_box_font;
-  if (role == kRolePanel) return rn::text_secondary(g_pal);
+  if (role == kRolePanel) return rn::text_primary(g_pal);
+  if (role == kRoleLabel) return rn::text_secondary(g_pal);
   return rn::text_primary(g_pal);
 }
 
@@ -234,6 +233,54 @@ void FillBevel(HDC dc, const RECT& rc, rn::Rgb back, const rn::Edges& edge)
 void FillSunken(HDC dc, const RECT& rc, rn::Rgb back)
 {
   FillBevel(dc, rc, back, rn::Bevel(back, 1.0 - rn::kContrastAdj));
+}
+
+// ------------------------------------------------------------------ VU meter
+// The kit's meter is a grey channel with a continuous ramp carved inside it, not
+// a row of blocks. Measured on the reference shot: the three vu_meter_* tints sit
+// at fixed positions of the scale (low at the start, middle at 42%, high at 68%),
+// the unlit part is vu_meter_back_normal, and the peak is a 2 px vu_meter_peak
+// line. Horizontal, the way the strip and the master panel lay it out.
+inline double LevelFraction(float linearPeak)
+{
+  if (linearPeak <= 0.001f) return 0.0;
+  const double db = 20.0 * std::log10(static_cast<double>(linearPeak));
+  const double f = (db + 48.0) / 48.0;   // -48 dBFS at the start, 0 dBFS at the end
+  return f < 0.0 ? 0.0 : (f > 1.0 ? 1.0 : f);
+}
+
+inline rn::Rgb MeterRamp(double f)
+{
+  if (f <= 0.42)
+    return rn::Mix(g_pal.vu_meter_meter_low, g_pal.vu_meter_meter_middle, f / 0.42);
+  if (f <= 0.68)
+    return rn::Mix(g_pal.vu_meter_meter_middle, g_pal.vu_meter_meter_high, (f - 0.42) / 0.26);
+  return g_pal.vu_meter_meter_high;
+}
+
+inline void PaintMeter(HDC dc, const RECT& rc, double level, double hold)
+{
+  FillSunken(dc, rc, g_pal.value_box_back);
+  const RECT chan{ rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1 };
+  FillRect(dc, &chan, RBrush(g_pal.vu_meter_back_normal));
+  const RECT band{ chan.left + 1, chan.top + 2, chan.right - 1, chan.bottom - 2 };
+  const int bandW = band.right - band.left;
+  if (bandW <= 0) return;
+
+  int litW = static_cast<int>(level * bandW + 0.5);
+  if (litW > bandW) litW = bandW;
+  for (int x = 0; x < litW; ++x)
+  {
+    const RECT col{ band.left + x, band.top, band.left + x + 1, band.bottom };
+    FillRect(dc, &col, RBrush(MeterRamp((x + 0.5) / bandW)));
+  }
+  if (hold > level)
+  {
+    int px = band.left + static_cast<int>(hold * bandW);
+    if (px > band.right - 2) px = band.right - 2;
+    const RECT peak{ px, band.top, px + 2, band.bottom };
+    FillRect(dc, &peak, RBrush(g_pal.vu_meter_peak));
+  }
 }
 
 // WM_CTLCOLOR* of the three windows: one answer, so a label in the mixer, in the
@@ -324,9 +371,9 @@ void PaintThemeGroup(HWND h, HDC dc, const RECT& rc)
 
   char text[96] = {};
   if (GetWindowTextA(h, text, static_cast<int>(sizeof(text)) - 1) <= 0) return;
-  HGDIOBJ old = SelectObject(dc, ControlFont(h));
+  HGDIOBJ old = SelectObject(dc, FontOf(rn::kFont_standard.px, true));
   const int prevBk = SetBkMode(dc, TRANSPARENT);
-  SetTextColor(dc, Cr(rn::text_secondary(g_pal)));
+  SetTextColor(dc, Cr(TextOf(kRolePanel)));
   RECT cap{rc.left + 8, rc.top, rc.right - 4, rc.top + kCaptionBand};
   DrawTextA(dc, text, -1, &cap, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
   SetBkMode(dc, prevBk);

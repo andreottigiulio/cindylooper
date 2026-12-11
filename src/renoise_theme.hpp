@@ -243,6 +243,14 @@ constexpr Edges BodyBevel(Rgb back)   { return Bevel(back, kBodyBevel); }
 constexpr Rgb Hover(Rgb back)   { return Scaled(back, 1.0 + kContrastAdj * 0.5); }
 constexpr Rgb Pressed(Rgb back) { return Scaled(back, 1.0 - kContrastAdj); }
 constexpr Rgb Disabled(Rgb back) { return Scaled(back, 0.72); }
+// Interpolazione lineare tra due colori: serve alle rampe continue (meter, strip).
+constexpr Rgb Mix(Rgb a, Rgb b, double t) {
+  if (t < 0.0) t = 0.0;
+  if (t > 1.0) t = 1.0;
+  return Rgb{ (uint8_t)Clamped((int)(a.r + (b.r - a.r) * t + 0.5)),
+              (uint8_t)Clamped((int)(a.g + (b.g - a.g) * t + 0.5)),
+              (uint8_t)Clamped((int)(a.b + (b.b - a.b) * t + 0.5)) };
+}
 
 // Luminanza relativa sRGB (WCAG). Runtime perche pow() non e constexpr in C++11.
 inline double Luminance(Rgb c) {
