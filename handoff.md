@@ -4,13 +4,15 @@ Stato al 2026-12-11. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
 estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
 italiano, stringhe letterali solo ASCII (le chiamate `*A` le interpreta in
-CP1252, non UTF-8). Base di questo giro: **`v0.3.8`**, l'ancoraggio delle piste alla
+CP1252, non UTF-8). Release di questo giro: **`v0.3.8`**, l'ancoraggio delle piste alla
 griglia chiesto con "non ci siamo... partono tutte completamente a cazzo di cane
 sfasate": **l'indice 0 del buffer di ogni pista sincronizzata e' l'inizio del loop**,
 non l'istante della pressione, e una pista chiusa a meta' misura riprende da dove sta
-la mano. Il codice e' `f0a43a3` (gia' su origin) piu' i documenti di questo commit;
-zip, tag, id della release e digest dell'asset vengono registrati nel commit subito
-dopo la pubblicazione, come per la 0.3.7. 358 controlli senza interfaccia e 199 della
+la mano. Il codice e' `f0a43a3` piu' i documenti `a282553`; la release e' pubblicata: tag
+`v0.3.8` su origin, zip `work/dist/cindylooper-0.3.8-win64.zip` 383584 byte = 375 KB, md5
+`873aa7f8b2e2ddd60dfcbff082d523e6`, sha256
+`e37ec954e468fb0acb0fe53079ca3cb38b42545a9b73e99ea55821986ba2adf2` (uguale al `digest` di
+GitHub), release id `478322238`. 358 controlli senza interfaccia e 199 della
 prova pannello verdi, exe ricostruita e bonificata dalle stringhe del PC.
 Base precedente rilasciata: **`v0.3.7`** (commit/tag `7825a11`, zip
 `work/dist/cindylooper-0.3.7-win64.zip`, 382415 byte = 373 KB, md5
@@ -837,33 +839,36 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   gia' pronte quando il programma si apre.") e la nota
   versione senza tagli, perche' `ShowSplash` allarga la
   finestra con `SplashNeededHeight`. Output in `tests/out/` (ignorato da git).
-- **Artifact della release**: `scripts/make-zip.ps1 -Version 0.3.7` mette nello zip solo
+- **Artifact della release**: `scripts/make-zip.ps1 -Version 0.3.8` mette nello zip solo
   `cindylooper.exe` e `README.md`, **mai** `cindylooper.ini`, quindi niente
   percorsi della macchina di build. Lo zip di questa release ha due voci
-  (`cindylooper-0.3.7-win64\cindylooper.exe` 1329496 byte e
-  `...\README.md` 47933), 382415 byte totale. Verifica sul binario rilasciato:
+  (`cindylooper-0.3.8-win64\cindylooper.exe` 1330015 byte e
+  `...\README.md` 50443), 383584 byte totale; `cmp` conferma che le due copie
+  stagionate sono identiche a `bin/cindylooper.exe` e alla `README.md` committata.
+  Verifica sul binario rilasciato:
   nessuna stringa `labor`, `Users`, `.pdb`, `server` o `winlibs` (`grep -ac`
-  sull'exe: 0 per ognuno) e import limitato alle DLL di sistema
+  sull'exe: 0 per ognuno, controllati anche `5f34fc80`, `Qoder`, `Documents`, `NAS`)
+  e import limitato alle DLL di sistema
   (`WININET`, `WINMM`, `MFPlat`, `MFReadWrite`, `ole32`, `SHELL32`, `GDI32`,
   `USER32`, `COMCTL32`, `ADVAPI32`, `KERNEL32` + le `api-ms-win-crt-*`).
 - **Aggiornamento automatico**: `StartUpdateCheck` (`:5844`) confronta il tag di
   `releases/latest` con `kAppVersion` (`UpdateCheckThread` `:5814`), quindi un
-  0.3.6 gia' installato chiede l'aggiornamento **solo dopo** che la release
-  `v0.3.7` esiste su GitHub — ed esiste dalla pubblicazione di questo giro
-  (`releases/latest` risponde `v0.3.7`, verificato con `curl`). Fino al 2026-12-09
+  0.3.7 gia' installato chiede l'aggiornamento **solo dopo** che la release
+  `v0.3.8` esiste su GitHub — ed esiste dalla pubblicazione di questo giro
+  (`releases/latest` risponde `v0.3.8`, verificato con `curl`). Fino al 2026-12-09
   rispondeva ancora `v0.3.3`, e per questo le build locali non venivano offerte a
   nessuno. `ParseRelease` (`:5586`) prende l'asset
   `.zip` con `win64` nel nome e, se GitHub espone il `digest`, l'installazione
   verifica lo SHA-256 prima di sostituire il file.
-- **Pubblicazione**: `scripts/publish-release.ps1 -Version 0.3.7 -BodyFile
-  work/dist/release-notes-0.3.7.md` legge lo slug dal remote git, prende il
+- **Pubblicazione**: `scripts/publish-release.ps1 -Version 0.3.8 -BodyFile
+  work/dist/release-notes-0.3.8.md` legge lo slug dal remote git, prende il
   token dal credential helper di git **in memoria** (mai stampato o salvato) e
   fa i due chiamati REST che su questa macchina `gh` non puo fare: crea la
   release sul tag gia' spinto e carica lo zip come asset. Fa parte dell'HRCR,
   perche' le release sono il modo in cui prova le build sugli altri PC.
-  Esito di questo giro: release `v0.3.7` id `477051160`, asset
-  `cindylooper-0.3.7-win64.zip` da 382415 byte, `digest` di GitHub
-  `sha256:3ced86ad8b1360278a1bcb2011fb165f188679547a1bed694bd8ae0f9a06c724`
+  Esito di questo giro: release `v0.3.8` id `478322238`, asset
+  `cindylooper-0.3.8-win64.zip` da 383584 byte, `digest` di GitHub
+  `sha256:e37ec954e468fb0acb0fe53079ca3cb38b42545a9b73e99ea55821986ba2adf2`
   uguale allo sha256 calcolato in locale.
 
 ## Semantica da non rompere
@@ -1116,10 +1121,11 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
    `3`, nota di basso, `FINE REC` (deve risuonare sul `3`, non sul `1`), poi
    `TUTTI STOP` e `TUTTI AVVIA` due volte (l'arrangiamento deve restare composto).
 2. **Pubblicare fa parte dell'HRCR** (chiarito il 2026-12-09: "beh lo devi
-   fare. e' implicito nell'hrcr"), e la 0.3.8 e' di questo giro: `main`, il tag
-   `v0.3.8` e la release GitHub escono con `scripts/publish-release.ps1`, non con
-   il tag locale. Id della release e hash dell'asset stanno in fondo alla sezione
-   `Test`, perche' si conoscono solo dopo la pubblicazione.
+   fare. e' implicito nell'hrcr"), e questo giro e' finito li': `main` e il tag
+   `v0.3.8` sono su origin, release GitHub `v0.3.8` id `478322238` con l'asset, e
+   `releases/latest` risponde `v0.3.8`. Il prossimo giro finisce quindi con
+   `scripts/publish-release.ps1`, non con il tag locale; id e hash si annotano nei
+   due punti `Artifact della release` e `Pubblicazione` della sezione `Test`.
 3. **Salvare la memoria corrente** (e lo stato della guida): il numero di piste
    non e' piu' una cosa da salvare, le otto strisce ci sono sempre; resta che un
    riavvio riporta le impostazioni per pista dall'ini ma non la memoria scelta.
