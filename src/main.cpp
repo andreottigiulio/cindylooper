@@ -185,8 +185,12 @@ constexpr int    kMaxLoopSeconds   = 30;   // per-channel recording length cap
 constexpr size_t kMaxHistoryBytes  = 64u * 1024u * 1024u;
 // The session tempo belongs to the looper, not to the audio driver, so its
 // panel lives on the main window between the status line and the mixer.
+// The grid below is written from the text row, not from trial and error: DejaVu
+// at 10 px occupies 16 px of line at 96 dpi, and a caption shorter than that gets
+// its descenders cut and lands on the control under it.
+constexpr int    kTextRow          = 16;    // one line of the suit's text
 constexpr int    kTimingTop        = 150;
-constexpr int    kTimingHeight     = 398;
+constexpr int    kTimingHeight     = 432;
 constexpr int    kTimingLeft       = 18;    // first column of the panel
 constexpr int    kTimingPitch      = 96;    // four channel slots per grid row
 constexpr int    kTimingSlotWidth  = 88;    // wide enough for AUTO/FREE/32
@@ -196,7 +200,7 @@ constexpr int    kGroupWidth       = 44;
 // own and the master row starts below it: sharing the band made the text draw
 // over the master fader.
 constexpr int    kDisplayTop       = kTimingTop + kTimingHeight + 30;
-constexpr int    kDisplayHeight    = 48;    // three wrapped lines
+constexpr int    kDisplayHeight    = 52;    // three wrapped lines of 16 px
 constexpr int    kMasterTop        = kDisplayTop + kDisplayHeight + 10;
 constexpr int    kMasterHeight     = 44;
 constexpr int    kRowHeight        = 64;   // one strip: buttons, fader, meter
@@ -2400,14 +2404,23 @@ void CreateTimingPanel(HWND h)
   AddControl(h, "BUTTON", "Tempo sessione", BS_GROUPBOX,
              8, kTimingTop, kLeftWidth - 16, kTimingHeight, 0);
 
-  const int labelA = kTimingTop + 14, ctlA = kTimingTop + 30;
-  const int labelB = kTimingTop + 60, ctlB = kTimingTop + 76;
-  const int labelC = kTimingTop + 106;
-  const int ctlC1 = kTimingTop + 124, numC1 = kTimingTop + 150;
-  const int ctlC2 = kTimingTop + 170, numC2 = kTimingTop + 196;
-  const int col1 = kTimingLeft, col2 = 178, col3 = 274;
+  // Every row is caption + gap + control, and the blocks are separated by a gap
+  // that belongs to neither of them, so nothing a caption says lands on a button.
+  const int ctlH = 24;
+  const int labelA = kTimingTop + 20, ctlA = labelA + kTextRow + 4;
+  const int labelB = ctlA + ctlH + 8, ctlB = labelB + kTextRow + 4;
+  const int labelC = ctlB + ctlH + 8;
+  const int ctlC1 = labelC + kTextRow + 4, numC1 = ctlC1 + ctlH + 2;
+  const int ctlC2 = numC1 + kTextRow + 6, numC2 = ctlC2 + ctlH + 2;
+  // The fade combo and the metronome key live on the caption row of the group
+  // grid, so the checkbox row starts under their real height, not under the text.
+  const int labelD = numC2 + kTextRow + 8, ctlD = labelD + kTextRow + 10;
+  const int labelE = ctlD + 20 + 8, ctlE = labelE + kTextRow + 4;
+  const int labelF = ctlE + 22 + 8, ctlF = labelF + kTextRow + 4;
+  const int ctlG = ctlF + ctlH + 8;
+  const int col1 = kTimingLeft, col2 = 178, col3 = 282;
 
-  AddControl(h, "STATIC", "Tempo (BPM):", SS_LEFT, col1, labelA, 110, 14, 0,
+  AddControl(h, "STATIC", "Tempo (BPM):", SS_LEFT, col1, labelA, 110, kTextRow, 0,
              true, "Tempo della sessione. Puoi scriverlo a mano, batterlo con TAP, "
                    "o farlo nascere dal primo giro registrato.");
   // The box is empty at the start because the session has no tempo yet; TAP,
@@ -2432,14 +2445,14 @@ void CreateTimingPanel(HWND h)
              col1 + 102, ctlA - 1, 48, 26, IDC_BTN_TAP,
              true, "Batti il tempo qui, o sulla barra Spazi: la media degli ultimi "
                    "colpi decide i BPM.");
-  AddControl(h, "STATIC", "Beat:", SS_LEFT, col2, labelA, 88, 14, 0,
+  AddControl(h, "STATIC", "Beat:", SS_LEFT, col2, labelA, 88, kTextRow, 0,
             true, "Battute per misura e nota che porta il battito (la voce Beat "
                   "dell'RC-505). Non si cambia con un loop gia registrato.");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
              col2, ctlA, 88, 240, IDC_CMB_BEAT,
              true, "Battute per misura e nota che porta il battito (la voce Beat "
                    "dell'RC-505). Non si cambia con un loop gia registrato.");
-  AddControl(h, "STATIC", "Misure del loop:", SS_LEFT, col3, labelA, 110, 14, 0,
+  AddControl(h, "STATIC", "Misure del loop:", SS_LEFT, col3, labelA, 122, kTextRow, 0,
             true, "Durata del giro di tutta la sessione: AUTO la prende dal primo "
                   "take chiuso, le cifre la impongono.");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
@@ -2447,21 +2460,21 @@ void CreateTimingPanel(HWND h)
              true, "Durata del giro di tutta la sessione: AUTO la prende dal primo "
                    "take chiuso, le cifre la impongono.");
 
-  AddControl(h, "STATIC", "Quantize:", SS_LEFT, col1, labelB, 96, 14, 0,
+  AddControl(h, "STATIC", "Quantize:", SS_LEFT, col1, labelB, 96, kTextRow, 0,
              true, "Su quale confine cadono i comandi: con BATTUTA o MISURA il via "
                    "aspetta il bordo, con REC END risponde sulla pressione.");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
              col1, ctlB, 96, 200, IDC_CMB_QUANTIZE,
              true, "Su quale confine cadono i comandi: con BATTUTA o MISURA il via "
                    "aspetta il bordo, con REC END risponde sulla pressione.");
-  AddControl(h, "STATIC", "Count-in REC:", SS_LEFT, col2, labelB, 88, 14, 0,
+  AddControl(h, "STATIC", "Count-in REC:", SS_LEFT, col2, labelB, 96, kTextRow, 0,
              true, "Quante misure di conteggio sente l'uscita prima che la "
                    "registrazione parta.");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
              col2, ctlB, 88, 200, IDC_CMB_CIN_REC,
              true, "Quante misure di conteggio sente l'uscita prima che la "
                    "registrazione parta.");
-  AddControl(h, "STATIC", "Count-in PLAY:", SS_LEFT, col3, labelB, 96, 14, 0,
+  AddControl(h, "STATIC", "Count-in PLAY:", SS_LEFT, col3, labelB, 102, kTextRow, 0,
              true, "Quante misure di conteggio sente l'uscita prima che una pista "
                    "vuota vada in play.");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
@@ -2470,7 +2483,7 @@ void CreateTimingPanel(HWND h)
                    "vuota vada in play.");
 
   AddControl(h, "STATIC", "Misure per canale (AUTO/FREE/1-32, con Loop sync):",
-             SS_LEFT, col1, labelC, 330, 14, 0,
+             SS_LEFT, col1, labelC, 356, kTextRow, 0,
              true, "Quante misure occupa il giro di ogni pista. Vale solo con "
                    "Loop sync acceso; una pista senza sincronia tiene la durata "
                    "della sua frase.");
@@ -2485,20 +2498,19 @@ void CreateTimingPanel(HWND h)
                x, ctl, kTimingSlotWidth, 200, IDC_CMB_MEASURE_BASE + i, true, tip);
     char num[8];
     std::sprintf(num, "%d", i + 1);
-    AddControl(h, "STATIC", num, SS_CENTER, x, numY, kTimingSlotWidth, 14,
+    AddControl(h, "STATIC", num, SS_CENTER, x, numY, kTimingSlotWidth, kTextRow,
                IDC_ST_MEASURE_BASE + i, true, tip);
   }
 
   // Play:All Start for every channel: the number says which channel the box
   // belongs to, exactly like the o/x grid of the unit.
-  const int labelD = kTimingTop + 214, ctlD = kTimingTop + 234;
-  AddControl(h, "STATIC", "Avvio di gruppo:", SS_LEFT, col1, labelD, 138, 14, 0,
+  AddControl(h, "STATIC", "Avvio di gruppo:", SS_LEFT, col1, labelD, 138, kTextRow, 0,
              true, "Quali piste entrano quando premi TUTTI AVVIA/STOP.");
-  AddControl(h, "STATIC", "Fade:", SS_LEFT, 162, labelD, 32, 14, 0,
+  AddControl(h, "STATIC", "Fade:", SS_LEFT, 162, labelD, 44, kTextRow, 0,
              true, "Durata della dissolvenza, in misure: e' la stessa per la "
                    "partenza e per l'arresto di ogni pista.");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
-             198, labelD - 3, 68, 200, IDC_CMB_FADE,
+             210, labelD - 3, 66, 200, IDC_CMB_FADE,
              true, "Durata della dissolvenza, in misure: e' la stessa per la "
                    "partenza e per l'arresto di ogni pista.");
   // The metronome is a latching key, not a checkbox: one press starts the
@@ -2506,7 +2518,7 @@ void CreateTimingPanel(HWND h)
   // with BS_PUSHLIKE is what the channel selector already uses for the same
   // feel; the click itself is rendered by the audio callback.
   AddControl(h, "BUTTON", "Metronomo", BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
-             272, labelD - 3, 130, 26, IDC_BTN_METRONOME,
+             284, labelD - 3, 124, 26, IDC_BTN_METRONOME,
              true, "Click a due toni sulla griglia della sessione: TI sul primo "
                    "battere di ogni misura, TA piu' grave sugli altri. Un colpo "
                    "l'accende, il prossimo lo spegne.");
@@ -2523,12 +2535,7 @@ void CreateTimingPanel(HWND h)
   // The Track settings of one channel at a time. On the unit these live in the
   // display pages, where they are barely readable; here the row of numbers
   // picks the channel and the settings below are ordinary labelled controls.
-  const int labelE = kTimingTop + 262, ctlE = kTimingTop + 278;
-  const int labelF = kTimingTop + 306, ctlF = kTimingTop + 322;
-  // The three ON/OFF track settings share the last row: they are the same kind
-  // of choice, and the two combos above need the full width to stay readable.
-  const int ctlG = kTimingTop + 366;
-  AddControl(h, "STATIC", "Parametri del canale:", SS_LEFT, col1, labelE, 200, 14, 0,
+  AddControl(h, "STATIC", "Parametri del canale:", SS_LEFT, col1, labelE, 200, kTextRow, 0,
              true, "La riga di numeri qui sotto sceglie quale pista modificano i "
                    "comandi di questo blocco.");
   for (int i = 0; i < kMaxMixerChannels; ++i) {
@@ -2544,12 +2551,12 @@ void CreateTimingPanel(HWND h)
     AddControl(h, "BUTTON", text, BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
                x, ctlE, kGroupWidth, 22, IDC_TAB_CH_BASE + i, true, tip);
   }
-  AddControl(h, "STATIC", "Partenza:", SS_LEFT, col1, labelF, 92, 14, 0,
+  AddControl(h, "STATIC", "Partenza:", SS_LEFT, col1, labelF, 92, kTextRow, 0,
              true, "Come entra la pista scelta: SUBITO, o in dissolvenza con FADE IN.");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
              col1, ctlF, 92, 160, IDC_CMB_STARTMODE,
              true, "Come entra la pista scelta: SUBITO, o in dissolvenza con FADE IN.");
-  AddControl(h, "STATIC", "Arresto:", SS_LEFT, 118, labelF, 112, 14, 0,
+  AddControl(h, "STATIC", "Arresto:", SS_LEFT, 118, labelF, 112, kTextRow, 0,
              true, "Come si ferma: di colpo, in dissolvenza, o finita la passata "
                    "in corso. Un secondo colpo sul pulsante la ferma subito.");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
@@ -2557,7 +2564,7 @@ void CreateTimingPanel(HWND h)
              true, "Come si ferma: di colpo, in dissolvenza, o finita la passata "
                    "in corso. Un secondo colpo sul pulsante la ferma subito.");
   // Rec:Rec Action, the order the round button of every track walks through.
-  AddControl(h, "STATIC", "Azione Rec:", SS_LEFT, 236, labelF, 160, 14, 0,
+  AddControl(h, "STATIC", "Azione Rec:", SS_LEFT, 236, labelF, 160, kTextRow, 0,
              true, "Che ordine seguono le pressioni del pulsante rotondo di una "
                    "pista (Rec:Rec Action dell'unita).");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
@@ -3148,7 +3155,7 @@ void ShowAsioControlPanel()
 void OpenOptions()
 {
   if (!g_opts) {
-    RECT rc{0, 0, 400, 424};
+    RECT rc{0, 0, 440, 424};
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     AdjustWindowRect(&rc, style, FALSE);
     g_opts = CreateWindowExA(0, kOptClass, "Opzioni audio", style,
@@ -3161,56 +3168,56 @@ void OpenOptions()
     // Two columns of 170 px: driver and stream on the left, the timing
     // parameters of the session below them, one measure combo per channel.
     AddControl(g_opts, "STATIC", "Driver ASIO (in e uscita stanno nello stesso driver):",
-               SS_LEFT, 20, 12, 360, 18, 0, true,
+               SS_LEFT, 20, 12, 400, 18, 0, true,
                "Il driver che porta l'ingresso e l'uscita: il microfono o la scheda "
                "devono stare tutti e due su questo.");
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               20, 32, 170, 240, IDC_CMB_DRIVER, true,
+               20, 32, 190, 240, IDC_CMB_DRIVER, true,
                "Elenco dei driver ASIO trovati nel sistema. Cambiarlo scarica quello "
                "in uso: premi OK per ricaricare.");
     AddControl(g_opts, "BUTTON", "Opzioni driver", BS_PUSHBUTTON | WS_TABSTOP,
-               210, 30, 170, 24, IDC_BTN_CONTROL_PANEL, true,
+               230, 30, 190, 24, IDC_BTN_CONTROL_PANEL, true,
                "Apre il pannello del driver, quando ne ha uno: li si collegano le "
                "periferiche vere e si regola la latenza.");
 
-    AddControl(g_opts, "STATIC", "Canale di ingresso:", SS_LEFT, 20, 68, 170, 18, 0,
+    AddControl(g_opts, "STATIC", "Canale di ingresso:", SS_LEFT, 20, 68, 190, 18, 0,
                true, "L'ingresso che il registratore legge: uno solo, come "
                      "sull'RC-505.");
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               20, 88, 170, 240, IDC_CMB_IN, true,
+               20, 88, 190, 240, IDC_CMB_IN, true,
                "L'ingresso che il registratore legge: uno solo, come sull'RC-505.");
-    AddControl(g_opts, "STATIC", "Canale di uscita:", SS_LEFT, 210, 68, 170, 18, 0,
+    AddControl(g_opts, "STATIC", "Canale di uscita:", SS_LEFT, 230, 68, 190, 18, 0,
                true, "L'uscita dove va il mix di tutte le piste.");
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               210, 88, 170, 240, IDC_CMB_OUT, true,
+               230, 88, 190, 240, IDC_CMB_OUT, true,
                "L'uscita dove va il mix di tutte le piste.");
 
-    AddControl(g_opts, "STATIC", "Frequenza di campionamento:", SS_LEFT, 20, 124, 170, 18, 0,
+    AddControl(g_opts, "STATIC", "Frequenza di campionamento:", SS_LEFT, 20, 124, 190, 18, 0,
                true, "Con che velocita si leggono i campioni. Cambiarla scarta la "
                      "griglia della sessione, perche i frame di un giro non sono "
                      "comparabili fra due frequenze.");
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               20, 144, 170, 240, IDC_CMB_RATE, true,
+               20, 144, 190, 240, IDC_CMB_RATE, true,
                "Con che velocita si leggono i campioni. Cambiarla scarta la griglia "
                "della sessione, perche i frame di un giro non sono comparabili fra "
                "due frequenze.");
-    AddControl(g_opts, "STATIC", "Buffer (latenza):", SS_LEFT, 210, 124, 170, 18, 0,
+    AddControl(g_opts, "STATIC", "Buffer (latenza):", SS_LEFT, 230, 124, 190, 18, 0,
                true, "Quanti campioni per volta: piu' e' corto, prima senti la voce, "
                      "pero' la CPU e il driver lo reggono meno.");
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               210, 144, 170, 240, IDC_CMB_BUFFER, true,
+               230, 144, 190, 240, IDC_CMB_BUFFER, true,
                "Quanti campioni per volta: piu' e' corto, prima senti la voce, pero' "
                "la CPU e il driver lo reggono meno.");
 
-    AddControl(g_opts, "STATIC", "Aggiornamento indicatori:", SS_LEFT, 20, 180, 170, 18, 0,
+    AddControl(g_opts, "STATIC", "Aggiornamento indicatori:", SS_LEFT, 20, 180, 190, 18, 0,
                true, "Ogni quanto si ridisegnano i livelli e le righe di stato. Non "
                      "tocca l'audio: e' solo la finestra.");
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               20, 200, 170, 200, IDC_CMB_REFRESH, true,
+               20, 200, 190, 200, IDC_CMB_REFRESH, true,
                "Ogni quanto si ridisegnano i livelli e le righe di stato. Non tocca "
                "l'audio: e' solo la finestra.");
     AddControl(g_opts, "BUTTON", "Installa ASIO4ALL", BS_PUSHBUTTON | WS_TABSTOP,
-               210, 200, 170, 24, IDC_BTN_ASIO4ALL, true,
+               230, 200, 190, 24, IDC_BTN_ASIO4ALL, true,
                "Scarica e avvia l'installer di ASIO4ALL, il driver che trasforma la "
                "scheda audio di serie in un driver ASIO.");
 
@@ -3218,17 +3225,17 @@ void OpenOptions()
     // window, so this dialog only carries driver and stream parameters.
     // The console of the driver: a value box, not a panel, so it reads as the
     // answer of the machine instead of as a group of controls.
-    AddControl(g_opts, "STATIC", "", SS_LEFT | WS_BORDER, 20, 236, 360, 112, IDC_ST_INFO,
+    AddControl(g_opts, "STATIC", "", SS_LEFT | WS_BORDER, 20, 236, 400, 112, IDC_ST_INFO,
                true, "Che driver e' partito davvero: formati, canali e latenza "
                      "ottenuti dal flusso.", kRoleDisplay);
 
     // The suit is a display choice, like the refresh of the meters: nothing in
     // the audio path depends on it.
-    AddControl(g_opts, "STATIC", "Tema dell'interfaccia:", SS_LEFT, 20, 356, 124, 18, 0,
+    AddControl(g_opts, "STATIC", "Tema dell'interfaccia:", SS_LEFT, 20, 356, 164, 18, 0,
                true, "I colori del pannello. Cambia solo come si vede: piste, level "
                      "e messaggi restano quelli.");
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               150, 352, 120, 240, IDC_CMB_THEME, true,
+               190, 352, 140, 240, IDC_CMB_THEME, true,
                "I nomi sono di questo programma, non del design da cui vengono le "
                "misure: e' la stessa griglia con altre tinte.");
     AddControl(g_opts, "BUTTON", "OK", BS_PUSHBUTTON | WS_TABSTOP,

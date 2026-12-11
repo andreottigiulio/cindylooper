@@ -36,7 +36,9 @@ constexpr int kRoleDisplay = 2;   // the box a value is read out of
 constexpr int kRoleControl = 3;   // an interactive control, painted by itself
 
 constexpr const char* kHoverProperty = "CindyHover";
-constexpr int kCaptionBand = 14;  // the band of a group title, see PaintThemeGroup
+// The band a group title owns: DejaVu at 10 px needs 16 px of line, and the title
+// is bold, so the band is one row plus its breathing room.
+constexpr int kCaptionBand = 18;
 constexpr int kEdge        = rn::kChromeEdge;
 
 COLORREF Cr(rn::Rgb c) { return RGB(c.r, c.g, c.b); }
