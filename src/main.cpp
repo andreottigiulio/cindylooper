@@ -212,6 +212,11 @@ constexpr int    kBtnTop           = 20;
 constexpr int    kStopLeft         = 52;
 constexpr int    kStopTop          = 24;    // both buttons share the same centre
 constexpr int    kStripTextLeft    = 8;     // the readout line runs over them
+// The top band of a strip: the track name and its readout. DejaVu needs 16 px of
+// line, so the band is a row plus two pixels of padding on each side, and both
+// texts are centred in it instead of hanging from its top edge.
+constexpr int    kStripBandTop     = 2;
+constexpr int    kStripBandHeight  = 20;
 // The undo button of the track, beside [stop] and before the fader: on stage a
 // mistake on one channel is corrected on that channel, one press, without
 // arming anything. The strip keeps its width, so the button takes its room from
@@ -3699,13 +3704,14 @@ void CreateChannelControls(int idx)
                     "ferma, UNDO le toglie l'ultimo take, la levetta e' il suo volume. "
                     "La sua colonna sulla tastiera e' %c, %c, %c.",
                idx + 1, kTrackKeys[0][idx], kTrackKeys[1][idx], kTrackKeys[2][idx]);
-  g_mixer.ch[idx].label = AddControl(g_main, "STATIC", label, SS_LEFT,
-                                     x + kStripTextLeft, y + 4, 40, 14, 0, true, tip);
+  g_mixer.ch[idx].label = AddControl(g_main, "STATIC", label, SS_LEFT | SS_CENTERIMAGE,
+                                     x + kStripTextLeft, y + kStripBandTop, 40, kStripBandHeight,
+                                     0, true, tip);
 
   std::snprintf(tip, sizeof(tip), "Pista %d: che sta facendo adesso (vuota, REC, in play o overdub) "
                     "e quanto dura il suo giro.", idx + 1);
-  g_mixer.ch[idx].status = AddControl(g_main, "STATIC", "", SS_LEFT,
-                                      x + kStripTextLeft + 44, y + 4, 176, 14,
+  g_mixer.ch[idx].status = AddControl(g_main, "STATIC", "", SS_LEFT | SS_CENTERIMAGE,
+                                      x + kStripTextLeft + 44, y + kStripBandTop, 176, kStripBandHeight,
                                       IDC_CH_STATUS_BASE + idx, true, tip);
 
   std::snprintf(tip, sizeof(tip), "Pista %d: premi per registrare il giro. Con un loop gia pronto "
