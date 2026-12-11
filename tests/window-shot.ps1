@@ -190,6 +190,10 @@ if ($ho -ne [IntPtr]::Zero) {
 }
 
 Stop-Process -Id $p.Id -Force
-if (Test-Path $ini) { Remove-Item $ini -Force }
+# Rimette a posto il file delle preferenze senza mai lasciarlo assente: se c'era,
+# torna la sua copia byte-per-byte; se non c'era e lo abbiamo creato noi per il
+# tema, sparisce insieme all'iniezione. Cancellarlo sempre, come faceva qui,
+# si mangiava le impostazioni dell'utente a ogni giro.
 if ($iniBackup) { [IO.File]::WriteAllBytes($ini, $iniBackup) }
+elseif ($Theme -ne '' -and (Test-Path $ini)) { Remove-Item $ini -Force }
 Write-Output 'done'

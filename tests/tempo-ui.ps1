@@ -325,20 +325,23 @@ for ($i = 0; $i -lt 8; $i++) {
   Check ("readout ch" + ($i + 1)) ($rd -eq 'Traccia vuota') ("'" + $rd + "'")
 }
 
-# Senza presa la storia e vuota: il tasto si disegna a riposo, col corpo chiaro.
+# Senza presa la storia e vuota: il tasto si disegna a riposo, cioe' la faccia
+# del kit scolorita (Disabled di button_back #5B5B5B = 91*0.72 = 66). Un tasto
+# pronto si disegnerebbe a 91, quindi il valore misura davvero il riposo.
 $shotHist = [W2]::Grab($h)
 $pxRest = $shotHist.GetPixel([W2]::CenterX($h, 3060) - 8, [W2]::CenterY($h, 3060))
 $restDetail = "rgb=" + $pxRest.R + "," + $pxRest.G + "," + $pxRest.B
-Check "undo a riposo sulla traccia vuota" ([Math]::Abs($pxRest.R - 205) -le 10 -and
-  [Math]::Abs($pxRest.G - 207) -le 10 -and [Math]::Abs($pxRest.B - 212) -le 10) $restDetail
+Check "undo a riposo sulla traccia vuota" ([Math]::Abs($pxRest.R - 66) -le 4 -and
+  [Math]::Abs($pxRest.G - 66) -le 4 -and [Math]::Abs($pxRest.B - 66) -le 4) $restDetail
 $shotHist.Dispose()
 
-# An arrested track has a dark LED: the colour has to come out of the painted
-# button, and it is sampled above the play/record marking.
+# An arrested track has a dark LED: the kit paints it with stand_by_selection_back
+# (#646464), while an armed one would carry a track colour. Sampled above the
+# play/record marking, so the colour has to come out of the painted button.
 $shot = [W2]::Grab($h)
 $px = $shot.GetPixel([W2]::CenterX($h, 3000), [W2]::CenterY($h, 3000) - 12)
-Check "LED spento sulla traccia vuota" ([Math]::Abs($px.R - 78) -le 14 -and
-  [Math]::Abs($px.G - 80) -le 14 -and [Math]::Abs($px.B - 86) -le 14) ("rgb=" + $px.R + "," + $px.G + "," + $px.B)
+Check "LED spento sulla traccia vuota" ([Math]::Abs($px.R - 100) -le 4 -and
+  [Math]::Abs($px.G - 100) -le 4 -and [Math]::Abs($px.B - 100) -le 4) ("rgb=" + $px.R + "," + $px.G + "," + $px.B)
 $shot.Dispose()
 
 # Il selettore globale non c'e' piu': l'Undo vive sul pulsante di ogni striscia,
