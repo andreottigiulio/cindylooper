@@ -37,7 +37,7 @@ $sources += (Join-Path $Sdk 'host\asiodrivers.cpp')
 $sources += (Join-Path $Sdk 'host\pc\asiolist.cpp')
 
 $libs = @('-lwinmm','-lole32','-luser32','-lgdi32','-ladvapi32','-lshell32',
-          '-lcomctl32','-lwininet','-lmfplat','-lmfreadwrite','-lmfuuid','-luuid')
+          '-lcomctl32','-ldwmapi','-lwininet','-lmfplat','-lmfreadwrite','-lmfuuid','-luuid')
 
 Write-Host '==> compila harness' -ForegroundColor Cyan
 & $Gxx -std=c++17 -O2 -DIEEE754_64FLOAT=1 -D_CRT_SECURE_NO_WARNINGS `
