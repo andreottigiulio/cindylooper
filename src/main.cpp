@@ -203,14 +203,11 @@ constexpr int    kDisplayTop       = kTimingTop + kTimingHeight + 30;
 constexpr int    kDisplayHeight    = 52;    // three wrapped lines of 16 px
 constexpr int    kMasterTop        = kDisplayTop + kDisplayHeight + 10;
 constexpr int    kMasterHeight     = 44;
-constexpr int    kRowHeight        = 64;   // one strip: buttons, fader, meter
 constexpr int    kRowWidth         = 392;
 constexpr int    kBtnSize          = 36;    // the round [play/record] button
 constexpr int    kStopSize         = 28;     // the square [stop] button
 constexpr int    kBtnLeft          = 8;     // offsets inside a strip
-constexpr int    kBtnTop           = 20;
 constexpr int    kStopLeft         = 52;
-constexpr int    kStopTop          = 24;    // both buttons share the same centre
 constexpr int    kStripTextLeft    = 8;     // the readout line runs over them
 // The top band of a strip: the track name and its readout. DejaVu needs 16 px of
 // line, so the band is a row plus two pixels of padding on each side, and both
@@ -223,8 +220,8 @@ constexpr int    kStripBandHeight  = 20;
 // the fader and the window proportions stay exactly as they were.
 constexpr int    kUndoSize         = 24;
 constexpr int    kUndoLeft         = 86;
-constexpr int    kUndoTop          = 26;    // shares the centre of the fader
 constexpr int    kFaderLeft        = 118;   // the fader starts beside the buttons
+constexpr int    kFaderHeight      = 22;
 constexpr int    kHoldClearMs      = 2000;  // the unit clears a track held 2 s
 constexpr int    kBlinkMs          = 300;   // the round button blinks on a queued stop
 constexpr int    kMeterWidth       = 108;
@@ -239,6 +236,22 @@ constexpr int    kStripLeft        = 430;   // left edge of a strip frame
 constexpr int    kStripTop         = 10;    // first strip, aligned with the top buttons
 constexpr int    kWinWidth         = kStripLeft + kRowWidth + 12;
 constexpr int    kLeftBottom       = kMasterTop + kMasterHeight + 8;
+// One strip's pitch and the vertical placement inside it. The mixer column is
+// filled, not padded: the eight strips share the height of the session column
+// from kStripTop down to kLeftBottom, so no empty band is left under Ch 8. The
+// frame keeps a gap between rows; the name band stays pinned to its top and the
+// keys (round button, stop, undo, fader) are centred in the room under it, all
+// four still on the same centre line they had in the 64 px row.
+constexpr int    kStripGap         = 6;     // space between one frame and the next
+constexpr int    kStripBottomPad   = 4;     // the column ends level with the master row
+constexpr int    kRowHeight        = (kLeftBottom - kStripTop - kStripBottomPad) / kMaxMixerChannels;
+constexpr int    kFrameHeight      = kRowHeight - kStripGap;
+constexpr int    kKeysCenter       = (kStripBandTop + kStripBandHeight + kFrameHeight) / 2;
+constexpr int    kBtnTop           = kKeysCenter - kBtnSize / 2;
+constexpr int    kStopTop          = kKeysCenter - kStopSize / 2;
+constexpr int    kUndoTop          = kKeysCenter - kUndoSize / 2;
+constexpr int    kFaderTop         = kKeysCenter - kFaderHeight / 2;
+constexpr int    kMeterTop         = kStripBandTop + (kStripBandHeight - kMeterHeight) / 2;
 
 // First-run guide window ("splash"). Pure GDI text, so the exe needs no .rc.
 // 420 px: five steps plus the version note have to fit without the note
@@ -1862,7 +1875,7 @@ HWND TipWindow(HWND owner)
   SendMessageA(tt, TTM_SETMAXTIPWIDTH, 0, 320);
   // Nessun TTM_SETTIPBKCOLOR/TTM_SETTIPTEXTCOLOR: senza manifest il processo
   // prende la comctl32 v5, e li' i colori propri spengono la scritta -- misurato
-  // su tests/out/tipmin.exe, che col colore di default esce chiaro e leggibile
+  // su tests/tooltip-colour-probe.cpp, che col colore di default esce chiaro e leggibile
   // (bordo 219, testo scuro) e coi due messaggi resta un rettangolo piatto
   // 107,107,107 senza una riga di testo. Il palloncino di sistema e' gia' la
   // nota chiara con la scritta scura che vuole il kit.
@@ -3570,13 +3583,12 @@ void UpdatePosition()
   if (std::strcmp(current, text) != 0) SetWindowTextA(st, text);
 }
 
-// The window is as tall as the taller of its two columns: the session column
-// ends under the master row, the mixer column under its last strip. Eight
-// strips stacked are shorter than the session column, so the height is the
-// session one and never moves.
+// The window is as tall as the taller of its two columns. With the pitch derived
+// from kLeftBottom the eight strips end exactly where the master row does, so the
+// session column is the taller one and the height never moves.
 int WindowHeightFor(int strips)
 {
-  const int stripsBottom = kStripTop + strips * kRowHeight + 40;
+  const int stripsBottom = kStripTop + strips * kRowHeight + kStripBottomPad;
   return stripsBottom > kLeftBottom ? stripsBottom : kLeftBottom;
 }
 
@@ -3695,7 +3707,7 @@ void CreateChannelControls(int idx)
   g_mixer.ch[idx].fadeStep.store(0, std::memory_order_relaxed);
 
   g_mixer.ch[idx].frame = AddControl(g_main, "STATIC", "",
-                                     SS_LEFT | WS_BORDER, x, y, kRowWidth, 58, 0);
+                                     SS_LEFT | WS_BORDER, x, y, kRowWidth, kFrameHeight, 0);
 
   char label[32];
   sprintf(label, "Ch %d", idx + 1);
@@ -3743,7 +3755,7 @@ void CreateChannelControls(int idx)
   std::snprintf(tip, sizeof(tip), "Livello della pista %d: durante la registrazione mostra cio' che "
                     "sta entrando, in play quello che suona.", idx + 1);
   g_mixer.ch[idx].meter = AddControl(g_main, kMeterClass, "", 0,
-                                     x + kMeterX, y + 6, kMeterWidth, kMeterHeight,
+                                     x + kMeterX, y + kMeterTop, kMeterWidth, kMeterHeight,
                                      IDC_CH_METER_BASE + idx, true, tip);
 
   // The fader of the track, beside its three buttons.
@@ -3756,8 +3768,8 @@ void CreateChannelControls(int idx)
                     "il livello del registratore.", idx + 1);
   HWND slider = AddControl(g_main, "msctls_trackbar32", "",
                            TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-                           x + kFaderLeft, y + 27, kRowWidth - kFaderLeft - 8,
-                           22, IDC_CH_SLIDER_BASE + idx, false, tip);
+                           x + kFaderLeft, y + kFaderTop, kRowWidth - kFaderLeft - 8,
+                           kFaderHeight, IDC_CH_SLIDER_BASE + idx, false, tip);
   SendMessageA(slider, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
   SendMessageA(slider, TBM_SETPOS, TRUE, 80);
   ShowWindow(slider, SW_SHOW);
@@ -5906,7 +5918,7 @@ LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
 // the program. Only system DLLs are used and nothing but the exe is replaced,
 // so cindylooper.ini and exported projects always survive an update.
 
-constexpr const char* kAppVersion = "0.3.8";
+constexpr const char* kAppVersion = "0.3.9";
 constexpr const char* kIniSectionUpdate = "Update";
 constexpr const char* kReleaseUrl =
     "https://api.github.com/repos/andreottigiulio/cindylooper/releases/latest";
