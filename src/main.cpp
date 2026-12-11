@@ -410,6 +410,12 @@ struct MixerChannel {
   std::atomic<unsigned> maxFrames{0};    // capacity of data
   std::atomic<unsigned> length{0};       // frames recorded so far
   std::atomic<unsigned> recordPos{0};
+  // A take started in the middle of the loop is written at its own place in the grid,
+  // with the stretch it missed kept silent in front: buffer index 0 stays the top of
+  // the loop on every synced track, which is what lets [TUTTI AVVIA] bring the whole
+  // arrangement back in phase. gridTake remembers that the grid was already there when
+  // the take began, and that decides how the take is allowed to close.
+  std::atomic<int>      gridTake{0};
   std::atomic<unsigned> playPos{0};
   std::atomic<int>      mode{static_cast<int>(LooperMode::STOPPED)};
   std::atomic<float>    gain{0.8f};
@@ -774,6 +780,32 @@ void ClaimLoopGrid(unsigned frames, double rate, int takeMeasures)
   g_gridMeasures.store(measures, std::memory_order_relaxed);
   g_loopRate.store(rate, std::memory_order_relaxed);
   RecomputeSessionGrid();
+}
+
+// How far into the session loop the frame `at` sits: the silent stretch a take
+// started there keeps in front of its own audio, so buffer index 0 stays the top of
+// the loop on every synced track and [TUTTI AVVIA] can bring the whole arrangement
+// back in phase. A track outside the loop sync records from the press, and a take
+// started before any grid exists has nothing to line up with.
+unsigned GridOffsetAt(unsigned long long at, const MixerChannel& ch)
+{
+  if (!ch.loopSync.load(std::memory_order_relaxed)) return 0;
+  const unsigned grid = g_loopFrames.load(std::memory_order_relaxed);
+  const unsigned long long origin = g_posOrigin.load(std::memory_order_relaxed);
+  if (grid == 0 || origin == 0 || at < origin) return 0;
+  return static_cast<unsigned>((at - origin) % grid);
+}
+
+// The playhead a take leaves behind when the hand closes it. An anchored take is
+// already inside the loop, so playback goes on from the frame the writing reached:
+// throwing the phrase back to the top of the bar in the middle of it would put every
+// other track out of time. A take that owns the grid starts at its first sample.
+// `head` is the write head, captured before the snap moves it to the new end.
+unsigned GridPlayPos(const MixerChannel& ch, unsigned head)
+{
+  if (!ch.gridTake.load(std::memory_order_relaxed)) return 0;
+  const unsigned len = ch.length.load(std::memory_order_relaxed);
+  return (len && head < len) ? head : 0;
 }
 AsioDrivers* g_drivers = nullptr;   // created on demand, published as asioDrivers
 
@@ -1420,6 +1452,17 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
     unsigned limit = cap ? (cap < maxFrames ? cap : maxFrames)
                          : ((grid && grid < maxFrames) ? grid : maxFrames);
     unsigned pos = ch.recordPos.load(std::memory_order_relaxed);
+    if (pos == 0) {
+      // The first sample of a fresh take goes where the loop is, not where the hand
+      // pressed: what the grid already covers stays silent in front of it.
+      const unsigned off = GridOffsetAt(clock, ch);
+      if (off && off < limit) {
+        std::memset(data, 0, static_cast<size_t>(off) * sizeof(float));
+        ch.gridTake.store(1, std::memory_order_relaxed);
+        ch.length.store(off, std::memory_order_relaxed);
+        pos = off;
+      }
+    }
     if (pos < limit) {
       int milli = ch.peakMilli.load(std::memory_order_relaxed);
       for (long i = 0; i < p->frames && pos < limit; ++i) {
@@ -3396,12 +3439,14 @@ void EndOtherTakes(int keep)
     if (ch.pendingMode.load(std::memory_order_acquire) >= 0) CancelPendingStart(ch);
     const int m = ch.mode.load(std::memory_order_acquire);
     if (m == static_cast<int>(LooperMode::REC)) {
+      const unsigned head = ch.recordPos.load(std::memory_order_relaxed);
       QuantizeTakeEnd(ch);
       ClaimLoopGrid(ch.length.load(std::memory_order_relaxed),
                     ch.recordRate.load(std::memory_order_relaxed), TakeMeasures(ch));
       SnapToLoopLength(ch);
       ch.recLimitFrames.store(0, std::memory_order_relaxed);
-      ch.playPos.store(0, std::memory_order_relaxed);
+      ch.playPos.store(GridPlayPos(ch, head), std::memory_order_relaxed);
+      ch.gridTake.store(0, std::memory_order_relaxed);
       ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
       UpdateChannelStrip(i);
     } else if (m == static_cast<int>(LooperMode::OVERDUB)) {
@@ -3718,6 +3763,11 @@ void QuantizeTakeEnd(MixerChannel& ch)
   if (len == 0) return;
   const unsigned maxFrames = ch.maxFrames.load(std::memory_order_relaxed);
   unsigned snapped = static_cast<unsigned>(std::llround(len / mf) * mf);
+  // A take anchored inside a loop that is longer than one bar ends on the bar after
+  // the last sample played, never on the one before it: rounding down would cut the
+  // phrase, and the pad that follows then writes silence over what was played.
+  if (ch.gridTake.load(std::memory_order_relaxed) && snapped < len)
+    snapped = static_cast<unsigned>(std::ceil(len / mf) * mf);
   if (snapped == 0) snapped = static_cast<unsigned>(mf > maxFrames ? maxFrames : mf);
   if (snapped > maxFrames) snapped = maxFrames;
   if (snapped == len) { ch.recordPos.store(len, std::memory_order_relaxed); return; }
@@ -3819,12 +3869,14 @@ void ChannelRec(int idx)
   if (mode == static_cast<int>(LooperMode::REC)) {
     // Closing a take early is always allowed: a loop may be shorter than the
     // session timing, never longer. The first finished take defines it.
+    const unsigned head = ch.recordPos.load(std::memory_order_relaxed);
     QuantizeTakeEnd(ch);
     ClaimLoopGrid(ch.length.load(std::memory_order_relaxed),
                   ch.recordRate.load(std::memory_order_relaxed), TakeMeasures(ch));
     SnapToLoopLength(ch);
     ch.recLimitFrames.store(0, std::memory_order_relaxed);
-    ch.playPos.store(0, std::memory_order_relaxed);
+    ch.playPos.store(GridPlayPos(ch, head), std::memory_order_relaxed);
+    ch.gridTake.store(0, std::memory_order_relaxed);
     ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
     // A One-Shot take ends with the pass that was just recorded.
     if (ch.oneShot.load(std::memory_order_relaxed)) ArmPhraseEnd(ch);
@@ -3871,6 +3923,7 @@ void ChannelRec(int idx)
   ch.length.store(0, std::memory_order_relaxed);
   ch.phraseFrames.store(0, std::memory_order_relaxed);
   ch.recordPos.store(0, std::memory_order_relaxed);
+  ch.gridTake.store(0, std::memory_order_relaxed);
   ch.playPos.store(0, std::memory_order_relaxed);
   ch.recordRate.store(sr, std::memory_order_relaxed);
   ch.recLimitFrames.store(TakeFrameLimit(ch, sr), std::memory_order_relaxed);
@@ -3925,6 +3978,7 @@ void ChannelStop(int idx)
     ClaimLoopGrid(ch.length.load(std::memory_order_relaxed),
                   ch.recordRate.load(std::memory_order_relaxed), TakeMeasures(ch));
     SnapToLoopLength(ch);
+    ch.gridTake.store(0, std::memory_order_relaxed);
   }
   ch.recLimitFrames.store(0, std::memory_order_relaxed);
   ch.playFade.store(kUnity, std::memory_order_relaxed);

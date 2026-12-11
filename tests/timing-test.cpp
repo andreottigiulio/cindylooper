@@ -1463,6 +1463,117 @@ int main()
         "il BPM riscritto fa riprendere la griglia di prima");
   g_tempo.store(120.0);
 
+  // ------------- 49: il buffer di ogni pista inizia con la misura, non col tasto
+  // His case: one bar of drums, then REC pressed on beat 3 for a bass note. The
+  // second buffer must not start at the press - index 0 is the top of the loop for
+  // every track, so the note answers on beat 3 while the session runs and after a
+  // [TUTTI STOP] / [TUTTI AVVIA].
+  ResetSession();
+  Record(0, mf, 0.2f);                             // one bar of "drums" from the 1
+  Check(IsPlay(0) && LenOf(0) == mf, "pista 1: una misura dal primo campione");
+
+  RunSilence(mf / 2);                              // now the hand is on beat 3
+  ChannelRec(1);
+  LetTakeStart(1);
+  Block(0.7f);                                     // the note starts here
+  Check(g_mixer.ch[1].recordPos.load() == mf / 2 + 1,
+        "pista 2: il buffer scrive dove sta la misura, non dove ha premuto");
+  for (unsigned i = 1; i < 1000; ++i) Block(0.7f);
+  Check(std::fabs(Data(1)[0]) < 1e-6f, "pista 2: l'inizio del buffer e' silenzio, non la nota");
+  Check(std::fabs(Data(1)[mf / 2] - 0.7f) < 1e-6f, "pista 2: la nota sta sul 3");
+  Check(std::fabs(Data(1)[mf / 2 + 999] - 0.7f) < 1e-6f, "la nota arriva fino a 5800");
+  ChannelRec(1);                                   // FINE REC
+  Check(IsPlay(1), "pista 2 in play");
+  Check(LenOf(1) == mf, "pista 2: misura identica alla prima");
+  Check(g_mixer.ch[1].playPos.load() == mf / 2 + 1000,
+        "la pista chiusa riprende dove sta la mano, non torna all'1");
+  {
+    const std::vector<float> out = Tap(static_cast<int>(mf));
+    Check(std::fabs(out[100] - 0.2f) < 1e-4f, "in coda alla misura c'e' solo la batteria");
+    Check(std::fabs(out[8599] - 0.2f) < 1e-4f, "la nota non scatta un campione prima");
+    Check(out[8600] > 0.85f, "il basso rientra sul 3 della misura successiva");
+    Check(out[static_cast<int>(mf) - 1] > 0.85f, "il basso tiene fino alla fine della nota");
+  }
+  AllStartStop();                                  // [TUTTI STOP]
+  Check(ModeOf(0) == static_cast<int>(LooperMode::STOPPED) &&
+        ModeOf(1) == static_cast<int>(LooperMode::STOPPED), "TUTTI STOP ferma entrambe");
+  AllStartStop();                                  // [TUTTI AVVIA]
+  {
+    const std::vector<float> out = Tap(static_cast<int>(mf));
+    Check(std::fabs(out[0] - 0.2f) < 1e-4f, "dopo TUTTI AVVIA sull'1 c'e' la batteria da sola");
+    Check(out[mf / 2] > 0.85f, "dopo TUTTI AVVIA il basso e' ancora sul 3");
+    Check(std::fabs(out[mf / 2 + 1000] - 0.2f) < 1e-4f, "finita la nota il basso tace");
+  }
+
+  // The first take of a session has no grid to fit into: its index 0 is where the
+  // hand pressed, because that press is what the arrangement starts from.
+  ResetSession();
+  Record(0, 4000, 0.5f);
+  Check(std::fabs(Data(0)[0] - 0.5f) < 1e-6f, "la prima pista della sessione parte dalla pressione");
+  Check(!g_mixer.ch[0].gridTake.load(),
+        "la presa che fonda la griglia non ha silenzio davanti");
+
+  // A take that starts exactly on the bar needs no leading silence, and a track
+  // outside the loop sync keeps recording where it was played.
+  ResetSession();
+  Record(0, mf, 0.2f);                             // closed exactly one bar later
+  ChannelRec(1);
+  LetTakeStart(1);
+  Block(0.6f);
+  Check(g_mixer.ch[1].recordPos.load() == 1, "una presa sul confine della griglia non ha silenzio");
+  ChannelRec(1);
+  Check(std::fabs(Data(1)[0] - 0.6f) < 1e-6f, "la presa in battuta scrive dal primo campione");
+  ResetSession();
+  Record(0, mf, 0.2f);
+  RunSilence(mf / 2);
+  g_mixer.ch[1].loopSync.store(0, std::memory_order_relaxed);
+  ChannelRec(1);
+  LetTakeStart(1);
+  Block(0.7f);
+  Check(g_mixer.ch[1].recordPos.load() == 1,
+        "una pista senza loop sync registra da dove ha premuto");
+  ChannelRec(1);
+
+  // Holding the button instead of pressing FINE REC: the grid closes the take at the
+  // end of the loop, which is also where the next pass begins, so the playhead there
+  // is right and the phrase keeps its own place in the bar.
+  ResetSession();
+  Record(0, mf, 0.2f);
+  RunSilence(mf / 2);
+  ChannelRec(1);
+  LetTakeStart(1);
+  int guard = 0;
+  while (IsRec(1) && ++guard < 3 * mf) Block(0.3f);
+  Check(IsPlay(1) || IsDub(1), "la griglia chiude da sola la presa iniziata in mezzo");
+  Check(LenOf(1) == mf, "la presa chiusa dalla griglia e' il loop");
+  Check(std::fabs(Data(1)[0]) < 1e-6f && std::fabs(Data(1)[mf / 2] - 0.3f) < 1e-6f,
+        "anche la presa chiusa dalla griglia tiene il suo posto nella misura");
+  Check(g_mixer.ch[1].playPos.load() == 0,
+        "chiusa sul confine la testa riparte dall'inizio del loop");
+  {
+    const std::vector<float> out = Tap(static_cast<int>(mf));
+    Check(std::fabs(out[0] - 0.2f) < 1e-4f, "sull'1 la pista chiusa dalla griglia tace");
+    Check(std::fabs(out[mf / 2] - 0.5f) < 1e-4f, "il basso riparte dove era stato preso");
+    Check(std::fabs(out[mf - 1] - 0.5f) < 1e-4f, "il basso tiene fino alla fine della misura");
+  }
+
+  // A two-bar loop with a phrase started in its second bar: closing the take must not
+  // snap down to the nearest bar, or the pad would bury the note under silence.
+  ResetSession();
+  g_mixer.ch[0].measure.store(2, std::memory_order_relaxed);
+  g_measurePref[0] = 2;
+  Record(0, 2 * mf, 0.2f);
+  Check(g_loopFrames.load() == 2 * mf, "la griglia da due misure e' lunga 2*mf");
+  RunSilence(12000);
+  ChannelRec(1);
+  LetTakeStart(1);
+  for (unsigned i = 0; i < 2000; ++i) Block(0.7f);
+  ChannelRec(1);
+  Check(LenOf(1) == 2 * mf, "la pista dentro una griglia da due misure prende due misure");
+  Check(std::fabs(Data(1)[12000] - 0.7f) < 1e-6f, "la nota e' ancora al suo posto");
+  Check(std::fabs(Data(1)[13999] - 0.7f) < 1e-6f, "la fine della nota non e' tagliata dal beat");
+  Check(g_mixer.ch[1].playPos.load() == 14000, "la testa continua da dove sta la mano");
+
   std::printf("\n");
   if (g_failures == 0) std::printf("TUTTI I TEST PASSATI\n");
   else std::printf("%d FALLIMENTI\n", g_failures);
