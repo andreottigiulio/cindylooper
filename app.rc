@@ -1,4 +1,11 @@
 // 101: raw .ico bytes, copied verbatim into exported project folders.
 // 102: icon resource used for the window and taskbar.
+// 130..132: il corpo di scrittura del design, caricato in memoria con
+// AddFontMemResourceEx: il programma resta un file solo, niente font da
+// installare e resa identica su ogni PC. Licenza DejaVu, vedi
+// assets/fonts/LICENSE_DEJAVU.TXT, riprodotta nel README.
 101 RCDATA "assets/project.ico"
 102 ICON "assets/project.ico"
+130 RCDATA "assets/fonts/DejaVuSans.ttf"
+131 RCDATA "assets/fonts/DejaVuSans-Bold.ttf"
+132 RCDATA "assets/fonts/DejaVuSansMono.ttf"

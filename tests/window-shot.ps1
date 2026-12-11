@@ -1,14 +1,17 @@
 <#
-  Grabs the main window from the SCREEN (not PrintWindow) so the pixels are the
-  ones the user actually sees: a control whose thumb never gets painted looks
-  fine in a PrintWindow capture and broken here.
+  Grabs the windows from the SCREEN (not PrintWindow) so the pixels are the ones
+  the user actually sees: a control whose thumb never gets painted looks fine in a
+  PrintWindow capture and broken here.
 
-  Usage:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\window-shot.ps1
+  Usage:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\window-shot.ps1 [-Theme Blu]
 
   Il mixer si apre gia' con le sue otto piste, quindi le strisce create prima di
   ShowWindow sono quelle che si vedono: lo screenshot le controlla tutte.
+  -Theme scrive il vestito nel file INI prima di avviare, cosi' la schermata arriva
+  gia' vestita: e' il modo onesto di fotografare un tema senza premere pulsanti che
+  possono aprire un finestrino modale in mezzo allo scatto.
 #>
-param()
+param([string]$Theme = '')
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Add-Type -ReferencedAssemblies System.Drawing @"
 using System;using System.Text;using System.Drawing;using System.Runtime.InteropServices;
@@ -35,6 +38,8 @@ public class Shot {
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
   [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern uint GetPrivateProfileStringW(string sec, string key, string def, StringBuilder outv, uint size, string file);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern bool WritePrivateProfileStringW(string sec, string key, string val, string file);
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
   public static IntPtr Find(uint pid, string cls) {
     IntPtr f = IntPtr.Zero;
@@ -46,6 +51,28 @@ public class Shot {
       return true;
     }, IntPtr.Zero);
     return f;
+  }
+  // The program can have several windows open at once (options, help). One of them
+  // is photographed at a time: the others of the same process get hidden, so the
+  // pixels are the window asked for and not whatever happened to be above it.
+  public static int HideOthers(uint pid, IntPtr keep) {
+    int n = 0;
+    EnumWindows((h, l) => {
+      uint p; GetWindowThreadProcessId(h, out p);
+      if (p != pid || h == keep || !IsWindowVisible(h)) return true;
+      ShowWindow(h, 0);   // SW_HIDE
+      ++n; return true;
+    }, IntPtr.Zero);
+    return n;
+  }
+  // Puts the window where nothing can be on top of it and returns the handle the
+  // desktop really sees at a point inside it: proof before trusting the pixels.
+  public static IntPtr LiftAndProbe(IntPtr h, int x, int y) {
+    ShowWindow(h, 5);                                   // SW_SHOW
+    SetForegroundWindow(h);
+    SetWindowPos(h, (IntPtr)(-1), x, y, 0, 0, 0x0001 | 0x0040);  // NOSIZE | SHOWWINDOW
+    POINT pt = new POINT(); pt.X = x + 20; pt.Y = y + 20;
+    return WindowFromPoint(pt);
   }
   // Copies what is on the screen inside the window rectangle, frame included.
   public static Bitmap Screen(IntPtr h) {
@@ -93,8 +120,20 @@ public class Shot {
 "@
 
 $exe = Join-Path $RepoRoot 'bin\cindylooper.exe'
+$ini = Join-Path $RepoRoot 'bin\cindylooper.ini'
 $work = Join-Path $PSScriptRoot 'out'
 if (-not (Test-Path $work)) { New-Item -ItemType Directory -Path $work | Out-Null }
+
+# The suit lives in the ini next to the executable: remember what was there so the
+# run leaves the machine exactly as it found it.
+$iniBackup = $null
+if (Test-Path $ini) { $iniBackup = [IO.File]::ReadAllBytes($ini) }
+if ($Theme -ne '') {
+  if (-not $iniBackup) { [IO.File]::WriteAllBytes($ini, [byte[]]@()) }
+  [Shot]::WritePrivateProfileStringW('Display', 'Theme', $Theme, $ini) | Out-Null
+  [Shot]::WritePrivateProfileStringW($null, $null, $null, $ini) | Out-Null   # flush to disk
+  Write-Output ("tema richiesto: " + $Theme)
+}
 
 $p = Start-Process -FilePath $exe -PassThru
 Start-Sleep -Milliseconds 1800
@@ -110,37 +149,14 @@ for ($i = 0; $i -lt 8; $i++) {
 Write-Output ("piste all'avvio: " + $strips)
 if ([Shot]::GetDlgItem($h, 1005) -ne [IntPtr]::Zero) { Write-Output 'FAIL: esiste ancora Aggiungi canale' }
 if ([Shot]::GetDlgItem($h, 4400) -ne [IntPtr]::Zero) { Write-Output 'FAIL: esiste ancora il selettore UNDO' }
-# Put the window where nothing can be on top of it, and prove it is really the
-# window under that point before trusting the pixels.
-[Shot]::ShowWindow($h, 1) | Out-Null            # SW_SHOWNORMAL
-[Shot]::SetForegroundWindow($h) | Out-Null
-Start-Sleep -Milliseconds 400
-$top = [IntPtr](-1)                               # HWND_TOPMOST, only for the shot
-$flagsShow = [uint32](0x0001 -bor 0x0040)        # SWP_NOSIZE | SWP_SHOWWINDOW
-[Shot]::SetWindowPos($h, $top, 40, 40, 0, 0, $flagsShow) | Out-Null
-Start-Sleep -Milliseconds 500
-$notop = [IntPtr](0)
-$flagsKeep = [uint32](0x0001 -bor 0x0002 -bor 0x0010)   # NOSIZE | NOMOVE | NOZORDER
-[Shot]::SetWindowPos($h, $notop, 0, 0, 0, 0, $flagsKeep) | Out-Null
-$pt = New-Object Shot+POINT
-$pt.X = 60; $pt.Y = 60
-$under = [Shot]::WindowFromPoint($pt)
-Write-Output ('window sotto (60,60): ' + $under + ' (atteso ' + $h + ')')
 
-# Same instance, same instant: which grid slots are really visible?
-Add-Type -ReferencedAssemblies System.Drawing @"
-using System;using System.Text;using System.Runtime.InteropServices;
-public class Vis {
-  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
-  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
-}
-"@
-$line = ''
-for ($i = 0; $i -lt 8; $i++) {
-  $c = [Vis]::GetDlgItem($h, (2020 + $i))
-  $line += ('slot' + ($i + 1) + '=' + [Vis]::IsWindowVisible($c) + ' ')
-}
-Write-Output $line
+# Le preferenze si cercano prima di nascondere tutto: Find vuole una finestra
+# visibile, e dopo lo scatto della principale la si dovra' solo far ricomparire.
+$ho = [Shot]::Find([uint32]$p.Id, 'CindyLooperOptions')
+Write-Output ('finestre nascoste per lo scatto: ' + [Shot]::HideOthers([uint32]$p.Id, $h))
+$under = [Shot]::LiftAndProbe($h, 40, 40)
+if ($under -ne $h) { Write-Output ('FAIL: sopra al punto c''e'' ' + $under + ' invece della principale') }
+Start-Sleep -Milliseconds 400
 [Shot]::Screen($h).Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
 Write-Output ("saved " + $png)
 Write-Output ('window: ' + (Get-Item $png).Length + ' bytes')
@@ -159,5 +175,21 @@ $zoom.Save($zoomPng, [System.Drawing.Imaging.ImageFormat]::Png)
 $zoom.Dispose()
 Write-Output ("saved " + $zoomPng)
 
+# Le preferenze, stesse condizioni: la finestra esiste da sola, si fotografa da sola.
+if ($ho -ne [IntPtr]::Zero) {
+  [Shot]::HideOthers([uint32]$p.Id, $ho) | Out-Null
+  $underOpt = [Shot]::LiftAndProbe($ho, 60, 60)
+  if ($underOpt -ne $ho) { Write-Output ('FAIL: sopra alle preferenze c''e'' ' + $underOpt) }
+  Start-Sleep -Milliseconds 300
+  $optPng = Join-Path $work 'options-screen.png'
+  [Shot]::Screen($ho).Save($optPng, [System.Drawing.Imaging.ImageFormat]::Png)
+  Write-Output ("saved " + $optPng)
+  if ([Shot]::GetDlgItem($ho, 2140) -eq [IntPtr]::Zero) { Write-Output 'FAIL: il selettore temi non c''e' }
+} else {
+  Write-Output 'NOTA: preferenze non aperte, nessuna foto delle opzioni'
+}
+
 Stop-Process -Id $p.Id -Force
+if (Test-Path $ini) { Remove-Item $ini -Force }
+if ($iniBackup) { [IO.File]::WriteAllBytes($ini, $iniBackup) }
 Write-Output 'done'

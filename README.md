@@ -875,5 +875,10 @@ indicato in testa a `src/main.cpp`).
   ufficiale: CindyLooper lo scarica e avvia l'installer solo su richiesta, e non
   lo include nella release perché la licenza limita la ridistribuzione
   commerciale.
+- I tre corpi di scrittura DejaVu (`assets/fonts/DejaVuSans.ttf`,
+  `DejaVuSans-Bold.ttf`, `DejaVuSansMono.ttf`) sono incorporati nell'eseguibile come
+  risorsa: il programma resta un file solo e non installa nulla. Sono distribuiti con
+  la licenza libera di Bitstream/Vera, riprodotta in
+  `assets/fonts/LICENSE_DEJAVU.TXT`.
 - Il codice dell'applicazione **non ha ancora una licenza**: da scegliere prima di
   distribuire binari o accettare contributi esterni.

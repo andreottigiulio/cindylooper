@@ -1,4 +1,4 @@
-// main.cpp � "ASIO Pass": minimal single-driver ASIO pass-through with a
+// main.cpp e "ASIO Pass": minimal single-driver ASIO pass-through with a
 // tiny Win32 UI with a lock-free multi-channel loop mixer. The input is
 // monitored and summed with every playing channel into one output channel.
 //
@@ -20,6 +20,7 @@
 #include <mfapi.h>         // Media Foundation: FLAC export via sink writer
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <dwmapi.h>        // title bar of the window, dark like the panel
 
 #include <asio.h>          // SDK: common/asio.h
 #include <asiodrivers.h>   // SDK: host/asiodrivers.h
@@ -42,6 +43,9 @@
 #include <vector>
 
 #include "json.h"          // minimal project.json reader (import)
+#include "renoise_theme.hpp"  // design kit: colour roles, bevel model, type scale
+#include "theme.hpp"       // the suits: a named colour set, no Win32 inside
+#include "theme_paint.hpp" // the GDI half of a suit: brushes, typeface, subclasses
 
 // The SDK dereferences this global inside ASIOExit() to close the current
 // driver. It stays null unless the host publishes its driver-list object,
@@ -49,6 +53,10 @@
 extern AsioDrivers* asioDrivers;
 
 namespace {
+
+// The suit module is written to be lifted into another program, so it keeps its own
+// namespace. Here its names are the ones the paint code uses.
+using namespace th;
 
 // ---------------------------------------------------------------- constants
 constexpr const char* kAppClass = "CindyLooperMain";
@@ -108,6 +116,7 @@ enum : int {
   IDC_CHK_REVERSE      = 2122,   // Track:Reverse of the selected channel
   IDC_CHK_ONESHOT      = 2123,   // Track:One-Shot of the selected channel
   IDC_CHK_LOOPSYNC     = 2124,   // Track:Loop Sync of the selected channel
+  IDC_CMB_THEME        = 2140,   // which colour set the interface is wearing
   // Session metronome: a latching on/off, not a per-track setting.
   IDC_BTN_METRONOME    = 2130,
 
@@ -1234,7 +1243,7 @@ std::vector<std::string> EnumDrivers()
 
   long n = kMaxDrivers;
   // Compiles against both historical forms:
-  //   bool getDriverNames(char**, long&)   (SDK 2.3.x � writes back n)
+  //   bool getDriverNames(char**, long&)   (SDK 2.3.x e writes back n)
   //   long getDriverNames(char**, long)
   // We recover the real names by skipping empty slots either way.
   d->getDriverNames(ptrs, n);
@@ -1762,18 +1771,187 @@ void StopStream()
   if (g_drv.buffersCreated) { ASIODisposeBuffers(); g_drv.buffersCreated = false; }
 }
 
+// ------------------------------------------------------------------ the suit
+// src/theme.hpp carries the numbers of every suit and src/theme_paint.hpp the GDI
+// half that realises them. What stays here is the part that belongs to this
+// program: which suit was chosen, how the windows are told about it, and where the
+// choice is remembered.
+
+// Swapping the suit while the program is open means every surface has to be laid
+// down again, including the one behind each child control. Windows that do not
+// exist yet simply miss it: they read the palette when they are first painted.
+void ApplyTheme(int idx)
+{
+  if (!SetTheme(idx)) return;
+  FreeThemeGdi();
+  RepaintTheme(g_main);
+  RepaintTheme(g_opts);
+  RepaintTheme(g_splash);
+}
+
+// The three faces of the kit are packed by app.rc as RCDATA blocks. The ids are
+// handed to the module because another program may number its resources otherwise.
+constexpr UINT kFontSansRes = 130, kFontBoldRes = 131, kFontMonoRes = 132;
+
+// The suit is stored by name, not by number: a table that grows keeps the choices
+// already written in the file pointing at the suit they meant.
+void LoadThemeSetting()
+{
+  if (!g_iniPath[0]) return;
+  char name[32] = {};
+  GetPrivateProfileStringA(kIniSectionDisplay, "Theme", kThemes[0].name,
+                           name, static_cast<DWORD>(sizeof(name)), g_iniPath);
+  for (int i = 0; i < kNumThemes; ++i)
+    if (!std::strcmp(name, kThemes[i].name)) { SetTheme(i); return; }
+  SetTheme(0);
+}
+
+void SaveThemeSetting()
+{
+  if (!g_iniPath[0]) return;
+  WritePrivateProfileStringA(kIniSectionDisplay, "Theme", ThemeName(g_themeIndex), g_iniPath);
+}
+
 // -------------------------------------------------------------- UI helpers
-// Convenience helper to create one Win32 control and apply default GUI font.
+// Hover help, the Windows 95 kind: every control the pointer rests on gets a
+// balloon saying what it does. One tooltip control per owner window, kept as a
+// property of that window so a destroyed window takes its tooltips with it and a
+// rebuilt one cannot inherit stale tools.
+constexpr const char* kTipProperty = "CindyLooperTips";
+std::vector<char*> g_tipTexts;
+
+// The balloon text of the controls built by the layout code lives on the stack,
+// and the tooltip control is free to read the string later, so every tip is
+// copied into a buffer that stays until the process ends.
+char* TipText(const char* text)
+{
+  const size_t n = std::strlen(text) + 1;
+  char* copy = new char[n];
+  std::memcpy(copy, text, n);
+  g_tipTexts.push_back(copy);
+  return copy;
+}
+
+HWND TipWindow(HWND owner)
+{
+  HWND tt = static_cast<HWND>(GetPropA(owner, kTipProperty));
+  if (tt && IsWindow(tt)) return tt;
+  tt = CreateWindowExA(0, TOOLTIPS_CLASS, nullptr,
+                       WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                       CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+                       owner, nullptr, g_hInst, nullptr);
+  if (!tt) return nullptr;
+  // Nessuno stile topmost: il palloncino e' posseduto dalla finestra che
+  // spiega, quindi le sta sopra da solo.  Topmost lo terrebbe sopra anche le
+  // finestre degli altri programmi, che e' la cosa opposta a quella giusta.
+  SendMessageA(tt, TTM_SETDELAYTIME, TTDT_INITIAL, 250);
+  SendMessageA(tt, TTM_SETDELAYTIME, TTDT_AUTOPOP, 15000);
+  SendMessageA(tt, TTM_SETMAXTIPWIDTH, 0, 320);
+  // Il kit vuole il palloncino chiaro con la scritta scura, come su Windows 95.
+  SendMessageA(tt, TTM_SETTIPBKCOLOR, 0, static_cast<LPARAM>(Cr(g_pal.tool_tip_back)));
+  SendMessageA(tt, TTM_SETTIPTEXTCOLOR, 0, static_cast<LPARAM>(Cr(g_pal.tool_tip_font)));
+  SetPropA(owner, kTipProperty, tt);
+  return tt;
+}
+
+// Sfila il palloncino di una finestra. Va chiamato quando la finestra perde
+// l'attivazione: senza di esso il palloncino resta appeso finche' il mouse non ci
+// passa sopra, e chi cambia schermata si trova una nota vecchia in faccia.
+void PopTips(HWND owner)
+{
+  HWND tt = static_cast<HWND>(GetPropA(owner, kTipProperty));
+  if (tt && IsWindow(tt)) SendMessageA(tt, TTM_POP, 0, 0);
+}
+
+// Il palloncino non viene agganciato subito: un'area appesa al genitore mentre la
+// finestra e' ancora dentro il proprio WM_CREATE non scatta (misurato sul
+// pulsante TUTTI AVVIA spento: muto con l'aggancio in creazione, esce con
+// l'aggancio a finestra finita). Quindi gli appunti si mettono in coda e si
+// installano a finestra finita.
+struct PendingTip { HWND tool; char* text; };
+std::vector<PendingTip> g_pendingTips;
+
+// Un controllo prende il mouse solo se e' acceso e risponde al colpo: una scritta
+// STATIC spesso risponde HTTRANSPARENT e lascia passare il punto al genitore,
+// come un controllo spento.  Misurato in tests/tipprobe.cpp: se la scritta
+// prende il mouse il palloncino per hwnd esce, e l'area appesa al genitore non
+// scatta mai; se invece lascia passare il punto succede il contrario.  Per questo
+// la scelta si fa chiedendolo al controllo, non dalla sua classe.
+bool TakesMouse(HWND tool)
+{
+  if (!IsWindowEnabled(tool)) return false;
+  RECT rc;
+  GetWindowRect(tool, &rc);
+  POINT pt{(rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2};
+  MapWindowPoints(nullptr, tool, &pt, 1);
+  return SendMessageA(tool, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y)) != HTTRANSPARENT;
+}
+
+void InstallTip(HWND tool, char* text)
+{
+  HWND owner = GetParent(tool);
+  if (!owner) owner = tool;
+  HWND tt = TipWindow(owner);
+  if (!tt) return;
+  TOOLINFOA ti;
+  std::memset(&ti, 0, sizeof(ti));
+  ti.cbSize = sizeof(ti);
+  ti.hwnd = owner;
+  ti.uId = reinterpret_cast<UINT_PTR>(tool);
+  ti.lpszText = text;
+  if (TakesMouse(tool))
+  {
+    ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+  }
+  else
+  {
+    // Il punto passa oltre il controllo e arriva sul genitore: il palloncino va
+    // appeso all'area che il controllo occupa li' dentro.
+    RECT rc;
+    GetWindowRect(tool, &rc);
+    MapWindowPoints(nullptr, owner, reinterpret_cast<POINT*>(&rc), 2);
+    ti.rect = rc;
+    ti.uFlags = TTF_SUBCLASS;
+  }
+  SendMessageA(tt, TTM_ADDTOOL, 0, reinterpret_cast<LPARAM>(&ti));
+}
+
+void AddTip(HWND tool, const char* text)
+{
+  if (!tool || !text || !*text) return;
+  g_pendingTips.push_back(PendingTip{tool, TipText(text)});
+}
+
+// Installa tutto cio' che AddTip ha messo in coda. Va chiamata dopo che la
+// finestra e' stata mostrata, e nel tick dell'interfaccia per i controlli creati
+// piu' tardi, come le piste ricostruite.
+void FlushTips()
+{
+  if (g_pendingTips.empty()) return;
+  std::vector<PendingTip> pending;
+  pending.swap(g_pendingTips);
+  for (const PendingTip& t : pending)
+    if (IsWindow(t.tool)) InstallTip(t.tool, t.text);
+}
+
+
+// Convenience helper to create one Win32 control, give it the suit's font, the
+// role its colour comes from, and the subclass that keeps that colour while the
+// control itself keeps doing its job.
 HWND AddControl(HWND parent, const char* cls, const char* text, DWORD style,
-                int x, int y, int w, int h, int id, bool visible = true)
+                int x, int y, int w, int h, int id, bool visible = true,
+                const char* tip = nullptr, int role = -1)
 {
   HWND c = CreateWindowExA(0, cls, text,
                            WS_CHILD | (visible ? WS_VISIBLE : 0) | style,
                            x, y, w, h, parent,
                            reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                            g_hInst, nullptr);
-  SendMessageA(c, WM_SETFONT,
-               reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+  SendMessageA(c, WM_SETFONT, reinterpret_cast<WPARAM>(UiFont()), TRUE);
+  if (role < 0) role = RoleFor(cls, text, style);
+  SetPropA(c, kRoleProperty, reinterpret_cast<HANDLE>(static_cast<INT_PTR>(role)));
+  DressControl(c, cls);
+  AddTip(c, tip);
   return c;
 }
 
@@ -1896,6 +2074,19 @@ void FillRefreshCombo(HWND h)
     SendMessageA(h, CB_SETITEMDATA, idx, static_cast<LPARAM>(kMeterRefreshChoices[i]));
   }
   SelectComboItemByData(h, g_meterRefreshMs);
+}
+
+// The list of suits. The names are written here, in this program: they are not
+// the names of the design the numbers were measured from.
+void FillThemeCombo(HWND h)
+{
+  SendMessageA(h, CB_RESETCONTENT, 0, 0);
+  for (int i = 0; i < kNumThemes; ++i) {
+    LRESULT idx = SendMessageA(h, CB_ADDSTRING, 0,
+                               reinterpret_cast<LPARAM>(kThemes[i].name));
+    SendMessageA(h, CB_SETITEMDATA, idx, static_cast<LPARAM>(i));
+  }
+  SelectComboItemByData(h, g_themeIndex);
 }
 
 // ------------------------------------------------------- the tempo text box
@@ -2206,68 +2397,117 @@ void CreateTimingPanel(HWND h)
   const int ctlC2 = kTimingTop + 170, numC2 = kTimingTop + 196;
   const int col1 = kTimingLeft, col2 = 178, col3 = 274;
 
-  AddControl(h, "STATIC", "Tempo (BPM):", SS_LEFT, col1, labelA, 110, 14, 0);
+  AddControl(h, "STATIC", "Tempo (BPM):", SS_LEFT, col1, labelA, 110, 14, 0,
+             true, "Tempo della sessione. Puoi scriverlo a mano, batterlo con TAP, "
+                   "o farlo nascere dal primo giro registrato.");
   // The box is empty at the start because the session has no tempo yet; TAP,
   // a typed number or the first loop fill it.
   HWND tempo = AddControl(h, "EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP | WS_GROUP,
                           col1, ctlA, 96, 24, IDC_EDIT_TEMPO);
+  // The tempo is a number, and the kit writes numbers in the monospaced face so
+  // the digits do not jump sideways while they are typed.
+  SendMessageA(tempo, WM_SETFONT, reinterpret_cast<WPARAM>(MonoFontOf(rn::kFont_monospaced.px)),
+               TRUE);
   g_tempoEditPrev = reinterpret_cast<WNDPROC>(
       SetWindowLongPtrA(tempo, GWLP_WNDPROC,
                         reinterpret_cast<LONG_PTR>(TempoEditProc)));
+  // Il subclassing qui sopra sostituisce la window proc del controllo, e un
+  // gancio messo prima cadrebbe con essa: il palloncino di questo EDIT arriva
+  // per ultimo perche' FlushTips installa la coda a finestra gia' creata.
+  AddTip(tempo, "BPM: cifre, un punto, due decimali. Cancellarla rimette "
+                "la sessione senza tempo.");
   SendMessageA(tempo, EM_SETCUEBANNER, TRUE,
                reinterpret_cast<LPARAM>("senza tempo"));
   AddControl(h, "BUTTON", "TAP", BS_PUSHBUTTON | WS_TABSTOP,
-             col1 + 102, ctlA - 1, 48, 26, IDC_BTN_TAP);
-  AddControl(h, "STATIC", "Beat:", SS_LEFT, col2, labelA, 88, 14, 0);
+             col1 + 102, ctlA - 1, 48, 26, IDC_BTN_TAP,
+             true, "Batti il tempo qui, o sulla barra Spazi: la media degli ultimi "
+                   "colpi decide i BPM.");
+  AddControl(h, "STATIC", "Beat:", SS_LEFT, col2, labelA, 88, 14, 0,
+            true, "Battute per misura e nota che porta il battito (la voce Beat "
+                  "dell'RC-505). Non si cambia con un loop gia registrato.");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-             col2, ctlA, 88, 240, IDC_CMB_BEAT);
-  AddControl(h, "STATIC", "Misure del loop:", SS_LEFT, col3, labelA, 110, 14, 0);
+             col2, ctlA, 88, 240, IDC_CMB_BEAT,
+             true, "Battute per misura e nota che porta il battito (la voce Beat "
+                   "dell'RC-505). Non si cambia con un loop gia registrato.");
+  AddControl(h, "STATIC", "Misure del loop:", SS_LEFT, col3, labelA, 110, 14, 0,
+            true, "Durata del giro di tutta la sessione: AUTO la prende dal primo "
+                  "take chiuso, le cifre la impongono.");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-             col3, ctlA, 96, 240, IDC_CMB_LOOPLEN);
+             col3, ctlA, 96, 240, IDC_CMB_LOOPLEN,
+             true, "Durata del giro di tutta la sessione: AUTO la prende dal primo "
+                   "take chiuso, le cifre la impongono.");
 
-  AddControl(h, "STATIC", "Quantize:", SS_LEFT, col1, labelB, 96, 14, 0);
+  AddControl(h, "STATIC", "Quantize:", SS_LEFT, col1, labelB, 96, 14, 0,
+             true, "Su quale confine cadono i comandi: con BATTUTA o MISURA il via "
+                   "aspetta il bordo, con REC END risponde sulla pressione.");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-             col1, ctlB, 96, 200, IDC_CMB_QUANTIZE);
-  AddControl(h, "STATIC", "Count-in REC:", SS_LEFT, col2, labelB, 88, 14, 0);
+             col1, ctlB, 96, 200, IDC_CMB_QUANTIZE,
+             true, "Su quale confine cadono i comandi: con BATTUTA o MISURA il via "
+                   "aspetta il bordo, con REC END risponde sulla pressione.");
+  AddControl(h, "STATIC", "Count-in REC:", SS_LEFT, col2, labelB, 88, 14, 0,
+             true, "Quante misure di conteggio sente l'uscita prima che la "
+                   "registrazione parta.");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-             col2, ctlB, 88, 200, IDC_CMB_CIN_REC);
-  AddControl(h, "STATIC", "Count-in PLAY:", SS_LEFT, col3, labelB, 96, 14, 0);
+             col2, ctlB, 88, 200, IDC_CMB_CIN_REC,
+             true, "Quante misure di conteggio sente l'uscita prima che la "
+                   "registrazione parta.");
+  AddControl(h, "STATIC", "Count-in PLAY:", SS_LEFT, col3, labelB, 96, 14, 0,
+             true, "Quante misure di conteggio sente l'uscita prima che una pista "
+                   "vuota vada in play.");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-             col3, ctlB, 96, 200, IDC_CMB_CIN_PLAY);
+             col3, ctlB, 96, 200, IDC_CMB_CIN_PLAY,
+             true, "Quante misure di conteggio sente l'uscita prima che una pista "
+                   "vuota vada in play.");
 
   AddControl(h, "STATIC", "Misure per canale (AUTO/FREE/1-32, con Loop sync):",
-             SS_LEFT, col1, labelC, 330, 14, 0);
+             SS_LEFT, col1, labelC, 330, 14, 0,
+             true, "Quante misure occupa il giro di ogni pista. Vale solo con "
+                   "Loop sync acceso; una pista senza sincronia tiene la durata "
+                   "della sua frase.");
   for (int i = 0; i < kMaxMixerChannels; ++i) {
     const int x = col1 + (i % 4) * kTimingPitch;
     const int ctl = (i < 4) ? ctlC1 : ctlC2;
     const int numY = (i < 4) ? numC1 : numC2;
+    char tip[256];
+    std::snprintf(tip, sizeof(tip), "Pista %d: misura del suo giro dentro la sessione. AUTO segue "
+                      "il loop, FREE ha la durata registrata.", i + 1);
     AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
-               x, ctl, kTimingSlotWidth, 200, IDC_CMB_MEASURE_BASE + i);
+               x, ctl, kTimingSlotWidth, 200, IDC_CMB_MEASURE_BASE + i, true, tip);
     char num[8];
     std::sprintf(num, "%d", i + 1);
     AddControl(h, "STATIC", num, SS_CENTER, x, numY, kTimingSlotWidth, 14,
-               IDC_ST_MEASURE_BASE + i);
+               IDC_ST_MEASURE_BASE + i, true, tip);
   }
 
   // Play:All Start for every channel: the number says which channel the box
   // belongs to, exactly like the o/x grid of the unit.
   const int labelD = kTimingTop + 214, ctlD = kTimingTop + 234;
-  AddControl(h, "STATIC", "Avvio di gruppo:", SS_LEFT, col1, labelD, 138, 14, 0);
-  AddControl(h, "STATIC", "Fade:", SS_LEFT, 162, labelD, 32, 14, 0);
+  AddControl(h, "STATIC", "Avvio di gruppo:", SS_LEFT, col1, labelD, 138, 14, 0,
+             true, "Quali piste entrano quando premi TUTTI AVVIA/STOP.");
+  AddControl(h, "STATIC", "Fade:", SS_LEFT, 162, labelD, 32, 14, 0,
+             true, "Durata della dissolvenza, in misure: e' la stessa per la "
+                   "partenza e per l'arresto di ogni pista.");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
-             198, labelD - 3, 68, 200, IDC_CMB_FADE);
+             198, labelD - 3, 68, 200, IDC_CMB_FADE,
+             true, "Durata della dissolvenza, in misure: e' la stessa per la "
+                   "partenza e per l'arresto di ogni pista.");
   // The metronome is a latching key, not a checkbox: one press starts the
   // click and the button stays down, the next press lets it up. BS_AUTOCHECKBOX
   // with BS_PUSHLIKE is what the channel selector already uses for the same
   // feel; the click itself is rendered by the audio callback.
   AddControl(h, "BUTTON", "Metronomo", BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
-             272, labelD - 3, 130, 26, IDC_BTN_METRONOME);
+             272, labelD - 3, 130, 26, IDC_BTN_METRONOME,
+             true, "Click a due toni sulla griglia della sessione: TI sul primo "
+                   "battere di ogni misura, TA piu' grave sugli altri. Un colpo "
+                   "l'accende, il prossimo lo spegne.");
   for (int i = 0; i < kMaxMixerChannels; ++i) {
     const int x = col1 + i * kGroupPitch;
     char text[8];
     std::sprintf(text, "%d", i + 1);
+    char tip[256];
+    std::snprintf(tip, sizeof(tip), "Pista %d: entra anche lei con TUTTI AVVIA.", i + 1);
     AddControl(h, "BUTTON", text, BS_AUTOCHECKBOX | WS_TABSTOP,
-               x, ctlD, kGroupWidth, 20, IDC_CHK_ALL_BASE + i);
+               x, ctlD, kGroupWidth, 20, IDC_CHK_ALL_BASE + i, true, tip);
   }
 
   // The Track settings of one channel at a time. On the unit these live in the
@@ -2278,37 +2518,59 @@ void CreateTimingPanel(HWND h)
   // The three ON/OFF track settings share the last row: they are the same kind
   // of choice, and the two combos above need the full width to stay readable.
   const int ctlG = kTimingTop + 366;
-  AddControl(h, "STATIC", "Parametri del canale:", SS_LEFT, col1, labelE, 200, 14, 0);
+  AddControl(h, "STATIC", "Parametri del canale:", SS_LEFT, col1, labelE, 200, 14, 0,
+             true, "La riga di numeri qui sotto sceglie quale pista modificano i "
+                   "comandi di questo blocco.");
   for (int i = 0; i < kMaxMixerChannels; ++i) {
     const int x = col1 + i * kGroupPitch;
     char text[8];
     std::sprintf(text, "%d", i + 1);
+    char tip[256];
+    std::snprintf(tip, sizeof(tip), "Mostra i parametri della pista %d.", i + 1);
     // BS_AUTOCHECKBOX, not BS_AUTORADIOBUTTON: the radio class walks its
     // WS_GROUP siblings inside USER32, and this window mixes panel and strip
     // controls in one z-order, so the walk never ends and the UI thread stops
     // answering. RefreshTimingControls already keeps exactly one pressed.
     AddControl(h, "BUTTON", text, BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
-               x, ctlE, kGroupWidth, 22, IDC_TAB_CH_BASE + i);
+               x, ctlE, kGroupWidth, 22, IDC_TAB_CH_BASE + i, true, tip);
   }
-  AddControl(h, "STATIC", "Partenza:", SS_LEFT, col1, labelF, 92, 14, 0);
+  AddControl(h, "STATIC", "Partenza:", SS_LEFT, col1, labelF, 92, 14, 0,
+             true, "Come entra la pista scelta: SUBITO, o in dissolvenza con FADE IN.");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
-             col1, ctlF, 92, 160, IDC_CMB_STARTMODE);
-  AddControl(h, "STATIC", "Arresto:", SS_LEFT, 118, labelF, 112, 14, 0);
+             col1, ctlF, 92, 160, IDC_CMB_STARTMODE,
+             true, "Come entra la pista scelta: SUBITO, o in dissolvenza con FADE IN.");
+  AddControl(h, "STATIC", "Arresto:", SS_LEFT, 118, labelF, 112, 14, 0,
+             true, "Come si ferma: di colpo, in dissolvenza, o finita la passata "
+                   "in corso. Un secondo colpo sul pulsante la ferma subito.");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
-             118, ctlF, 112, 200, IDC_CMB_STOPMODE);
+             118, ctlF, 112, 200, IDC_CMB_STOPMODE,
+             true, "Come si ferma: di colpo, in dissolvenza, o finita la passata "
+                   "in corso. Un secondo colpo sul pulsante la ferma subito.");
   // Rec:Rec Action, the order the round button of every track walks through.
-  AddControl(h, "STATIC", "Azione Rec:", SS_LEFT, 236, labelF, 160, 14, 0);
+  AddControl(h, "STATIC", "Azione Rec:", SS_LEFT, 236, labelF, 160, 14, 0,
+             true, "Che ordine seguono le pressioni del pulsante rotondo di una "
+                   "pista (Rec:Rec Action dell'unita).");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
-             236, ctlF, 160, 160, IDC_CMB_RECACTION);
+             236, ctlF, 160, 160, IDC_CMB_RECACTION,
+             true, "Che ordine seguono le pressioni del pulsante rotondo di una "
+                   "pista (Rec:Rec Action dell'unita).");
   AddControl(h, "BUTTON", "Loop sync", BS_AUTOCHECKBOX | WS_TABSTOP,
-             col1, ctlG, 86, 20, IDC_CHK_LOOPSYNC);
+             col1, ctlG, 86, 20, IDC_CHK_LOOPSYNC,
+             true, "La pista segue la durata del giro della sessione: presa a meta' "
+                   "misura, il suo buffer inizia comunque dal capo del loop.");
   AddControl(h, "BUTTON", "Reverse", BS_AUTOCHECKBOX | WS_TABSTOP,
-             112, ctlG, 74, 20, IDC_CHK_REVERSE);
+             112, ctlG, 74, 20, IDC_CHK_REVERSE,
+             true, "Il loop della pista si legge dall'ultimo campione al primo "
+                   "(Track:Reverse).");
   AddControl(h, "BUTTON", "One shot", BS_AUTOCHECKBOX | WS_TABSTOP,
-             194, ctlG, 84, 20, IDC_CHK_ONESHOT);
+             194, ctlG, 84, 20, IDC_CHK_ONESHOT,
+             true, "La frase suona una volta sola e si ferma alla fine, invece di "
+                   "andare a loop (Track:One-Shot).");
   // What the take does when it reaches the grid end: play, or keep dubbing.
   AddControl(h, "BUTTON", "Fine: dub", BS_AUTOCHECKBOX | WS_TABSTOP,
-             286, ctlG, 110, 20, IDC_CHK_ENDMODE);
+             286, ctlG, 110, 20, IDC_CHK_ENDMODE,
+             true, "Arrivata alla fine del giro la pista ripassa in overdub, invece "
+                   "di mettersi a suonare e basta.");
 }
 
 // WS_CLIPCHILDREN keeps the parent from wiping the controls, but hiding a slot
@@ -2471,6 +2733,7 @@ void RefreshOptionsControls()
   FillRateCombo(GetDlgItem(g_opts, IDC_CMB_RATE));
   FillBufferCombo(GetDlgItem(g_opts, IDC_CMB_BUFFER));
   FillRefreshCombo(GetDlgItem(g_opts, IDC_CMB_REFRESH));
+  FillThemeCombo(GetDlgItem(g_opts, IDC_CMB_THEME));
   // Only useful on a machine without any ASIO driver: advertising a second
   // driver on a system that already has one would be noise.
   if (HWND b = GetDlgItem(g_opts, IDC_BTN_ASIO4ALL))
@@ -2817,6 +3080,15 @@ void ApplyOptionsFromDialog(HWND hopts)
     ApplyMeterRefresh(g_main);
   }
 
+  // The suit is display-only too: it is remembered and painted straight away,
+  // because looking at it is how it gets chosen.
+  const int theme = static_cast<int>(
+      SelectedComboData(GetDlgItem(hopts, IDC_CMB_THEME), g_themeIndex));
+  if (theme != g_themeIndex) {
+    ApplyTheme(theme);
+    SaveThemeSetting();
+  }
+
   HWND hDrv = GetDlgItem(hopts, IDC_CMB_DRIVER);
   int sel = static_cast<int>(SendMessageA(hDrv, CB_GETCURSEL, 0, 0));
   if (sel == CB_ERR) {
@@ -2866,7 +3138,7 @@ void ShowAsioControlPanel()
 void OpenOptions()
 {
   if (!g_opts) {
-    RECT rc{0, 0, 400, 400};
+    RECT rc{0, 0, 400, 424};
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     AdjustWindowRect(&rc, style, FALSE);
     g_opts = CreateWindowExA(0, kOptClass, "Opzioni audio", style,
@@ -2874,46 +3146,91 @@ void OpenOptions()
                              rc.right - rc.left, rc.bottom - rc.top,
                              g_main, nullptr, g_hInst, nullptr);
     if (!g_opts) return;
+    EnableDarkTitle(g_opts);
 
     // Two columns of 170 px: driver and stream on the left, the timing
     // parameters of the session below them, one measure combo per channel.
     AddControl(g_opts, "STATIC", "Driver ASIO (in e uscita stanno nello stesso driver):",
-               SS_LEFT, 20, 12, 360, 18, 0);
+               SS_LEFT, 20, 12, 360, 18, 0, true,
+               "Il driver che porta l'ingresso e l'uscita: il microfono o la scheda "
+               "devono stare tutti e due su questo.");
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               20, 32, 170, 240, IDC_CMB_DRIVER);
+               20, 32, 170, 240, IDC_CMB_DRIVER, true,
+               "Elenco dei driver ASIO trovati nel sistema. Cambiarlo scarica quello "
+               "in uso: premi OK per ricaricare.");
     AddControl(g_opts, "BUTTON", "Opzioni driver", BS_PUSHBUTTON | WS_TABSTOP,
-               210, 30, 170, 24, IDC_BTN_CONTROL_PANEL);
+               210, 30, 170, 24, IDC_BTN_CONTROL_PANEL, true,
+               "Apre il pannello del driver, quando ne ha uno: li si collegano le "
+               "periferiche vere e si regola la latenza.");
 
-    AddControl(g_opts, "STATIC", "Canale di ingresso:", SS_LEFT, 20, 68, 170, 18, 0);
+    AddControl(g_opts, "STATIC", "Canale di ingresso:", SS_LEFT, 20, 68, 170, 18, 0,
+               true, "L'ingresso che il registratore legge: uno solo, come "
+                     "sull'RC-505.");
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               20, 88, 170, 240, IDC_CMB_IN);
-    AddControl(g_opts, "STATIC", "Canale di uscita:", SS_LEFT, 210, 68, 170, 18, 0);
+               20, 88, 170, 240, IDC_CMB_IN, true,
+               "L'ingresso che il registratore legge: uno solo, come sull'RC-505.");
+    AddControl(g_opts, "STATIC", "Canale di uscita:", SS_LEFT, 210, 68, 170, 18, 0,
+               true, "L'uscita dove va il mix di tutte le piste.");
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               210, 88, 170, 240, IDC_CMB_OUT);
+               210, 88, 170, 240, IDC_CMB_OUT, true,
+               "L'uscita dove va il mix di tutte le piste.");
 
-    AddControl(g_opts, "STATIC", "Frequenza di campionamento:", SS_LEFT, 20, 124, 170, 18, 0);
+    AddControl(g_opts, "STATIC", "Frequenza di campionamento:", SS_LEFT, 20, 124, 170, 18, 0,
+               true, "Con che velocita si leggono i campioni. Cambiarla scarta la "
+                     "griglia della sessione, perche i frame di un giro non sono "
+                     "comparabili fra due frequenze.");
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               20, 144, 170, 240, IDC_CMB_RATE);
-    AddControl(g_opts, "STATIC", "Buffer (latenza):", SS_LEFT, 210, 124, 170, 18, 0);
+               20, 144, 170, 240, IDC_CMB_RATE, true,
+               "Con che velocita si leggono i campioni. Cambiarla scarta la griglia "
+               "della sessione, perche i frame di un giro non sono comparabili fra "
+               "due frequenze.");
+    AddControl(g_opts, "STATIC", "Buffer (latenza):", SS_LEFT, 210, 124, 170, 18, 0,
+               true, "Quanti campioni per volta: piu' e' corto, prima senti la voce, "
+                     "pero' la CPU e il driver lo reggono meno.");
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               210, 144, 170, 240, IDC_CMB_BUFFER);
+               210, 144, 170, 240, IDC_CMB_BUFFER, true,
+               "Quanti campioni per volta: piu' e' corto, prima senti la voce, pero' "
+               "la CPU e il driver lo reggono meno.");
 
-    AddControl(g_opts, "STATIC", "Aggiornamento indicatori:", SS_LEFT, 20, 180, 170, 18, 0);
+    AddControl(g_opts, "STATIC", "Aggiornamento indicatori:", SS_LEFT, 20, 180, 170, 18, 0,
+               true, "Ogni quanto si ridisegnano i livelli e le righe di stato. Non "
+                     "tocca l'audio: e' solo la finestra.");
     AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-               20, 200, 170, 200, IDC_CMB_REFRESH);
+               20, 200, 170, 200, IDC_CMB_REFRESH, true,
+               "Ogni quanto si ridisegnano i livelli e le righe di stato. Non tocca "
+               "l'audio: e' solo la finestra.");
     AddControl(g_opts, "BUTTON", "Installa ASIO4ALL", BS_PUSHBUTTON | WS_TABSTOP,
-               210, 200, 170, 24, IDC_BTN_ASIO4ALL);
+               210, 200, 170, 24, IDC_BTN_ASIO4ALL, true,
+               "Scarica e avvia l'installer di ASIO4ALL, il driver che trasforma la "
+               "scheda audio di serie in un driver ASIO.");
 
     // The session tempo is not a driver setting: its panel is on the main
     // window, so this dialog only carries driver and stream parameters.
-    AddControl(g_opts, "STATIC", "", SS_LEFT | WS_BORDER, 20, 236, 360, 112, IDC_ST_INFO);
+    // The console of the driver: a value box, not a panel, so it reads as the
+    // answer of the machine instead of as a group of controls.
+    AddControl(g_opts, "STATIC", "", SS_LEFT | WS_BORDER, 20, 236, 360, 112, IDC_ST_INFO,
+               true, "Che driver e' partito davvero: formati, canali e latenza "
+                     "ottenuti dal flusso.", kRoleDisplay);
+
+    // The suit is a display choice, like the refresh of the meters: nothing in
+    // the audio path depends on it.
+    AddControl(g_opts, "STATIC", "Tema dell'interfaccia:", SS_LEFT, 20, 356, 124, 18, 0,
+               true, "I colori del pannello. Cambia solo come si vede: piste, level "
+                     "e messaggi restano quelli.");
+    AddControl(g_opts, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+               150, 352, 120, 240, IDC_CMB_THEME, true,
+               "I nomi sono di questo programma, non del design da cui vengono le "
+               "misure: e' la stessa griglia con altre tinte.");
     AddControl(g_opts, "BUTTON", "OK", BS_PUSHBUTTON | WS_TABSTOP,
-               20, 360, 84, 28, IDC_BTN_OK);
+               20, 386, 84, 28, IDC_BTN_OK, true,
+               "Applica le scelte qui sopra e avvia il flusso nuovo.");
     AddControl(g_opts, "BUTTON", "Chiudi", BS_PUSHBUTTON | WS_TABSTOP,
-               112, 360, 84, 28, IDC_BTN_CLOSE);
+               112, 386, 84, 28, IDC_BTN_CLOSE, true,
+               "Chiude la finestra senza applicare: le scelte restano com'erano.");
   }
   SafeRefreshOptions();
   ShowWindow(g_opts, SW_SHOW);
+  FlushTips();
   SetForegroundWindow(g_opts);
 }
 
@@ -3267,11 +3584,13 @@ int MeterSegments(float v)
                0, kMeterSegments);
 }
 
-COLORREF MeterColor(int seg)
+// The lit steps of a meter use the three tint of the kit's own VU: green up to
+// the middle, amber on the way up, the red mark at the top.
+rn::Rgb MeterColor(int seg)
 {
-  if (seg >= kMeterSegments - 2) return RGB(226, 64, 52);    // red
-  if (seg >= kMeterSegments - 6) return RGB(250, 190, 40);   // yellow
-  return RGB(64, 214, 120);                                  // green
+  if (seg >= kMeterSegments - 2) return g_pal.vu_meter_meter_high;
+  if (seg >= kMeterSegments - 6) return g_pal.vu_meter_meter_middle;
+  return g_pal.vu_meter_meter_low;
 }
 
 LRESULT CALLBACK MeterProc(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -3292,16 +3611,13 @@ LRESULT CALLBACK MeterProc(HWND h, UINT m, WPARAM w, LPARAM l)
                           ? MeterSegments(g_meterVal[slot]) : 0;
       const int segW = (rc.right - (kMeterSegments + 1) * kMeterGap) / kMeterSegments;
 
-      HBRUSH bg = CreateSolidBrush(RGB(24, 24, 26));
-      FillRect(dc, &rc, bg);
-      DeleteObject(bg);
+      // The well of the meter is carved into the strip it belongs to.
+      FillSunken(dc, rc, kMeterWell);
       for (int s = 0; s < kMeterSegments; ++s) {
         RECT seg{ kMeterGap + s * (segW + kMeterGap), kMeterGap,
                   0, rc.bottom - kMeterGap };
         seg.right = seg.left + segW;
-        HBRUSH b = CreateSolidBrush(lit > s ? MeterColor(s) : RGB(48, 50, 54));
-        FillRect(dc, &seg, b);
-        DeleteObject(b);
+        FillRect(dc, &seg, RBrush(lit > s ? MeterColor(s) : kMeterRest));
       }
       EndPaint(h, &ps);
       return 0;
@@ -3336,6 +3652,20 @@ void UpdateMeters()
               g_masterMeter);
 }
 
+// ------------------------------------------------------------- track keys
+// Every track owns one column of the keyboard: its three keys are the round
+// button, [stop] and undo, so the whole mixer never needs more than the
+// eight keys of a row. Channel 1 is 1/q/a, channel 2 is 2/w/s and every
+// next channel moves one key to the right. The strips are built before this is
+// read by the keyboard handler, and the hover help of a strip quotes the same
+// table instead of repeating the letters.
+constexpr int kKeyCycle = 0, kKeyStop = 1, kKeyUndo = 2;
+const BYTE kTrackKeys[3][kMaxMixerChannels] = {
+  {'1', '2', '3', '4', '5', '6', '7', '8'},
+  {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I'},
+  {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K'},
+};
+
 // Creates one channel strip. The unit has three controls per track - the round
 // [play/record] button, the [stop] button and the volume fader - and this has
 // the same three, plus the level meter and the readout line that stand for what
@@ -3364,32 +3694,50 @@ void CreateChannelControls(int idx)
 
   char label[32];
   sprintf(label, "Ch %d", idx + 1);
+  char tip[256];
+  std::snprintf(tip, sizeof(tip), "Pista %d: il tasto rotondo registra e rimette in play, STOP la "
+                    "ferma, UNDO le toglie l'ultimo take, la levetta e' il suo volume. "
+                    "La sua colonna sulla tastiera e' %c, %c, %c.",
+               idx + 1, kTrackKeys[0][idx], kTrackKeys[1][idx], kTrackKeys[2][idx]);
   g_mixer.ch[idx].label = AddControl(g_main, "STATIC", label, SS_LEFT,
-                                     x + kStripTextLeft, y + 4, 40, 14, 0);
+                                     x + kStripTextLeft, y + 4, 40, 14, 0, true, tip);
 
+  std::snprintf(tip, sizeof(tip), "Pista %d: che sta facendo adesso (vuota, REC, in play o overdub) "
+                    "e quanto dura il suo giro.", idx + 1);
   g_mixer.ch[idx].status = AddControl(g_main, "STATIC", "", SS_LEFT,
                                       x + kStripTextLeft + 44, y + 4, 176, 14,
-                                      IDC_CH_STATUS_BASE + idx);
+                                      IDC_CH_STATUS_BASE + idx, true, tip);
 
+  std::snprintf(tip, sizeof(tip), "Pista %d: premi per registrare il giro. Con un loop gia pronto "
+                    "riparte in overdub, o si rimette in play: lo decide Azione Rec.",
+               idx + 1);
   g_mixer.ch[idx].btn = AddControl(g_main, kBtnClass, "", WS_TABSTOP,
                                    x + kBtnLeft, y + kBtnTop, kBtnSize, kBtnSize,
-                                   IDC_CH_BTN_BASE + idx);
+                                   IDC_CH_BTN_BASE + idx, true, tip);
 
+  std::snprintf(tip, sizeof(tip), "Ferma la pista %d secondo il suo Arresto; un secondo colpo la "
+                    "ferma subito. Tenendola due secondi cancella anche il loop.",
+               idx + 1);
   g_mixer.ch[idx].stop = AddControl(g_main, kStopClass, "", WS_TABSTOP,
                                     x + kStopLeft, y + kStopTop, kStopSize, kStopSize,
-                                    IDC_CH_STOP_BASE + idx);
+                                    IDC_CH_STOP_BASE + idx, true, tip);
 
   // The undo of this track: the unit routes the history through its global
   // selector, here a mistake on a channel is corrected on that channel.
+  std::snprintf(tip, sizeof(tip), "Toglie l'ultimo take della pista %d, una passata alla volta. "
+                    "Si spegne mentre la pista registra o quando non c'e' piu' "
+                    "niente da scalare.", idx + 1);
   g_mixer.ch[idx].undo = AddControl(g_main, kUndoClass, "", WS_TABSTOP,
                                     x + kUndoLeft, y + kUndoTop, kUndoSize, kUndoSize,
-                                    IDC_CH_UNDO_BASE + idx);
+                                    IDC_CH_UNDO_BASE + idx, true, tip);
   g_mixer.ch[idx].undoReady = 0;
 
   g_meterVal[idx] = 0.0f;
+  std::snprintf(tip, sizeof(tip), "Livello della pista %d: durante la registrazione mostra cio' che "
+                    "sta entrando, in play quello che suona.", idx + 1);
   g_mixer.ch[idx].meter = AddControl(g_main, kMeterClass, "", 0,
                                      x + kMeterX, y + 6, kMeterWidth, kMeterHeight,
-                                     IDC_CH_METER_BASE + idx);
+                                     IDC_CH_METER_BASE + idx, true, tip);
 
   // The fader of the track, beside its three buttons.
   //
@@ -3397,10 +3745,12 @@ void CreateChannelControls(int idx)
   // and position exist, and a strip added to a shown window keeps that
   // thumb-less picture until it is clicked. The master fader never shows the
   // defect because it is built while the window is still hidden.
+  std::snprintf(tip, sizeof(tip), "Volume della pista %d, da 0 a 100: si somma al Master, non e' "
+                    "il livello del registratore.", idx + 1);
   HWND slider = AddControl(g_main, "msctls_trackbar32", "",
                            TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
                            x + kFaderLeft, y + 27, kRowWidth - kFaderLeft - 8,
-                           22, IDC_CH_SLIDER_BASE + idx, false);
+                           22, IDC_CH_SLIDER_BASE + idx, false, tip);
   SendMessageA(slider, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
   SendMessageA(slider, TBM_SETPOS, TRUE, 80);
   ShowWindow(slider, SW_SHOW);
@@ -4171,14 +4521,15 @@ void InvalidateTrackButtons()
 
 // The LED of the button, in the colours the unit prints in its legend:
 // rosso registrazione, giallo sovraincisione, verde riproduzione, spento
-// arrestato.
-COLORREF TrackLedColor(int led)
+// arrestato. They come from the machine and not from the suit, so the same three
+// roles are used in every theme.
+rn::Rgb TrackLedColor(int led)
 {
   switch (led) {
-    case 1: return RGB(216, 56, 46);
-    case 2: return RGB(236, 172, 44);
-    case 3: return RGB(62, 196, 104);
-    default: return RGB(78, 80, 86);
+    case 1: return g_pal.default_color_01;
+    case 2: return g_pal.pattern_default_font_volume;
+    case 3: return g_pal.slider;
+    default: return g_pal.stand_by_selection_back;
   }
 }
 
@@ -4207,7 +4558,7 @@ LRESULT CALLBACK TrackButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
       HDC dc = BeginPaint(h, &ps);
       RECT rc{};
       GetClientRect(h, &rc);
-      FillRect(dc, &rc, static_cast<HBRUSH>(GetSysColorBrush(COLOR_BTNFACE)));
+      FillRect(dc, &rc, RBrush(SurfaceBehind(h)));
 
       int led = 0;
       int blink = 0;
@@ -4215,23 +4566,26 @@ LRESULT CALLBACK TrackButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
         led = g_mixer.ch[idx].led;
         blink = g_mixer.ch[idx].blink;
       }
-      COLORREF col = TrackLedColor(led);
+      rn::Rgb col = TrackLedColor(led);
       // Both blinks are green: an undo waiting, or a stop still running out.
       if (blink) col = g_blinkOn ? TrackLedColor(3) : TrackLedColor(0);
 
       const int d = ((rc.right < rc.bottom ? rc.right : rc.bottom) - 6) & ~1;
       const int left = (rc.right - d) / 2;
       const int top = (rc.bottom - d) / 2;
-      HBRUSH body = CreateSolidBrush(col);
-      HPEN ring = CreatePen(PS_SOLID, 1, RGB(30, 31, 35));
-      HGDIOBJ oldBrush = SelectObject(dc, body);
-      HGDIOBJ oldPen = SelectObject(dc, ring);
+      const rn::Edges edge = rn::ButtonBevel(col);
+      HGDIOBJ oldBrush = SelectObject(dc, RBrush(col));
+      HGDIOBJ oldPen = SelectObject(dc, RPen(edge.bottom, 1));
       Ellipse(dc, left, top, left + d, top + d);
+      // The light side of the same relief, as an inner ring: GDI gives a shape one
+      // pen only, so the highlight is drawn as its own ellipse.
+      SelectObject(dc, RPen(edge.top, 1));
+      SelectObject(dc, GetStockObject(NULL_BRUSH));
+      Ellipse(dc, left + 1, top + 1, left + d, top + d);
 
       // The play/record marking printed on the button of the unit.
       SelectObject(dc, GetStockObject(NULL_PEN));
-      HBRUSH ink = CreateSolidBrush(RGB(242, 242, 244));
-      SelectObject(dc, ink);
+      SelectObject(dc, RBrush(rn::BestTextOn(col)));
       const int cx = left + d / 2;
       const int cy = top + d / 2;
       const int t = d / 5;
@@ -4243,9 +4597,6 @@ LRESULT CALLBACK TrackButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
 
       SelectObject(dc, oldBrush);
       SelectObject(dc, oldPen);
-      DeleteObject(ink);
-      DeleteObject(body);
-      DeleteObject(ring);
       EndPaint(h, &ps);
       return 0;
     }
@@ -4290,20 +4641,23 @@ LRESULT CALLBACK StopButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
       HDC dc = BeginPaint(h, &ps);
       RECT rc{};
       GetClientRect(h, &rc);
-      FillRect(dc, &rc, static_cast<HBRUSH>(GetSysColorBrush(COLOR_BTNFACE)));
+      FillRect(dc, &rc, RBrush(SurfaceBehind(h)));
 
       const int inset = 2;
       RECT body{inset, inset, rc.right - inset, rc.bottom - inset};
-      HBRUSH fill = CreateSolidBrush(RGB(78, 80, 86));
-      HPEN ring = CreatePen(PS_SOLID, 1, RGB(30, 31, 35));
-      HGDIOBJ oldBrush = SelectObject(dc, fill);
-      HGDIOBJ oldPen = SelectObject(dc, ring);
+      rn::Rgb face = rn::control_default(g_pal);
+      if (GetCapture() == h) face = rn::Pressed(face);
+      const rn::Edges edge = rn::ButtonBevel(face);
+      HGDIOBJ oldBrush = SelectObject(dc, RBrush(face));
+      HGDIOBJ oldPen = SelectObject(dc, RPen(edge.bottom, 1));
       RoundRect(dc, body.left, body.top, body.right, body.bottom, 6, 6);
+      SelectObject(dc, RPen(edge.top, 1));
+      SelectObject(dc, GetStockObject(NULL_BRUSH));
+      RoundRect(dc, body.left + 1, body.top + 1, body.right, body.bottom, 6, 6);
 
       // The square printed on the button of the unit.
       SelectObject(dc, GetStockObject(NULL_PEN));
-      HBRUSH ink = CreateSolidBrush(RGB(242, 242, 244));
-      SelectObject(dc, ink);
+      SelectObject(dc, RBrush(rn::BestTextOn(face)));
       const int s = ((rc.right < rc.bottom ? rc.right : rc.bottom) - inset * 2) / 3;
       const int cx = (rc.left + rc.right) / 2;
       const int cy = (rc.top + rc.bottom) / 2;
@@ -4311,9 +4665,6 @@ LRESULT CALLBACK StopButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
 
       SelectObject(dc, oldBrush);
       SelectObject(dc, oldPen);
-      DeleteObject(ink);
-      DeleteObject(fill);
-      DeleteObject(ring);
       EndPaint(h, &ps);
       return 0;
     }
@@ -4328,7 +4679,7 @@ LRESULT CALLBACK StopButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
 // the lower left up to the top, where the head points back. Sampled by hand
 // instead of with Arc() because the sweep direction of that call is not worth
 // guessing at.
-void PaintUndoGlyph(HDC dc, int cx, int cy, int r, COLORREF ink)
+void PaintUndoGlyph(HDC dc, int cx, int cy, int r, rn::Rgb ink)
 {
   const double kPi = 3.14159265358979323846;
   POINT ring[10];
@@ -4337,21 +4688,17 @@ void PaintUndoGlyph(HDC dc, int cx, int cy, int r, COLORREF ink)
     ring[i].x = cx + static_cast<long>(std::lround(r * std::cos(a)));
     ring[i].y = cy + static_cast<long>(std::lround(r * std::sin(a)));
   }
-  HPEN pen = CreatePen(PS_SOLID, 2, ink);
-  HGDIOBJ old = SelectObject(dc, pen);
+  HGDIOBJ old = SelectObject(dc, RPen(ink, 2));
   Polyline(dc, ring, 10);
   SelectObject(dc, old);
-  DeleteObject(pen);
 
   const POINT head[3] = { { ring[9].x - 4, ring[9].y },
                           { ring[9].x + 1, ring[9].y - 3 },
                           { ring[9].x + 1, ring[9].y + 3 } };
-  HBRUSH fill = CreateSolidBrush(ink);
-  old = SelectObject(dc, fill);
+  old = SelectObject(dc, RBrush(ink));
   SelectObject(dc, GetStockObject(NULL_PEN));
   Polygon(dc, head, 3);
   SelectObject(dc, old);
-  DeleteObject(fill);
 }
 
 // The undo button of one track. The unit routes the history through its global
@@ -4381,23 +4728,29 @@ LRESULT CALLBACK UndoButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
       HDC dc = BeginPaint(h, &ps);
       RECT rc{};
       GetClientRect(h, &rc);
-      FillRect(dc, &rc, static_cast<HBRUSH>(GetSysColorBrush(COLOR_BTNFACE)));
+      FillRect(dc, &rc, RBrush(SurfaceBehind(h)));
 
       const int ready = valid ? g_mixer.ch[idx].undoReady : 0;
       const int inset = 1;
       RECT body{inset, inset, rc.right - inset, rc.bottom - inset};
-      HBRUSH fill = CreateSolidBrush(ready ? RGB(78, 80, 86) : RGB(205, 207, 212));
-      HPEN ring = CreatePen(PS_SOLID, 1, ready ? RGB(30, 31, 35) : RGB(176, 178, 184));
-      HGDIOBJ oldBrush = SelectObject(dc, fill);
-      HGDIOBJ oldPen = SelectObject(dc, ring);
+      // A step back that exists is a control; one that does not is the same
+      // control sunk into the strip, which is how the kit marks a dead value.
+      rn::Rgb face = rn::control_default(g_pal);
+      if (!ready) face = rn::Disabled(face);
+      else if (GetCapture() == h) face = rn::Pressed(face);
+      const rn::Edges edge = rn::ButtonBevel(face);
+      HGDIOBJ oldBrush = SelectObject(dc, RBrush(face));
+      HGDIOBJ oldPen = SelectObject(dc, RPen(edge.bottom, 1));
       RoundRect(dc, body.left, body.top, body.right, body.bottom, 6, 6);
+      SelectObject(dc, RPen(edge.top, 1));
+      SelectObject(dc, GetStockObject(NULL_BRUSH));
+      RoundRect(dc, body.left + 1, body.top + 1, body.right, body.bottom, 6, 6);
       PaintUndoGlyph(dc, (rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2, 6,
-                     ready ? RGB(242, 242, 244) : RGB(150, 152, 158));
+                     ready ? rn::text_on_control(g_pal)
+                           : rn::Disabled(rn::text_on_control(g_pal)));
 
       SelectObject(dc, oldBrush);
       SelectObject(dc, oldPen);
-      DeleteObject(fill);
-      DeleteObject(ring);
       EndPaint(h, &ps);
       return 0;
     }
@@ -4407,18 +4760,6 @@ LRESULT CALLBACK UndoButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
       return DefWindowProcA(h, m, w, l);
   }
 }
-
-// ------------------------------------------------------------- track keys
-// Every track owns one column of the keyboard: its three keys are the round
-// button, [stop] and undo, so the whole mixer never needs more than the
-// eight keys of a row. Channel 1 is 1/q/a, channel 2 is 2/w/s and every
-// next channel moves one key to the right.
-constexpr int kKeyCycle = 0, kKeyStop = 1, kKeyUndo = 2;
-const BYTE kTrackKeys[3][kMaxMixerChannels] = {
-  {'1', '2', '3', '4', '5', '6', '7', '8'},
-  {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I'},
-  {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K'},
-};
 
 // Resolves a key into the channel it belongs to and the action it stands for.
 bool TrackKeyFor(WPARAM key, int& idx, int& action)
@@ -5458,8 +5799,19 @@ void ImportProject(HWND parent)
 // Window procedure for the options popup (controls, combos, refresh actions).
 LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
-  (void)l;
   switch (m) {
+    case WM_ERASEBKGND: {
+      RECT rc;
+      GetClientRect(h, &rc);
+      FillRect(reinterpret_cast<HDC>(w), &rc, RBrush(rn::surface_base(g_pal)));
+      return 1;
+    }
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLORLISTBOX:
+      return reinterpret_cast<LRESULT>(
+          ThemeColor(reinterpret_cast<HWND>(l), reinterpret_cast<HDC>(w)));
     case kMsgUnloadSelectedDriver:
       if (g_driverOpInProgress) return 0;
       g_driverOpInProgress = true;
@@ -5507,10 +5859,17 @@ LRESULT CALLBACK OptProc(HWND h, UINT m, WPARAM w, LPARAM l)
         case IDC_CMB_REFRESH:
           // Staged, apply on OK.
           break;
+        case IDC_CMB_THEME:
+          // Staged, apply on OK: the suit changes with the other choices.
+          break;
       }
       break;
     }
     case WM_ACTIVATE:
+      if (LOWORD(w) == WA_INACTIVE) {
+        PopTips(h);   // la nota si sfila da sola, senza passarci sopra
+        break;
+      }
       // When window regains focus (e.g., after closing ASIO control panel),
       // refresh all controls in case driver settings changed
       if (LOWORD(w) != WA_INACTIVE && !g_driverOpInProgress) {
@@ -6055,7 +6414,7 @@ void PaintSplashKeys(HDC dc, int top)
   const int rowShift[3] = {0, 5, 8};
   const int pitch = kKeyCellW + kKeyGap;
 
-  SetTextColor(dc, RGB(40, 40, 40));
+  SetTextColor(dc, Cr(rn::text_secondary(g_pal)));
   RECT head{ kSplashTextL, top, kSplashTextL + kSplashTextW, top + 14 };
   DrawTextA(dc, "Tasti di una pista, dall'alto in basso:", -1, &head, DT_LEFT);
 
@@ -6066,29 +6425,26 @@ void PaintSplashKeys(HDC dc, int top)
     DrawTextA(dc, KeyNameFor(kTrackKeys[0][c]), -1, &num, DT_CENTER | DT_SINGLELINE);
   }
 
-  HBRUSH face = CreateSolidBrush(RGB(255, 255, 255));
-  HBRUSH shade = CreateSolidBrush(RGB(206, 206, 202));
-  HPEN edge = CreatePen(PS_SOLID, 1, RGB(150, 150, 148));
-  // A bigger legend than the text around it, so a comma is not read as a dot.
-  HFONT caps = CreateFontA(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                           DEFAULT_QUALITY, DEFAULT_PITCH | FF_SWISS, "Segoe UI");
+  // The cap of a key is a control of the kit: same face, same relief.
+  const rn::Rgb face = rn::control_default(g_pal);
+  const rn::Edges edge = rn::ButtonBevel(face);
+  HFONT caps = FontOf(rn::kFont_standard_big.px, false);
   HGDIOBJ oldFont = SelectObject(dc, caps);
-  HGDIOBJ oldBrush = SelectObject(dc, face);
-  HGDIOBJ oldPen = SelectObject(dc, edge);
+  HGDIOBJ oldBrush = SelectObject(dc, RBrush(face));
+  HGDIOBJ oldPen = SelectObject(dc, RPen(edge.bottom, 1));
   for (int r = 0; r < 3; ++r) {
     const int ry = top + 34 + r * (kKeyCellH + kKeyRowGap);
     const int rx = kKeyGridX + (pitch * rowShift[r]) / 10;
-    SetTextColor(dc, RGB(70, 70, 66));
+    SetTextColor(dc, Cr(rn::text_secondary(g_pal)));
     RECT name{ kSplashTextL, ry, rx - 6, ry + kKeyCellH };
     DrawTextA(dc, rowNames[r], -1, &name, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-    SetTextColor(dc, RGB(40, 40, 40));
+    SetTextColor(dc, Cr(rn::text_on_control(g_pal)));
     for (int c = 0; c < kMaxMixerChannels; ++c) {
       const int cx = rx + c * pitch;
       // The cap sits on a shadow one pixel down, like a real key.
-      SelectObject(dc, shade);
+      SelectObject(dc, RBrush(edge.bottom));
       RoundRect(dc, cx, ry + 1, cx + kKeyCellW, ry + kKeyCellH + 1, 6, 6);
-      SelectObject(dc, face);
+      SelectObject(dc, RBrush(face));
       RoundRect(dc, cx, ry, cx + kKeyCellW, ry + kKeyCellH, 6, 6);
       RECT cell{ cx, ry, cx + kKeyCellW, ry + kKeyCellH };
       DrawTextA(dc, KeyNameFor(kTrackKeys[r][c]), -1, &cell, DT_CENTER | DT_SINGLELINE);
@@ -6097,12 +6453,8 @@ void PaintSplashKeys(HDC dc, int top)
   SelectObject(dc, oldBrush);
   SelectObject(dc, oldPen);
   SelectObject(dc, oldFont);
-  DeleteObject(caps);
-  DeleteObject(face);
-  DeleteObject(shade);
-  DeleteObject(edge);
 
-  SetTextColor(dc, RGB(70, 70, 66));
+  SetTextColor(dc, Cr(rn::text_secondary(g_pal)));
   RECT plus{ kSplashTextL, top + 34 + 3 * (kKeyCellH + kKeyRowGap),
              kSplashTextL + kSplashTextW, top + kSplashKeysHeight };
   DrawTextA(dc, "Otto piste, tutte gia' pronte quando il programma si apre.",
@@ -6114,7 +6466,7 @@ void PaintSplashKeys(HDC dc, int top)
 int SplashNeededHeight(HWND h)
 {
   HDC dc = GetDC(h);
-  HFONT old = static_cast<HFONT>(SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT)));
+  HFONT old = static_cast<HFONT>(SelectObject(dc, UiFont()));
   int y = kSplashBodyTop;
   for (int i = 0; i < kSplashStepCount; ++i) {
     RECT box{ kSplashTextL, y, kSplashTextL + kSplashTextW, y };
@@ -6135,24 +6487,20 @@ void PaintSplash(HWND h)
 
   RECT cl;
   GetClientRect(h, &cl);
-  HBRUSH bg = CreateSolidBrush(RGB(252, 252, 250));
-  FillRect(dc, &cl, bg);
-  DeleteObject(bg);
+  FillRect(dc, &cl, RBrush(rn::surface_base(g_pal)));
   SetBkMode(dc, TRANSPARENT);
 
   RECT title{ kSplashTextL, 16, kSplashTextL + kSplashTextW, 46 };
   HFONT oldFont = static_cast<HFONT>(SelectObject(dc, g_splashTitleFont));
-  SetTextColor(dc, RGB(16, 16, 16));
+  SetTextColor(dc, Cr(rn::text_strong(g_pal)));
   DrawTextA(dc, "CindyLooper - come si usa", -1, &title, DT_LEFT | DT_WORDBREAK);
   SelectObject(dc, oldFont);
 
-  HBRUSH rule = CreateSolidBrush(RGB(198, 198, 192));
   RECT sep{ kSplashTextL, 52, kSplashTextL + kSplashTextW, 54 };
-  FillRect(dc, &sep, rule);
-  DeleteObject(rule);
+  FillRect(dc, &sep, RBrush(rn::border_scroll(g_pal)));
 
-  oldFont = static_cast<HFONT>(SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT)));
-  SetTextColor(dc, RGB(40, 40, 40));
+  oldFont = static_cast<HFONT>(SelectObject(dc, UiFont()));
+  SetTextColor(dc, Cr(rn::text_primary(g_pal)));
   int y = kSplashBodyTop;
   for (int i = 0; i < kSplashStepCount; ++i) {
     RECT box{ kSplashTextL, y, kSplashTextL + kSplashTextW, y };
@@ -6166,7 +6514,7 @@ void PaintSplash(HWND h)
   PaintSplashKeys(dc, y);
   y += kSplashKeysHeight + kSplashStepGap;
 
-  SetTextColor(dc, RGB(110, 110, 105));
+  SetTextColor(dc, Cr(rn::text_muted(g_pal)));
   char note[256];
   std::snprintf(note, sizeof(note), "Versione %s - %s", kAppVersion, kSplashNoteBody);
   // Bottom-anchored, pushed down if the steps grow, and stopped short of the
@@ -6183,12 +6531,13 @@ LRESULT CALLBACK SplashProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
   switch (m) {
     case WM_CREATE: {
-      g_splashTitleFont = CreateFontA(-16, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-                                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                                      CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
-                                      DEFAULT_PITCH | FF_SWISS, "Segoe UI");
+      // The title of the guide is the big step of the kit's scale, bold; the font
+      // itself belongs to the theme cache, so it is never deleted here.
+      g_splashTitleFont = FontOf(rn::kFont_standard_big.px, true);
       AddControl(h, "BUTTON", "Ho capito", BS_PUSHBUTTON | WS_TABSTOP,
-                 kSplashWidth - 112, kSplashHeight - 40, 90, 26, IDC_BTN_SPLASH_OK);
+                 kSplashWidth - 112, kSplashHeight - 40, 90, 26, IDC_BTN_SPLASH_OK,
+                 true, "Chiude la guida senza cambiare niente: la riapri con il "
+                       "pulsante ? in alto a destra.");
       break;
     }
     case WM_SIZE: {
@@ -6203,6 +6552,10 @@ LRESULT CALLBACK SplashProc(HWND h, UINT m, WPARAM w, LPARAM l)
       return 0;
     case WM_ERASEBKGND:
       return 1;   // PaintSplash fills the whole client area
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+      return reinterpret_cast<LRESULT>(
+          ThemeColor(reinterpret_cast<HWND>(l), reinterpret_cast<HDC>(w)));
     case WM_COMMAND:
       if (LOWORD(w) == IDC_BTN_SPLASH_OK) ShowWindow(h, SW_HIDE);
       return 0;
@@ -6210,10 +6563,7 @@ LRESULT CALLBACK SplashProc(HWND h, UINT m, WPARAM w, LPARAM l)
       ShowWindow(h, SW_HIDE);
       return 0;
     case WM_DESTROY:
-      if (g_splashTitleFont) {
-        DeleteObject(g_splashTitleFont);
-        g_splashTitleFont = nullptr;
-      }
+      g_splashTitleFont = nullptr;   // owned by the theme font cache
       if (g_splash == h) g_splash = nullptr;
       return 0;
   }
@@ -6234,6 +6584,7 @@ void ShowSplash()
                                CW_USEDEFAULT, CW_USEDEFAULT, w, h,
                                g_main, nullptr, g_hInst, nullptr);
     if (!g_splash) return;
+    EnableDarkTitle(g_splash);
 
     // Measured once, after creation: the steps wrap with the text and the
     // keyboard map has to stay inside the window.
@@ -6262,6 +6613,7 @@ void ShowSplash()
   }
   ShowWindow(g_splash, SW_SHOW);
   UpdateWindow(g_splash);
+  FlushTips();
   SetForegroundWindow(g_splash);
 }
 
@@ -6269,6 +6621,24 @@ void ShowSplash()
 LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
   switch (m) {
+    // The suit, asked the same way in all three windows.
+    case WM_ERASEBKGND: {
+      RECT rc;
+      GetClientRect(h, &rc);
+      FillRect(reinterpret_cast<HDC>(w), &rc, RBrush(rn::surface_base(g_pal)));
+      return 1;
+    }
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLORLISTBOX:
+      return reinterpret_cast<LRESULT>(
+          ThemeColor(reinterpret_cast<HWND>(l), reinterpret_cast<HDC>(w)));
+    case WM_ACTIVATE:
+      // Chi cambia schermata non deve dover passare sopra al palloncino per
+      // chiuderlo: si sfila da solo quando la finestra perde l'attivazione.
+      if (LOWORD(w) == WA_INACTIVE) PopTips(h);
+      break;
     case kMsgTempoTyped:
       OnTempoEditChanged(reinterpret_cast<HWND>(w));
       return 0;
@@ -6337,48 +6707,71 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     case WM_CREATE:
       AddControl(h, "BUTTON", "Opzioni audio", BS_PUSHBUTTON | WS_TABSTOP,
-                 10, 10, 118, 28, IDC_BTN_OPTIONS);
+                 10, 10, 118, 28, IDC_BTN_OPTIONS,
+                 true, "Driver ASIO, canali di ingresso e uscita, frequenza e "
+                       "latenza del flusso.");
       AddControl(h, "BUTTON", "Importa progetto", BS_PUSHBUTTON | WS_TABSTOP,
-                 134, 10, 116, 28, IDC_BTN_IMPORT);
+                 134, 10, 116, 28, IDC_BTN_IMPORT,
+                 true, "Ricarica i loop e le impostazioni di un progetto salvato.");
       AddControl(h, "BUTTON", "Esporta progetto", BS_PUSHBUTTON | WS_TABSTOP,
-                 256, 10, 114, 28, IDC_BTN_EXPORT);
+                 256, 10, 114, 28, IDC_BTN_EXPORT,
+                 true, "Salva i loop e le impostazioni su un file .json: la storia "
+                       "di undo invece non entra nel progetto.");
       AddControl(h, "BUTTON", "?", BS_PUSHBUTTON | WS_TABSTOP,
-                 378, 10, 28, 28, IDC_BTN_HELP);
+                 378, 10, 28, 28, IDC_BTN_HELP,
+                 true, "Riapre la guida dei primi passi.");
       AddControl(h, "BUTTON", "AVVIA", BS_PUSHBUTTON | WS_TABSTOP,
-                 10, 44, 180, 40, IDC_BTN_TOGGLE);
+                 10, 44, 180, 40, IDC_BTN_TOGGLE,
+                 true, "Avvia o ferma lo streaming del driver. Senza flusso non si "
+                       "sente niente e non si registra.");
       // The [ALL START/STOP] button of the unit: one press starts the tracks
       // marked for it, the next one stops them again.
       AddControl(h, "BUTTON", "TUTTI AVVIA/STOP", BS_PUSHBUTTON | WS_TABSTOP,
-                 196, 44, 212, 40, IDC_BTN_ALL);
-      AddControl(h, "STATIC", "", SS_LEFT, 10, 88, kLeftWidth - 24, 56, IDC_ST_STATUS);
+                 196, 44, 212, 40, IDC_BTN_ALL,
+                 true, "Un colpo ferma quello che suona; il successivo mette in play, "
+                       "sullo stesso confine e dal primo campione, tutte le piste "
+                       "segnate in Avvio di gruppo.");
+      AddControl(h, "STATIC", "", SS_LEFT, 10, 88, kLeftWidth - 24, 56, IDC_ST_STATUS,
+                 true, "Che cosa sta facendo il programma in questo momento: driver, "
+                       "canali e avvisi.");
       CreateTimingPanel(h);
       AddControl(h, "STATIC", "Sessione", SS_LEFT, 10, kTimingTop + kTimingHeight + 8,
-                 120, 18, 0);
+                 120, 18, 0, true,
+                 "Riassunto del tempo in uso: BPM, battute e durata del giro.");
       AddControl(h, "STATIC", "", SS_LEFT | SS_RIGHT, 150, kTimingTop + kTimingHeight + 8,
-                 kLeftWidth - 160, 18, IDC_ST_LOOP);
+                 kLeftWidth - 160, 18, IDC_ST_LOOP, true,
+                 "Riassunto del tempo in uso: BPM, battute e durata del giro.");
       // Measure/beat of the session, the state of every live channel and the
       // track parameters that are switched on, in words instead of the cell
       // display of the unit.
       AddControl(h, "STATIC", "", SS_LEFT,
                  10, kDisplayTop,
-                 kLeftWidth - 24, kDisplayHeight, IDC_ST_POSITION);
+                 kLeftWidth - 24, kDisplayHeight, IDC_ST_POSITION, true,
+                 "Misura e battito in corso, quanto manca alla fine del giro, le "
+                 "piste che suonano e i parametri accesi.");
 
       // Master row: one fader and one meter for the whole output bus.
       AddControl(h, "STATIC", "", SS_LEFT | WS_BORDER, 10, kMasterTop,
                  kRowWidth, kMasterHeight - 4, 0);
-      AddControl(h, "STATIC", "Master", SS_LEFT, 18, kMasterTop + 13, 46, 18, 0);
+      AddControl(h, "STATIC", "Master", SS_LEFT, 18, kMasterTop + 13, 46, 18, 0, true,
+                 "Volume dell'uscita generale, sopra quello delle singole piste.");
       g_masterSlider = AddControl(h, "msctls_trackbar32", "",
                                   TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-                                  68, kMasterTop + 9, 160, 26, IDC_MASTER_SLIDER);
+                                  68, kMasterTop + 9, 160, 26, IDC_MASTER_SLIDER,
+                                  true, "Volume dell'uscita generale, da 0 a 100.");
       SendMessageA(g_masterSlider, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
       SendMessageA(g_masterSlider, TBM_SETPOS, TRUE, 100);
       g_masterMeter = AddControl(h, kMeterClass, "", 0, kMeterX, kMasterTop + 15,
-                                 kMeterWidth, kMeterHeight, IDC_MASTER_METER);
+                                 kMeterWidth, kMeterHeight, IDC_MASTER_METER, true,
+                                 "Livello del mix in uscita, dopo i volumi di pista.");
 
       ApplyMeterRefresh(h);
       StartUpdateCheck(h);
       break;
     case WM_TIMER:
+      // Copertura per i controlli costruiti fuori dalla creazione della finestra,
+      // come le piste ricostruite: la coda e' vuota quasi sempre, costa un test.
+      FlushTips();
       if (w == 2) {
         // Timer 2 lives only while some strip is blinking: the phase only moves
         // pixels, the state itself is what UpdateChannelStrip decides.
@@ -6523,6 +6916,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
 
   g_hInst = hInst;
   InitIniPath();
+  // The suit has to exist before the first control is created: the fonts come out
+  // of the executable and the colours are read while the window is being built.
+  InitThemeFonts(hInst, kFontSansRes, kFontBoldRes, kFontMonoRes);
+  LoadThemeSetting();
   LoadMeterRefresh();
   LoadTimingSettings();
 
@@ -6592,12 +6989,16 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
                            rc.right - rc.left, rc.bottom - rc.top,
                            nullptr, nullptr, hInst, nullptr);
   if (!g_main) { CoUninitialize(); return 1; }
+  EnableDarkTitle(g_main);
   // The strips are built while the window is still hidden, like the master
   // row: a control created on an already-painted window can keep an unpainted
   // label, which is what made "Ch 1" disappear.
   BuildMixerChannels();
   ShowWindow(g_main, show);
   UpdateWindow(g_main);
+  // Da qui in poi la finestra e' finita: i palloncini messi in coda durante la
+  // creazione possono essere agganciati.
+  FlushTips();
 
   // The timing was read from the ini before the window existed.
   RefreshTimingControls();
@@ -6621,6 +7022,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
   delete g_drivers;   // release the driver-list object before COM teardown
   g_drivers = nullptr;
   asioDrivers = nullptr;
+  FreeThemeFonts();
+  FreeThemeGdi();
   if (g_mfReady) MFShutdown();
   CoUninitialize();
   return static_cast<int>(msg.wParam);

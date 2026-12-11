@@ -44,7 +44,7 @@ target_compile_definitions(asio_host PUBLIC
   _CRT_SECURE_NO_WARNINGS)
 
 set(APP_LIBS asio_host ole32 user32 gdi32 advapi32 comctl32
-             shell32 mfplat mfreadwrite mfuuid wininet winmm)
+             shell32 mfplat mfreadwrite mfuuid wininet winmm dwmapi)
 
 add_executable(cindylooper WIN32 src/main.cpp app.rc)
 target_link_libraries(cindylooper PRIVATE ${APP_LIBS})
