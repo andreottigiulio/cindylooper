@@ -39,12 +39,16 @@ try {
   $body = if ($BodyFile) { [IO.File]::ReadAllText((Join-Path $root $BodyFile)) }
           else { 'CindyLooper ' + $Version }
 
+  # The body is sent as UTF-8 bytes on purpose: PowerShell encodes a *string* body
+  # with the console code page, so an accent in the notes reaches GitHub as an
+  # invalid byte and the API answers "Problems parsing JSON".
   $payload = ConvertTo-Json -InputObject ([ordered]@{
     tag_name = $tag; name = 'CindyLooper ' + $Version; body = [string]$body
     draft = $false; prerelease = $false
   })
   $release = Invoke-RestMethod -Method Post -Uri ('https://api.github.com/repos/' + $slug + '/releases') `
-    -Headers $headers -ContentType 'application/json' -Body $payload
+    -Headers $headers -ContentType 'application/json; charset=utf-8' `
+    -Body ([Text.Encoding]::UTF8.GetBytes($payload))
   Write-Output ('release: ' + $release.tag_name + ' id=' + $release.id)
 
   $asset = Invoke-RestMethod -Method Post `

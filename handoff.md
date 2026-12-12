@@ -1,4 +1,4 @@
-# Handoff — CindyLooper 0.4.0 (da pubblicare)
+# Handoff — CindyLooper 0.4.0 (rilasciato)
 
 Stato al 2026-12-12. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
@@ -15,15 +15,14 @@ diciamo nero al 75%". Poi "scala db vera", che apre la voce (2) della tabella di
 parità per il volume. **Vincoli che restano: nessun bitmap dello skin nell'exe,
 nessun testo del `.xrnc`, nessun marchio di terzi nei nomi delle tute** — solo
 valori di colore, metriche e regole di composizione, ridisegnate in GDI.
-Il codice e' `365abba`+`90c5b78` piu' versione e documenti di questo giro; la release
-e' **preparata, non ancora pubblicata** mentre scrivo: zip
+Il codice e' `365abba`+`90c5b78` piu' `23a4e56` di versione e documenti; la release
+e' **pubblicata**: tag annotato `v0.4.0` su origin, zip
 `work/dist/cindylooper-0.4.0-win64.zip` **1336851 byte = 1306 KB** (solo exe +
 README, nessuna `.ini`), md5
 `a3ce328b0e397f2b7225c91669d5ad5c`, sha256
-`137e7366a6754cb134607fc4a437310a61f6e48b9136051f5e7cecb4b0400513`.
-L'ultimo passo di questo giro e' tag annotato `v0.4.0`, push e
-`scripts/publish-release.ps1`; id e `releases/latest` si annotano qui sotto appena
-fatto, come per la 0.3.9.
+`137e7366a6754cb134607fc4a437310a61f6e48b9136051f5e7cecb4b0400513` (uguale al
+`digest` di GitHub, riverificato riscaricando l'asset). Release id `479455586`,
+`releases/latest` risponde `v0.4.0`.
 **Cambia il suono, ed e' la prima cosa da dire se dice che l'audio e' piu' forte**:
 una pista nuova parte da `0 dB` (prima 0.8 = -1.9 dB) e il `Master` parte
 dall'80% (prima 100), quindi il mix e' circa 2 dB piu' caldo. 440 controlli senza
@@ -68,7 +67,7 @@ tastiera `1qaz`..`8ik,`), `v0.3.3` (pannello `Tempo
 sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
 (tempo/beat/misure RC-505, guida al primo avvio).
 
-## Fatto in questo giro (0.4.0, da pubblicare)
+## Fatto in questo giro (0.4.0, rilasciato)
 
 Due commit di codice (`365abba`, `90c5b78`) piu' versione e documenti. Il primo e'
 presentation, il secondo **tocca l'audio**: la legge del guadagno cambia.
@@ -109,6 +108,15 @@ presentation, il secondo **tocca l'audio**: la legge del guadagno cambia.
   ne passa 5 a `PaintFaderScale`). `project.json` continua a salvare il lineare:
   `FaderPosForGain` e' una scansione 0..100 del guadagno piu' vicino, quindi un 0.8
   di una 0.3.x riparte da 67 (0.798).
+- **`scripts/publish-release.ps1` spedisce il corpo in UTF-8** (`:42-52`). La prima
+  pubblicazione di questo giro e' fallita con `{"message":"Problems parsing JSON"}`
+  sul `POST /releases`: `Invoke-RestMethod` con un `-Body` **stringa** lo codifica
+  nella code page della console, quindi l'`o` accentata di "senno'" nel file delle
+  note partiva come `0xF2`, cioe' UTF-8 non valido, e GitHub rispondeva 400. Non
+  erano le note da togliere l'accento: ora il payload e' passato come
+  `[Text.Encoding]::UTF8.GetBytes(...)` con `charset=utf-8`, e le note stanno in
+  italiano come le ha scritte chi prova. Le release precedenti funzionavano perche'
+  i file `release-notes-0.3.*.md` erano stati tenuti ASCII-only.
 
 ## Fatto in questo giro (0.3.9, rilasciato)
 
@@ -1022,8 +1030,8 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   scritta al contrario e dava 3 FAIL).
 - **Prova "le opzioni non fanno piu cadere l'app"**: `powershell -File
   tests/options-alive-probe.ps1` -> `alive after start: True`,
-  `title: CindyLooper 0.3.9`, `alive after options: True` (rieseguita su questa
-  build).
+  `title: CindyLooper 0.4.0`, `alive after options: True` (rieseguita su questa
+  build, 2026-12-12: `options: 1446864`).
 - **Prova del timing dalla UI**: `powershell -File tests/tempo-ui.ps1` — **199
   esiti `OK`, 0 falliti** (`==> tempo panel: tutto ok`, finestra `840x755`)
   sull'albero corrente. Dal 0.3.7 la prova digita nella casella `IDC_EDIT_TEMPO`
@@ -1170,25 +1178,27 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   e import limitato alle DLL di sistema
   (`WININET`, `WINMM`, `MFPlat`, `MFReadWrite`, `ole32`, `SHELL32`, `GDI32`,
   `USER32`, `COMCTL32`, `ADVAPI32`, `KERNEL32` + le `api-ms-win-crt-*`).
-- **Aggiornamento automatico**: `StartUpdateCheck` (`:5844`) confronta il tag di
-  `releases/latest` con `kAppVersion` (`UpdateCheckThread` `:5814`), quindi un
-  0.3.7 gia' installato chiede l'aggiornamento **solo dopo** che la release
-  `v0.3.8` esiste su GitHub — ed esiste dalla pubblicazione di questo giro
-  (`releases/latest` risponde `v0.3.8`, verificato con `curl`). Fino al 2026-12-09
+- **Aggiornamento automatico**: `StartUpdateCheck` (**:6392**) confronta il tag di
+  `releases/latest` con `kAppVersion` (`UpdateCheckThread` **:6362**), quindi un
+  0.3.x gia' installato chiede l'aggiornamento **solo dopo** che la release nuova
+  esiste su GitHub — ed esiste da questo giro (`releases/latest` risponde `v0.4.0`,
+  verificato con `curl` dopo la pubblicazione). Fino al 2026-12-09
   rispondeva ancora `v0.3.3`, e per questo le build locali non venivano offerte a
-  nessuno. `ParseRelease` (`:5586`) prende l'asset
+  nessuno. `ParseRelease` (**:6134**) prende l'asset
   `.zip` con `win64` nel nome e, se GitHub espone il `digest`, l'installazione
   verifica lo SHA-256 prima di sostituire il file.
-- **Pubblicazione**: `scripts/publish-release.ps1 -Version 0.3.8 -BodyFile
-  work/dist/release-notes-0.3.8.md` legge lo slug dal remote git, prende il
+- **Pubblicazione**: `scripts/publish-release.ps1 -Version 0.4.0 -BodyFile
+  work/dist/release-notes-0.4.0.md` legge lo slug dal remote git, prende il
   token dal credential helper di git **in memoria** (mai stampato o salvato) e
   fa i due chiamati REST che su questa macchina `gh` non puo fare: crea la
   release sul tag gia' spinto e carica lo zip come asset. Fa parte dell'HRCR,
   perche' le release sono il modo in cui prova le build sugli altri PC.
-  Esito di questo giro: release `v0.3.8` id `478322238`, asset
-  `cindylooper-0.3.8-win64.zip` da 383584 byte, `digest` di GitHub
-  `sha256:e37ec954e468fb0acb0fe53079ca3cb38b42545a9b73e99ea55821986ba2adf2`
-  uguale allo sha256 calcolato in locale.
+  Esito di questo giro: `main` e il tag `v0.4.0` su origin, release `v0.4.0` id
+  `479455586`, asset `cindylooper-0.4.0-win64.zip` da 1336851 byte, `digest` di
+  GitHub `sha256:137e7366a6754cb134607fc4a437310a61f6e48b9136051f5e7cecb4b0400513`
+  uguale allo sha256 locale **e** a quello della copia riscaricata
+  (`curl` + `sha256sum`, 1336851 byte identici). Il primo tentativo era fallito con
+  `Problems parsing JSON`:vedi il punto sullo script in `Fatto in questo giro`.
 
 ## Semantica da non rompere
 
@@ -1547,9 +1557,8 @@ dell'RC-505 resta `Pan`/`PlayLevel` per pista in dB**, che e' musica e non verni
    `TUTTI STOP` e `TUTTI AVVIA` due volte (l'arrangiamento deve restare composto).
 2. **Pubblicare fa parte dell'HRCR** (chiarito il 2026-12-09: "beh lo devi
    fare. e' implicito nell'hrcr"), e questo giro e' finito li': `main` e il tag
-   `v0.3.8` sono su origin, release GitHub `v0.3.8` id `478322238` con l'asset, e
-   `releases/latest` risponde `v0.3.8`. Il prossimo giro finisce quindi con
-   `scripts/publish-release.ps1`, non con il tag locale; id e hash si annotano nei
+   `v0.4.0` sono su origin, release GitHub `v0.4.0` id `479455586` con l'asset, e
+   `releases/latest` risponde `v0.4.0`. id e hash sono annotati nei
    due punti `Artifact della release` e `Pubblicazione` della sezione `Test`.
 3. **Salvare la memoria corrente** (e lo stato della guida): il numero di piste
    non e' piu' una cosa da salvare, le otto strisce ci sono sempre; resta che un
