@@ -1686,10 +1686,10 @@ int main()
 
   // ------------- 50: il vestito della striscia, confrontato coi pixel del riferimento
   {
-    // Every number the strip paints with was read off the reference screenshot, so the
-    // check is against those readings and not against what the code happens to do:
-    // the unlit channel is #222222 under a #303030 stripe, the amber of the ramp is
-    // #F2A900 over its #CC9100, the peak line is #DE622F, the grip is a button_back
+    // Every number the strip paints with was read off the reference screenshot, and
+    // the two the user corrected are checked against his word: the unlit channel is
+    // #222222 under a #303030 stripe, the ramp runs green to amber to red with a black
+    // lineetta between the rows, the peak line is #DE622F, the grip is a button_back
     // face with #1A1A1A caps, and the track is the slider green between dark pixels.
     char msg[128];
     auto Near = [](rn::Rgb c, uint32_t rgb, int tol) {
@@ -1709,10 +1709,25 @@ int main()
     std::snprintf(msg, sizeof(msg), "giallo della rampa %02X%02X%02X contro F2A900",
                   amber.r, amber.g, amber.b);
     Check(Near(amber, 0xF2A900, 6), msg);
+    // The lineetta has to be a real gap: the reference pairs its rows at 0.842, which
+    // on this screen reads as one continuous bar, so the dim column is black at 75%.
     const rn::Rgb amberDim = rn::Scaled(amber, th::kStripeDim);
-    std::snprintf(msg, sizeof(msg), "riga gemella del giallo %02X%02X%02X contro CC9100",
+    std::snprintf(msg, sizeof(msg), "lineetta del giallo %02X%02X%02X contro 3C2B00",
                   amberDim.r, amberDim.g, amberDim.b);
-    Check(Near(amberDim, 0xCC9100, 2), msg);
+    Check(Near(amberDim, 0x3C2B00, 1), msg);
+    // Green to red, never the violet of the kit's high token: on an 11 px bar a colour
+    // with more blue than green reads purple, and a VU meter is not allowed to.
+    bool noViolet = true, startsGreen = false, endsRed = false;
+    for (int i = 0; i <= 40; ++i) {
+      const double f = i / 40.0;
+      const rn::Rgb c = th::MeterRamp(f);
+      if (c.b > c.g) noViolet = false;
+      if (f <= 0.2 && c.g > c.r && c.g > c.b) startsGreen = true;
+      if (f >= 0.8 && c.r > 0xC0 && c.g < 0x40 && c.b < 0x40) endsRed = true;
+    }
+    Check(noViolet, "la rampa non vira mai al viola: il blu non supera il verde");
+    Check(startsGreen, "la rampa comincia verde come il vu_meter_meter_low del kit");
+    Check(endsRed, "la rampa finisce rossa, non color fragola");
     std::snprintf(msg, sizeof(msg), "riga di picco %02X%02X%02X contro DE622F",
                   th::g_pal.vu_meter_peak.r, th::g_pal.vu_meter_peak.g, th::g_pal.vu_meter_peak.b);
     Check(Near(th::g_pal.vu_meter_peak, 0xDE622F, 0), msg);
@@ -1739,14 +1754,14 @@ int main()
                   gripLow.r, gripLow.g, gripLow.b);
     Check(Near(gripTop, 0x5E5E5E, 2) && Near(gripLow, 0x585858, 2), msg);
 
-    // The marks under the fader have to say what the gain law really gives at that
-    // position, or the scale is decoration: pos/100 IS the multiplier the callback
-    // uses, so 20*log10(pos/100) must be the number written under the tick.
-    FaderMark marks[4];
-    const int markCount = BuildFaderMarks(marks, 4);
-    Check(markCount == 4, "la scala della levetta ha i suoi quattro segni");
+    // A decibel scale is only honest if the number written under a tick is the gain
+    // the callback really applies at that position: FaderGainAt is what the audio
+    // thread multiplies the loop by, so it has to answer 20*log10 of it.
+    FaderMark marks[5];
+    const int markCount = BuildFaderMarks(marks, 5);
+    Check(markCount == 5, "la scala della levetta ha i cinque segni del riferimento");
     for (int i = 0; i < markCount; ++i) {
-      const double db = 20.0 * std::log10(marks[i].pos / 100.0);
+      const double db = 20.0 * std::log10(static_cast<double>(FaderGainAt(marks[i].pos)));
       const int written = std::atoi(marks[i].text);
       std::snprintf(msg, sizeof(msg), "segno '%s' a %d: il guadagno vale %.1f dB",
                     marks[i].text, marks[i].pos, db);
@@ -1757,6 +1772,24 @@ int main()
         Check(marks[i].pos < marks[i - 1].pos, msg);
       }
     }
+    Check(std::strcmp(marks[0].text, "+3") == 0 && marks[0].pos == 100,
+          "la fine della corsa e' +3 dB, come sul riferimento");
+    Check(FaderGainAt(80) == 1.0f, "la striscia parte a 0 dB: 1.0, non 0.8");
+    Check(FaderGainAt(0) == 0.0f && FaderGainAt(5) < FaderGainAt(10) && FaderGainAt(10) > 0.0f,
+          "il fondo della levetta chiude il canale, non lo lascia udibile");
+    std::snprintf(msg, sizeof(msg), "+3 dB vale %.3f in lineare", FaderGainAt(100));
+    Check(std::fabs(FaderGainAt(100) - 1.4125f) < 0.005f, msg);
+    bool louder = true;
+    for (int p = 1; p <= 100; ++p)
+      if (FaderGainAt(p) < FaderGainAt(p - 1)) louder = false;
+    Check(louder, "la levetta sale sempre che il valore salga");
+    bool roundTrip = true;
+    for (int p = 10; p <= 100; ++p)
+      if (FaderPosForGain(FaderGainAt(p)) != p) roundTrip = false;
+    Check(roundTrip, "ogni posizione torna al suo posto rileggendo il guadagno salvato");
+    std::snprintf(msg, sizeof(msg), "un progetto salvato a 0.8 riparte a %d = %.3f",
+                  FaderPosForGain(0.8f), FaderGainAt(FaderPosForGain(0.8f)));
+    Check(std::fabs(FaderGainAt(FaderPosForGain(0.8f)) - 0.8f) < 0.01f, msg);
 
     // Where the tick of a value goes must be where the grip of that value goes, and
     // the grip must never leave the control it is painted on.
@@ -1847,15 +1880,15 @@ int main()
       Check(Pixel(peakX - 1, 7) != 0xDE622F && Pixel(peakX + 2, 7) != 0xDE622F,
             "la riga di picco e' larga due px, non di piu'");
 
-      // At the end of the travel the ramp has reached vu_meter_meter_high, which is
-      // what the reference shows on the last columns of a hot strip.
+      // At the end of the travel the ramp has reached the kit's clip red, and the gap
+      // column is that red at a quarter of itself.
       th::PaintMeter(mem, dummy, mrc, 1.0, 0.0);
       std::snprintf(msg, sizeof(msg), "a fondo scala l'ultima riga e' %06X sopra %06X",
                     Pixel(105, 7), Pixel(106, 7));
-      Check(Near(AsRgb(Pixel(105, 7)), 0xF00251, 0) &&
+      Check(Near(AsRgb(Pixel(105, 7)), 0xFF1200, 0) &&
                 Near(AsRgb(Pixel(106, 7)),
-                     rn::Scaled(rn::Rgb{0xF0, 0x02, 0x51}, th::kStripeDim).argb() & 0x00FFFFFFu, 0),
-            "la coda del meter a fondo scala e' il rosso alto del kit, rigato");
+                     rn::Scaled(rn::Rgb{0xFF, 0x12, 0x00}, th::kStripeDim).argb() & 0x00FFFFFFu, 0),
+            "la coda del meter a fondo scala e' rosso, rigato dal nero");
 
       // The fader, painted by the subclass of the real control at its real size.
       INITCOMMONCONTROLSEX icc{ sizeof(icc), ICC_BAR_CLASSES };

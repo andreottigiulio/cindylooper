@@ -240,14 +240,16 @@ void FillSunken(HDC dc, const RECT& rc, rn::Rgb back)
 // ------------------------------------------------------------------ VU meter
 // The kit's meter, read pixel by pixel off the reference strip: the bar is 11 px
 // thick and carries no frame of its own, and it is striped on a 2 px period over a
-// dark channel - a lit segment is a row of the ramp plus a row at 0.842 of it
-// (#F2A900 over #CC9100, where the kit says vu_meter_meter_middle), an unlit one is a
-// row of #303030 over the #222222 of the channel.
+// dark channel - a lit segment is a row of the ramp plus a row of black over it, an
+// unlit one is a row of #303030 over the #222222 of the channel.
+// The reference pairs its lit rows at 0.842 (#F2A900 over #CC9100), which on this
+// screen is not enough: the bar reads as one continuous colour. The dim row is
+// therefore the same colour at black 75%, which is what makes the dash visible.
 // The peak is a 2 px band in vu_meter_peak (#DE622F, the same value the kit ships),
 // and vu_meter_back_clipped is the back of the bar once the signal is at the end.
 // Turned sideways for the horizontal run of this mixer: the stripes become columns,
 // because in the reference they always cross the travel.
-constexpr double kStripeDim      = 0.842;  // measured dim row of the pair
+constexpr double kStripeDim      = 0.25;   // the gap row: black at 75% of the stripe
 constexpr double kUnlitMix       = 0.09;   // #222222 -> #303030 against vu_meter_meter
 constexpr int    kBarThickness   = 11;     // measured across the travel
 constexpr int    kStripePitch    = 2;
@@ -262,11 +264,15 @@ inline double LevelFraction(float linearPeak)
 
 inline rn::Rgb MeterRamp(double f)
 {
+  // Green to amber to red. The kit's own top token, vu_meter_meter_high (#F00251),
+  // carries as much blue as a third of its red and turns violet on a bar this thin,
+  // so the end of the ramp is taken from vu_meter_back_clipped (#FF1200): the red the
+  // meter is already allowed to show when the signal reaches the end of the travel.
   if (f <= 0.42)
     return rn::Mix(g_pal.vu_meter_meter_low, g_pal.vu_meter_meter_middle, f / 0.42);
   if (f <= 0.68)
-    return rn::Mix(g_pal.vu_meter_meter_middle, g_pal.vu_meter_meter_high, (f - 0.42) / 0.26);
-  return g_pal.vu_meter_meter_high;
+    return rn::Mix(g_pal.vu_meter_meter_middle, g_pal.vu_meter_back_clipped, (f - 0.42) / 0.26);
+  return g_pal.vu_meter_back_clipped;
 }
 
 rn::Rgb VuBarDark()
@@ -295,8 +301,8 @@ inline void PaintMeter(HDC dc, HWND h, const RECT& rc, double level, double hold
     const RECT head{ bar.left + x, bar.top, bar.left + x + 1, bar.bottom };
     FillRect(dc, &head, RBrush(bright));
     // Only what is lit carries the second row of the pair: measured, the dark row of
-    // an unlit segment is the channel itself (#222222), while a lit one is the ramp at
-    // 0.842 of itself (#CC9100 under #F2A900).
+    // an unlit segment is the channel itself (#222222), while a lit one is its colour
+    // pulled down to a quarter, which is the dash the bar is read by.
     if (!lit || x + 1 >= barW) continue;
     const RECT tail{ bar.left + x + 1, bar.top, bar.left + x + 2, bar.bottom };
     FillRect(dc, &tail, RBrush(rn::Scaled(bright, kStripeDim)));

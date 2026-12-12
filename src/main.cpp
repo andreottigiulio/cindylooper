@@ -3648,20 +3648,64 @@ LRESULT CALLBACK MeterProc(HWND h, UINT m, WPARAM w, LPARAM l)
   }
 }
 
-// ------------------------------------------------------------- fader scale
-// The strip fader holds 0..100 and the callback multiplies the loop by that value
-// over 100 (WM_HSCROLL), so the gain a position is really worth in decibels is
-// 20*log10(pos/100). These marks are that law written out the way the reference
-// strip writes its own: 0 dB at the end of the travel, -6 half way, -24 near the
-// start. GripCentre places them, the same function the fader paints the grip with,
-// so a tick is always under the grip that holds that value.
+// ------------------------------------------------------------- fader law
+// The fader is a decibel fader, the way the console one is: what the marks under it
+// say is what the channel really does to the signal. The travel is anchored where a
+// mixer anchors it and the taper between two anchors is a straight line in decibels,
+// which is the only taper that reads as even to the ear:
+//   100 -> +3 dB, 80 -> 0 dB (unity, where a strip starts), 60 -> -3, 40 -> -12,
+//   10 -> -36, and the last ten pixels close the channel down to silence.
+double FaderDbAt(int pos)
+{
+  struct Anchor { int pos; double db; };
+  static const Anchor kAnchors[5] = {
+      {10, -36.0}, {40, -12.0}, {60, -3.0}, {80, 0.0}, {100, 3.0} };
+  if (pos <= kAnchors[0].pos) return kAnchors[0].db;
+  for (int i = 1; i < 5; ++i) {
+    if (pos <= kAnchors[i].pos) {
+      const Anchor& a = kAnchors[i - 1];
+      const Anchor& b = kAnchors[i];
+      return a.db + (b.db - a.db) * (pos - a.pos) / (b.pos - a.pos);
+    }
+  }
+  return kAnchors[4].db;
+}
+
+float FaderGainAt(int pos)
+{
+  const int p = Clamp(pos, 0, 100);
+  if (p <= 0) return 0.0f;
+  // Below the last mark there has to be somewhere left to go: the bottom of the
+  // travel is the -inf of the unit, not a track still audible at a third of it.
+  if (p < 10) return static_cast<float>(p / 10.0) * FaderGainAt(10);
+  return static_cast<float>(std::pow(10.0, FaderDbAt(p) / 20.0));
+}
+
+// A project file holds the linear multiplier it was saved with, so a strip comes back
+// at the gain it had: this is the position whose gain is the nearest one.
+int FaderPosForGain(float gain)
+{
+  if (gain <= 0.0f) return 0;
+  int best = 0;
+  double bestErr = 1e18;
+  for (int p = 0; p <= 100; ++p) {
+    const double err = std::fabs(FaderGainAt(p) - gain);
+    if (err < bestErr) { bestErr = err; best = p; }
+  }
+  return best;
+}
+
+// The marks of the reference strip, sideways: +3 at the end of the travel, 0 dB where
+// a strip starts, and the taper under it. GripCentre places them, the same function the
+// fader paints its grip with, so a tick is always under the grip that holds that value.
 int BuildFaderMarks(FaderMark* out, int max)
 {
-  const int db[4] = { 0, -6, -12, -24 };
-  const int n = max < 4 ? max : 4;
+  static const int kPos[5] = { 100, 80, 60, 40, 10 };
+  static const char* kText[5] = { "+3", "0 dB", "-3", "-12", "-36" };
+  const int n = max < 5 ? max : 5;
   for (int i = 0; i < n; ++i) {
-    out[i].pos = static_cast<int>(std::pow(10.0, db[i] / 20.0) * 100.0 + 0.5);
-    std::snprintf(out[i].text, sizeof(out[i].text), i == 0 ? "0 dB" : "%d", db[i]);
+    out[i].pos = kPos[i];
+    std::snprintf(out[i].text, sizeof(out[i].text), "%s", kText[i]);
   }
   return n;
 }
@@ -3684,8 +3728,8 @@ LRESULT CALLBACK FaderScaleProc(HWND h, UINT m, WPARAM w, LPARAM l)
           SendMessageA(slider, TBM_GETRANGEMIN, 0, reinterpret_cast<LPARAM>(&lo));
           SendMessageA(slider, TBM_GETRANGEMAX, 0, reinterpret_cast<LPARAM>(&hi));
         }
-        FaderMark marks[4];
-        PaintFaderScale(h, dc, rc, lo, hi, marks, BuildFaderMarks(marks, 4));
+        FaderMark marks[5];
+        PaintFaderScale(h, dc, rc, lo, hi, marks, BuildFaderMarks(marks, 5));
       } else {
         FillRect(dc, &rc, RBrush(SurfaceBehind(h)));
       }
@@ -3821,8 +3865,9 @@ void CreateChannelControls(int idx)
   // and position exist, and a strip added to a shown window keeps that
   // thumb-less picture until it is clicked. The master fader never shows the
   // defect because it is built while the window is still hidden.
-  std::snprintf(tip, sizeof(tip), "Volume della pista %d, da 0 a 100: si somma al Master, non e' "
-                    "il livello del registratore.", idx + 1);
+  std::snprintf(tip, sizeof(tip), "Volume della pista %d in decibel, da -inf a +3: 0 dB e' il "
+                    "segnale cosi' com'e'. Si somma al Master, non e' il livello del registratore.",
+                    idx + 1);
   HWND slider = AddControl(g_main, "msctls_trackbar32", "",
                            TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
                            x + kFaderLeft, y + kFaderTop, kRowWidth - kFaderLeft - 8,
@@ -3835,9 +3880,9 @@ void CreateChannelControls(int idx)
   // The marks of the fader, in the band under it. They are a window of their own and
   // not part of the slider's paint because the trackbar only owns the keys' line: a
   // scale drawn inside it would take clicks meant for the grip.
-  std::snprintf(tip, sizeof(tip), "Scala della pista %d: 0 dB e' il valore massimo della levetta, "
-                    "-6 e' meta' del segnale, -24 e' un sedicesimo. La levetta e' lineare, "
-                    "quindi i decibel si leggono dove il guadagno davvero vale cosi'.",
+  std::snprintf(tip, sizeof(tip), "Scala della pista %d in decibel: +3 e' il massimo, 0 dB e' il "
+                    "segnale cosi' com'e' e la striscia ci sta ferma, -3 e' due terzi, -12 e' un "
+                    "quarto, -36 e' un sessantesimo. Sotto il -36 la levetta chiude il canale.",
                     idx + 1);
   g_mixer.ch[idx].scale = AddControl(g_main, kFaderScaleClass, "", 0,
                                      x + kFaderLeft, y + kScaleTop,
@@ -5366,7 +5411,7 @@ void ResetMixer()
     g_meterVal[i] = 0.0f;
     g_meterHold[i] = 0.0f;
     ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_relaxed);
-    ch.gain.store(0.8f, std::memory_order_relaxed);
+    ch.gain.store(FaderGainAt(80), std::memory_order_relaxed);
     ch.mute.store(0, std::memory_order_relaxed);
     ch.measure.store(kMeasureFree, std::memory_order_relaxed);
     ch.recLimitFrames.store(0, std::memory_order_relaxed);
@@ -5738,7 +5783,7 @@ void ImportProject(HWND parent)
   g_masterGain.store(mg, std::memory_order_relaxed);
   if (g_masterSlider)
     SendMessageA(g_masterSlider, TBM_SETPOS, TRUE,
-                 static_cast<LPARAM>(std::lround(mg * 100.0)));
+                 static_cast<LPARAM>(FaderPosForGain(mg)));
 
   int loadedLoops = 0;
   // Every strip comes back, empty ones included: the desk always has eight.
@@ -5820,7 +5865,7 @@ void ImportProject(HWND parent)
     ch.mute.store(muted, std::memory_order_relaxed);
     if (ch.slider)
       SendMessageA(ch.slider, TBM_SETPOS, TRUE,
-                   static_cast<LPARAM>(std::lround(g * 100.0)));
+                   static_cast<LPARAM>(FaderPosForGain(g)));
     if (ch.label && !name.empty()) SetWindowTextW(ch.label, Utf8ToWide(name).c_str());
 
     if (!relPath.empty()) {
@@ -6848,9 +6893,12 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       g_masterSlider = AddControl(h, "msctls_trackbar32", "",
                                   TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
                                   68, kMasterTop + 9, 160, 26, IDC_MASTER_SLIDER,
-                                  true, "Volume dell'uscita generale, da 0 a 100.");
+                                  true, "Volume dell'uscita generale in decibel: 0 dB e' l'80% "
+                                        " della levetta, +3 e' il massimo, giu' a zero il mix tace.");
       SendMessageA(g_masterSlider, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
-      SendMessageA(g_masterSlider, TBM_SETPOS, TRUE, 100);
+      // Unity, not the end of the travel: at +3 dB the bus would start the session
+      // already hotter than the tracks it is mixing.
+      SendMessageA(g_masterSlider, TBM_SETPOS, TRUE, 80);
       g_masterMeter = AddControl(h, kMeterClass, "", 0, kMeterX, kMasterTop + 15,
                                  kMeterWidth, kMeterHeight, IDC_MASTER_METER, true,
                                  "Livello del mix in uscita, dopo i volumi di pista.");
@@ -6886,7 +6934,9 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       HWND slider = reinterpret_cast<HWND>(l);
       const int id = slider ? GetDlgCtrlID(slider) : 0;
       const int pos = static_cast<int>(SendMessageA(slider, TBM_GETPOS, 0, 0));
-      const float gain = Clamp(pos, 0, 100) / 100.0f;
+      // The position is a decibel reading, not a fraction: the gain the callback
+      // multiplies the loop by is the one the scale under the fader says.
+      const float gain = FaderGainAt(Clamp(pos, 0, 100));
       if (id >= IDC_CH_SLIDER_BASE && id < IDC_CH_SLIDER_BASE + kMaxMixerChannels)
         g_mixer.ch[id - IDC_CH_SLIDER_BASE].gain.store(gain, std::memory_order_relaxed);
       else if (id == IDC_MASTER_SLIDER)
