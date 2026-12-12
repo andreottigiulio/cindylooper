@@ -20,7 +20,13 @@ piu'** da sola, continua a stratificare finche' non ripreme il tasto (prima la
 chiusura arrivava con la griglia). 454 controlli senza interfaccia, 199 della prova
 pannello, 55 dei palloncini, 8 del testo centrato e `strip-fill` con la scala di
 Ch 8 dentro il client, tutti verdi sull'exe di questa release; bonifica
-`tests/leak-check.ps1` pulita su exe e zip.
+`tests/leak-check.ps1` pulita su exe e zip. La release e' **pubblicata**: tag
+annotato `v0.4.1` su `f9cc3ac` (codice `4d87150` + versione e documenti
+`f9cc3ac`), zip `work/dist/cindylooper-0.4.1-win64.zip` **1337748 byte = 1306 KB**
+(solo exe + README, nessuna `.ini`), md5 `3441242f5d5cdfff81e1fe57259e798f`, sha256
+`08558c9ccbdbb3c41ac3446123dc9d7bc77b9598b1ea5b41b00de2bcdc8daf5f` (uguale al
+`digest` di GitHub e alla copia riscaricata, `cmp` identico byte a byte), release id
+`479895321`, `releases/latest` risponde `v0.4.1`.
 Base precedente rilasciata: **`v0.4.0`** (codice `365abba`+`90c5b78`, versione e
 documenti `23a4e56`, registro della pubblicazione `e929feb`, zip
 `work/dist/cindylooper-0.4.0-win64.zip` **1336851 byte = 1306 KB**, md5
@@ -90,7 +96,7 @@ is reached, the RC-505 automatically switches to overdub"*, e `Rec:Rec Action`
 continua a scrivere dal campione 0.
 
 **Il cambiamento** (`src/main.cpp`): la transizione a fine griglia legge
-`g_recAction` (`:686`, l'ini `[Timing] RecAction`) invece di un secondo parametro
+`g_recAction` (`:689`, l'ini `[Timing] RecAction`) invece di un secondo parametro
 per pista. `MixerChannel::endMode`, la casella **`Fine: dub`** (`IDC_CHK_ENDMODE`
 4402) e il campo **`endOfLoop`** di `project.json` sono eliminati: erano la copia
 locale, col default sbagliato, di una regola che sulla macchina e' una sola e sta
@@ -111,14 +117,18 @@ non si possono overdubbare.
   seconda pressione quando la griglia ha gia' passato in overdub), perche' le
   sezioni vecchie vogliono un loop finito in mano, non una presa aperta.
 
-**Test.** Capo senza interfaccia: **454** controlli verdi (440 prima), sezione 51
-nuova (13 controlli: -100 e -1 frame dal confine, contentuti interi, `grid - 1` e
+**Test.** Prova senza interfaccia: **454** controlli verdi (440 prima), sezione 51
+nuova (13 controlli: -100 e -1 frame dal confine, contenuti interi, `grid - 1` e
 `0` scritti, chiusura con la pressione, e il ramo `REC->PLAY` documentato), sezione
 12 riscritta su `Azione Rec` invece della casella, sezioni 2 e 17 che dicono
 "passa a OVERDUB, poi chiudi" invece di "si ferma". Prova pannello 199, con la
 guardia nuova che il controllo 4402 **non** deve esistere; palloncini 55, con due
 aghi sullo stesso `Azione Rec` (`pulsante rotondo` e `confine del giro`);
 `readout-centre` 8, `strip-fill` e `options-alive` verdi.
+
+**Rilascio.** Un commit di codice (`4d87150`) piu' `f9cc3ac` di versione e documenti;
+tag annotato `v0.4.1` su `f9cc3ac`, zip e pubblicazione nei punti `Artifact della
+release` e `Pubblicazione` della sezione `Test`.
 
 ## Fatto in questo giro (0.4.0, rilasciato)
 
@@ -1244,12 +1254,12 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   gia' pronte quando il programma si apre.") e la nota
   versione senza tagli, perche' `ShowSplash` allarga la
   finestra con `SplashNeededHeight`. Output in `tests/out/` (ignorato da git).
-- **Artifact della release**: `scripts/make-zip.ps1 -Version 0.4.0` mette nello zip solo
+- **Artifact della release**: `scripts/make-zip.ps1 -Version 0.4.1` mette nello zip solo
   `cindylooper.exe` e `README.md`, **mai** `cindylooper.ini`, quindi niente
   percorsi della macchina di build. Lo zip di questa release ha due voci
-  (`cindylooper-0.4.0-win64\cindylooper.exe` 3174371 byte (sha256
-  `6525c00e779cd0ebfa8458f824d90f110a49cf1ddb5f49ca52402bef478548ca`) e
-  `...\README.md` 56862), 1336851 byte totale; `cmp` conferma che le due copie
+  (`cindylooper-0.4.1-win64\cindylooper.exe` 3174371 byte (sha256
+  `7c9a3332ec0278174f7d9d82ffa35e6cc86bf0079dc5d047b52858cb588f9e43`) e
+  `...\README.md` 59642), 1337748 byte totale; `cmp` conferma che le due copie
   stagionate sono identiche a `bin/cindylooper.exe` e alla `README.md` committata.
   **Le voci sono scritte con `\\`** (e' cosi' da sempre, `unzip` di git-bash se ne
   lamenta e vuole `-d`); non e' cambiato niente questo giro.
@@ -1262,24 +1272,26 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 - **Aggiornamento automatico**: `StartUpdateCheck` (**:6392**) confronta il tag di
   `releases/latest` con `kAppVersion` (`UpdateCheckThread` **:6362**), quindi un
   0.3.x gia' installato chiede l'aggiornamento **solo dopo** che la release nuova
-  esiste su GitHub — ed esiste da questo giro (`releases/latest` risponde `v0.4.0`,
+  esiste su GitHub — ed esiste da questo giro (`releases/latest` risponde `v0.4.1`,
   verificato con `curl` dopo la pubblicazione). Fino al 2026-12-09
   rispondeva ancora `v0.3.3`, e per questo le build locali non venivano offerte a
   nessuno. `ParseRelease` (**:6134**) prende l'asset
   `.zip` con `win64` nel nome e, se GitHub espone il `digest`, l'installazione
   verifica lo SHA-256 prima di sostituire il file.
-- **Pubblicazione**: `scripts/publish-release.ps1 -Version 0.4.0 -BodyFile
-  work/dist/release-notes-0.4.0.md` legge lo slug dal remote git, prende il
+- **Pubblicazione**: `scripts/publish-release.ps1 -Version 0.4.1 -BodyFile
+  work/dist/release-notes-0.4.1.md` legge lo slug dal remote git, prende il
   token dal credential helper di git **in memoria** (mai stampato o salvato) e
   fa i due chiamati REST che su questa macchina `gh` non puo fare: crea la
   release sul tag gia' spinto e carica lo zip come asset. Fa parte dell'HRCR,
   perche' le release sono il modo in cui prova le build sugli altri PC.
-  Esito di questo giro: `main` e il tag `v0.4.0` su origin, release `v0.4.0` id
-  `479455586`, asset `cindylooper-0.4.0-win64.zip` da 1336851 byte, `digest` di
-  GitHub `sha256:137e7366a6754cb134607fc4a437310a61f6e48b9136051f5e7cecb4b0400513`
+  Esito di questo giro: `main` e il tag `v0.4.1` su origin, release `v0.4.1` id
+  `479895321`, asset `cindylooper-0.4.1-win64.zip` da 1337748 byte, `digest` di
+  GitHub `sha256:08558c9ccbdbb3c41ac3446123dc9d7bc77b9598b1ea5b41b00de2bcdc8daf5f`
   uguale allo sha256 locale **e** a quello della copia riscaricata
-  (`curl` + `sha256sum`, 1336851 byte identici). Il primo tentativo era fallito con
-  `Problems parsing JSON`:vedi il punto sullo script in `Fatto in questo giro`.
+  (`curl` + `cmp`: 1337748 byte identici). Il corpo delle note dice per primo il
+  comportamento nuovo (a fine giro la pista continua a stratificare), perche' e'
+  quello che si vede senza leggerlo nel manuale. La correzione che rende possibile
+  il corpo accentato sta in `Fatto in questo giro (0.4.0)`.
 
 ## Semantica da non rompere
 
@@ -1657,10 +1669,16 @@ dell'RC-505 resta `Pan`/`PlayLevel` per pista in dB**, che e' musica e non verni
    Dalla 0.3.8 aggiungere il caso suo: batteria su una misura, `REC` premuto sul
    `3`, nota di basso, `FINE REC` (deve risuonare sul `3`, non sul `1`), poi
    `TUTTI STOP` e `TUTTI AVVIA` due volte (l'arrangiamento deve restare composto).
+   Dalla 0.4.1 aggiungere il caso che ha aperto questo giro: batteria di una o due
+   misure, `REC` della seconda pista premuto **un istante prima** del confine, e il
+   basso suonato oltre il confine (deve registrarsi tutto, il giro resta della
+   lunghezza della batteria, e la pista continua a stratificare finche' non
+   ripreme). Poi la stessa prova con `Azione Rec` = `REC->PLAY`, dove invece il
+   confine chiude.
 2. **Pubblicare fa parte dell'HRCR** (chiarito il 2026-12-09: "beh lo devi
    fare. e' implicito nell'hrcr"), e questo giro e' finito li': `main` e il tag
-   `v0.4.0` sono su origin, release GitHub `v0.4.0` id `479455586` con l'asset, e
-   `releases/latest` risponde `v0.4.0`. id e hash sono annotati nei
+   `v0.4.1` sono su origin, release GitHub `v0.4.1` id `479895321` con l'asset da
+   1337748 byte, e `releases/latest` risponde `v0.4.1`. id e hash sono annotati nei
    due punti `Artifact della release` e `Pubblicazione` della sezione `Test`.
 3. **Salvare la memoria corrente** (e lo stato della guida): il numero di piste
    non e' piu' una cosa da salvare, le otto strisce ci sono sempre; resta che un
