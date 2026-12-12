@@ -136,10 +136,9 @@ enum : int {
   IDC_MASTER_SLIDER  = 3701,
   IDC_CH_STATUS_BASE = 4200,
 
-  // Rec:Rec Action (the order the track button cycles through) and the
-  // per-track choice of what a take does when it reaches the grid end.
+  // Rec:Rec Action (the order the track button cycles through), which on the unit
+  // is also what a take does when it reaches the end of the loop.
   IDC_CMB_RECACTION  = 4401,
-  IDC_CHK_ENDMODE    = 4402,
 };
 
 enum class LooperMode { STOPPED, REC, PLAY, OVERDUB };
@@ -170,8 +169,9 @@ constexpr int kStopFadeOut   = 1;
 constexpr int kStopLoopEnd   = 2;
 constexpr int kFadeMeasures[] = { 1, 2, 4, 8 };
 constexpr int kNumFadeMeasures = static_cast<int>(sizeof(kFadeMeasures) / sizeof(kFadeMeasures[0]));
-// Rec:Rec Action, the order the round track button walks through after REC.
-constexpr int kRecActionOverdub = 0;
+// Rec:Rec Action, the order the round track button walks through after REC, and
+// what a take does when it reaches the end of the loop while still recording.
+constexpr int kRecActionOverdub = 0;   // the factory value printed on p.15
 constexpr int kRecActionPlay    = 1;
 // Fixed point used by the level ramps: 2^24 keeps a whole gain step in an int.
 constexpr unsigned kUnity = 1u << 24;
@@ -303,8 +303,12 @@ const char* const kSplashSteps[] = {
   "le misure di quella pista. Il resto del pannello e' il solito: Beat, le "
   "misure del loop, il Quantize, il Count-in e le misure di ogni pista. Nella "
   "riga Parametri del canale scegli 1..8 e imposti per quella pista Partenza, "
-  "Arresto, Loop sync, Reverse, One shot e Fine: dub; Azione Rec decide "
-  "l'ordine del tasto rotondo. Accanto al Fade c'e' il tasto Metronomo: "
+  "Arresto, Loop sync, Reverse e One shot. Azione Rec decide l'ordine del "
+  "tasto rotondo e anche cosa succede quando una presa arriva al confine del "
+  "giro: con REC->OVERDUB, il valore dell'unita, la pista continua a scrivere "
+  "dal primo campione, cosi' puoi premere un attimo prima della fine senza "
+  "perdere il giro; con REC->PLAY il confine chiude la presa. Accanto al Fade "
+  "c'e' il tasto Metronomo: "
   "premuta una volta resta giu' e fa il click a due toni, TI sul primo "
   "battere e TA sugli altri, ripremuto si rilascia; senza BPM non suona. "
   "Sotto, il display dice in parole cosa e attivo.",
@@ -460,7 +464,6 @@ struct MixerChannel {
   std::atomic<int>      mute{0};          // output only: the loop keeps running
   std::atomic<double>   recordRate{0.0};  // sample rate of the current loop
   std::atomic<int>      peakMilli{0};     // peak since the last UI meter poll
-  std::atomic<int>      endMode{0};       // at grid end: 0 = PLAY, 1 = OVERDUB
   std::atomic<int>      takeVersion{0};   // 1 after the first take, +1 per take
   // RC-505 "Measure" of the track: kMeasureAuto follows the session, kMeasureFree
   // records as long as the player wants, 1..32 closes the take by itself after
@@ -1519,11 +1522,14 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
       ch.length.store(pos, std::memory_order_relaxed);
     }
     if (pos >= limit) {
-      // End of the loop: either the grid was reached or the buffer is full.
-      // The channel decides whether it starts playing or chains an overdub.
-      // A reversed or one-shot phrase cannot be overdubbed (Track:Reverse /
-      // Track:One-Shot on the unit), so it only plays.
-      const bool dub = ch.endMode.load(std::memory_order_relaxed) != 0 &&
+      // End of the loop: either the grid was reached or the buffer is full. What
+      // happens next is the unit's Rec:Rec Action (p.15, factory value
+      // REC->OVERDUB): the boundary is a door, not a wall, so a take started just
+      // before it keeps being written from the first sample instead of dying with
+      // the handful of frames that were left. A reversed or one-shot phrase cannot
+      // be overdubbed (Track:Reverse / Track:One-Shot on the unit), so it only
+      // plays.
+      const bool dub = g_recAction.load(std::memory_order_relaxed) == kRecActionOverdub &&
                        !ch.reverse.load(std::memory_order_relaxed) &&
                        !ch.oneShot.load(std::memory_order_relaxed);
       ch.playPos.store(0, std::memory_order_relaxed);
@@ -2595,11 +2601,13 @@ void CreateTimingPanel(HWND h)
   // Rec:Rec Action, the order the round button of every track walks through.
   AddControl(h, "STATIC", "Azione Rec:", SS_LEFT, 236, labelF, 160, kTextRow, 0,
              true, "Che ordine seguono le pressioni del pulsante rotondo di una "
-                   "pista (Rec:Rec Action dell'unita).");
+                   "pista (Rec:Rec Action dell'unita), e se una presa che arriva al "
+                   "confine del giro ripassa in overdub o si ferma a riprodurre.");
   AddControl(h, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP,
              236, ctlF, 160, 160, IDC_CMB_RECACTION,
              true, "Che ordine seguono le pressioni del pulsante rotondo di una "
-                   "pista (Rec:Rec Action dell'unita).");
+                   "pista (Rec:Rec Action dell'unita), e se una presa che arriva al "
+                   "confine del giro ripassa in overdub o si ferma a riprodurre.");
   AddControl(h, "BUTTON", "Loop sync", BS_AUTOCHECKBOX | WS_TABSTOP,
              col1, ctlG, 86, 20, IDC_CHK_LOOPSYNC,
              true, "La pista segue la durata del giro della sessione: presa a meta' "
@@ -2612,11 +2620,6 @@ void CreateTimingPanel(HWND h)
              194, ctlG, 84, 20, IDC_CHK_ONESHOT,
              true, "La frase suona una volta sola e si ferma alla fine, invece di "
                    "andare a loop (Track:One-Shot).");
-  // What the take does when it reaches the grid end: play, or keep dubbing.
-  AddControl(h, "BUTTON", "Fine: dub", BS_AUTOCHECKBOX | WS_TABSTOP,
-             286, ctlG, 110, 20, IDC_CHK_ENDMODE,
-             true, "Arrivata alla fine del giro la pista ripassa in overdub, invece "
-                   "di mettersi a suonare e basta.");
 }
 
 // WS_CLIPCHILDREN keeps the parent from wiping the controls, but hiding a slot
@@ -2684,9 +2687,6 @@ void RefreshTimingControls()
   FillStartModeCombo(GetDlgItem(g_main, IDC_CMB_STARTMODE));
   FillStopModeCombo(GetDlgItem(g_main, IDC_CMB_STOPMODE));
   FillRecActionCombo(GetDlgItem(g_main, IDC_CMB_RECACTION));
-  SendMessageA(GetDlgItem(g_main, IDC_CHK_ENDMODE), BM_SETCHECK,
-               sel.endMode.load(std::memory_order_relaxed) ? BST_CHECKED
-                                                            : BST_UNCHECKED, 0);
   SendMessageA(GetDlgItem(g_main, IDC_CHK_LOOPSYNC), BM_SETCHECK,
                sel.loopSync.load(std::memory_order_relaxed) ? BST_CHECKED
                                                             : BST_UNCHECKED, 0);
@@ -2704,7 +2704,6 @@ void RefreshTimingControls()
   EnableWindow(GetDlgItem(g_main, IDC_CHK_LOOPSYNC), channels > 0);
   EnableWindow(GetDlgItem(g_main, IDC_CHK_REVERSE), channels > 0);
   EnableWindow(GetDlgItem(g_main, IDC_CHK_ONESHOT), channels > 0);
-  EnableWindow(GetDlgItem(g_main, IDC_CHK_ENDMODE), channels > 0);
 
   // Nothing in that list counts anything, so it stays open with no tempo. These
   // ones do: quantize, count-in, the measure lengths, the fade, the click and the
@@ -3090,12 +3089,6 @@ void ApplyTimingFromMain(HWND h)
         ArmPhraseEnd(ch);
       else if (!shot)
         ch.stopAt.store(0, std::memory_order_relaxed);
-      timingChanged = true;
-    }
-    const int dub = SendMessageA(GetDlgItem(h, IDC_CHK_ENDMODE), BM_GETCHECK, 0, 0)
-                        == BST_CHECKED ? 1 : 0;
-    if (dub != ch.endMode.load(std::memory_order_relaxed)) {
-      ch.endMode.store(dub, std::memory_order_relaxed);
       timingChanged = true;
     }
   }
@@ -5201,7 +5194,7 @@ void ExportProject(HWND parent)
                  "%s    {\"index\": %d, \"name\": \"Ch %d\", \"gain\": %.3f, "
                  "\"mute\": %d, \"mode\": \"%s\", \"loopFrames\": %u, "
                  "\"loopSeconds\": %.3f, \"sampleRate\": %.0f, "
-                 "\"endOfLoop\": \"%s\", \"measures\": \"%s\", "
+                 "\"measures\": \"%s\", "
                  "\"startMode\": \"%s\", \"stopMode\": \"%s\", "
                  "\"reverse\": %d, \"oneShot\": %d, \"loopSync\": %d, "
                  "\"allStart\": %d, \"file\": %s}",
@@ -5213,7 +5206,6 @@ void ExportProject(HWND parent)
                  hasLoop ? frames : 0u,
                  hasLoop ? frames / rate : 0.0,
                  rate,
-                 ch.endMode.load(std::memory_order_relaxed) ? "overdub" : "play",
                  measureText,
                  ch.startMode.load(std::memory_order_relaxed) == kStartFadeIn
                      ? "fade-in" : "immediate",
@@ -5406,7 +5398,6 @@ void ResetMixer()
     ch.playPos.store(0, std::memory_order_relaxed);
     ch.recordRate.store(0.0, std::memory_order_relaxed);
     ch.peakMilli.store(0, std::memory_order_relaxed);
-    ch.endMode.store(0, std::memory_order_relaxed);
     ch.takeVersion.store(0, std::memory_order_relaxed);
     g_meterVal[i] = 0.0f;
     g_meterHold[i] = 0.0f;
@@ -5804,8 +5795,6 @@ void ImportProject(HWND parent)
       if (const json::Value* v = entry->Find("mute")) muted = v->Num(0.0) != 0.0 ? 1 : 0;
       if (const json::Value* v = entry->Find("name")) name = v->Str();
       if (const json::Value* v = entry->Find("file")) relPath = v->Str();
-      if (const json::Value* v = entry->Find("endOfLoop"))
-        ch.endMode.store(v->Str() == "overdub" ? 1 : 0, std::memory_order_relaxed);
       if (const json::Value* v = entry->Find("measures")) {
         // A project without the field means the factory state: FREE.
         int m = kMeasureFree;
@@ -6979,8 +6968,7 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       if (note == BN_CLICKED &&
           ((id >= IDC_CHK_ALL_BASE && id < IDC_CHK_ALL_BASE + kMaxMixerChannels) ||
            id == IDC_CHK_LOOPSYNC || id == IDC_CHK_REVERSE ||
-           id == IDC_CHK_ONESHOT || id == IDC_CHK_ENDMODE ||
-           id == IDC_BTN_METRONOME)) {
+           id == IDC_CHK_ONESHOT || id == IDC_BTN_METRONOME)) {
         if (!g_timingUiSyncInProgress) ApplyTimingFromMain(h);
         break;
       }

@@ -29,6 +29,9 @@ dall'80% (prima 100), quindi il mix e' circa 2 dB piu' caldo. 440 controlli senz
 interfaccia, 199 della prova pannello, 55 dei palloncini, 8 del testo centrato e
 `strip-fill` con la scala di Ch 8 dentro il client, tutti verdi sull'exe di questa
 release; bonifica `tests/leak-check.ps1` pulita su exe e zip.
+**Sull'albero, non ancora rilasciato, c'e' gia' il giro "il confine del giro e' una
+porta"**: 454 controlli senza interfaccia, 199 e 55 delle prove UI verdi; la release
+la si fa quando lui decide (vedi `## Prossimi passi`).
 Base precedente rilasciata: **`v0.3.9`** (tag `2339b09`, codice `103b015`..`0eacb5e`,
 zip `work/dist/cindylooper-0.3.9-win64.zip` 1334002 byte, md5
 `0ea0e6a2be1841170c067d960f7bce13`, sha256
@@ -66,6 +69,56 @@ comandi, `STOP` tenuto 2 s,
 tastiera `1qaz`..`8ik,`), `v0.3.3` (pannello `Tempo
 sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
 (tempo/beat/misure RC-505, guida al primo avvio).
+
+## Fatto in questo giro (un rilasciato: il confine del giro e' una porta)
+
+La sua segnalazione, dopo la 0.4.0: *"per registrare un giro di basso aspetto che
+finisca il giro e premo rec per registrare sul canale 2... pero' essendo umano a
+volte sbaglio e premo rec un microsecondo prima della chiusura del giro. e lui con
+questa impostazione non registra niente. non mi pare fosse mai successo sul vero
+rc505"*. Aveva ragione, e la prova senza interfaccia la misura (`Record` premuto a
+-100 frame dal confine, poi 4900 frame suonati): sul ramo vecchio nel buffer
+restavano **100** dei 4900 campioni, a -1 ne restava **1**.
+
+**La causa non e' l'ancoraggio della 0.3.8, e' il tipo di limite.** La passata di
+registrazione chiude a `pos >= limit` (`OnBufferSwitch`), dove `limit` e' un
+**indice** del buffer: con la testa gia' ancorata a `off`, il bordo del giro e' un
+muro che arriva dopo `grid - off` frame. L'unita' non ha quel muro: il manuale,
+p.30, *"When recording with Loop Sync set to ON, once the end of the longest track
+is reached, the RC-505 automatically switches to overdub"*, e `Rec:Rec Action`
+(p.15) esce di fabbrica su `REC->OVERDUB`. Il confine e' una **porta**: la presa
+continua a scrivere dal campione 0.
+
+**Il cambiamento** (`src/main.cpp`): la transizione a fine griglia legge
+`g_recAction` (`:686`, l'ini `[Timing] RecAction`) invece di un secondo parametro
+per pista. `MixerChannel::endMode`, la casella **`Fine: dub`** (`IDC_CHK_ENDMODE`
+4402) e il campo **`endOfLoop`** di `project.json` sono eliminati: erano la copia
+locale, col default sbagliato, di una regola che sulla macchina e' una sola e sta
+in `Rec:Rec Action`. `reverse` e `one shot` restano su `PLAY`, perche' sull'unita'
+non si possono overdubbare.
+
+**Cose che conseguono, da dire se le nota:**
+- una pista che arriva al confine del giro (o al suo `Measure`) **non si ferma
+  piu'**: suona la coda, continua a incidere dal campione 0 e si chiude con la
+  pressione dopo. E' l'ordine `REC -> OVERDUB -> PLAY` della macchina.
+- `ChannelUndo` rifiuta mentre la pista e' in overdub (gia' cosi' prima), quindi
+  nell'uso reale la sequenza e' "suono, premo, poi undo": l'`UNDO` della striscia
+  non e' diventato inaccessibile, e' solo che la presa va chiusa prima.
+- un `project.json` esportato dalla 0.3.0 alla 0.3.9 porta ancora `endOfLoop`: non
+  viene piu' letto, e l'esportazione non lo scrive piu'. Il comportamento a fine
+  giro viene da `cindylooper.ini`, perche' sulla macchina e' un parametro solo.
+- `Record()` dell'harness ora chiude anche il take nato per conto suo (preme la
+  seconda pressione quando la griglia ha gia' passato in overdub), perche' le
+  sezioni vecchie vogliono un loop finito in mano, non una presa aperta.
+
+**Test.** Capo senza interfaccia: **454** controlli verdi (440 prima), sezione 51
+nuova (13 controlli: -100 e -1 frame dal confine, contentuti interi, `grid - 1` e
+`0` scritti, chiusura con la pressione, e il ramo `REC->PLAY` documentato), sezione
+12 riscritta su `Azione Rec` invece della casella, sezioni 2 e 17 che dicono
+"passa a OVERDUB, poi chiudi" invece di "si ferma". Prova pannello 199, con la
+guardia nuova che il controllo 4402 **non** deve esistere; palloncini 55, con due
+aghi sullo stesso `Azione Rec` (`pulsante rotondo` e `confine del giro`);
+`readout-centre` 8, `strip-fill` e `options-alive` verdi.
 
 ## Fatto in questo giro (0.4.0, rilasciato)
 
@@ -773,11 +826,13 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   `IDC_CH_BTN_BASE` 3000, `IDC_CH_STOP_BASE` 3050, `IDC_CH_UNDO_BASE` 3060,
   `IDC_CH_SLIDER_BASE` 3200, **`IDC_CH_SCALE_BASE` 3250**, `IDC_CH_METER_BASE` 3600,
   `IDC_MASTER_METER` 3700, `IDC_MASTER_SLIDER` 3701, `IDC_CH_STATUS_BASE` 4200
-  (`:119-126`), `IDC_CMB_RECACTION` 4401 e `IDC_CHK_ENDMODE` 4402 (`:130-131`).
+  (`:119-126`), `IDC_CMB_RECACTION` 4401 (`:139-141`; il 4402 di `Fine: dub` e'
+  **caduto con la casella**, vedi "Fatto in questo giro: il confine del giro").
   Le basi dei pulsanti tolti (3100/3300/3400/3500/3800/3900/4000/4100, il 3070 del
-  redo, il **1005 di `Aggiungi canale`** e il **4400 del selettore `UNDO`**) non
+  redo, il **1005 di `Aggiungi canale`**, il **4400 del selettore `UNDO`** e il
+  **4402 di `Fine: dub`**) non
   esistono piu': `tests/tempo-ui.ps1` e `tests/window-shot.ps1` verificano che
-  1005 e 4400 siano assenti. **La scala prende 3250 e non 3300 perche' 3300 e' una
+  1005, 4400 e 4402 siano assenti. **La scala prende 3250 e non 3300 perche' 3300 e' una
   di quelle basi retired**, e il censimento della sonda ("nessun altro controllo per
   canale") la prima volta ce l'ha fatta fallire con "rimasti: 3300".
 - Classi di pittura (`:62-70`, **otto**): `kAppClass`, `kOptClass`,
@@ -879,12 +934,15 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   `HistoryBytes` (`:3467`), `TrimHistory` (`:3476`), `BeginTakeHistory` (`:3486`)
   e `StepUndo` (`:3520`); `MixerChannel::undoStack` e' l'unico contenitore, non
   esiste piu' `redoStack`.
-- Audio: `OnBufferSwitch` (`:1396`) con l'orologio `g_streamFrames`, il via
+- Audio: `OnBufferSwitch` (`:1442`) con l'orologio `g_streamFrames`, il via
   posteggiato che scatta (e da 0.3.5 li' `playPos` torna a zero), l'ancoraggio del
-  take alla griglia `:1454-1466` (riempimento muto + `gridTake`), la chiusura
-  automatica sul confine `:1478-1499`, il play reverse,
-  il taglio su `stopAt`, la rampa `playFade`, la scadenza dell'arresto e il click
-  del count-in; `EnsureAsioDrivers` (`:845`) che pubblica `asioDrivers`.
+  take alla griglia `:1501-1511` (riempimento muto + `gridTake`, con
+  `GridOffsetAt` `:832`), la passata che scrive fino a `limit` `:1497-1522` e la
+  chiusura sul confine `:1524-1546` — dove da questo giro decide `g_recAction`
+  (`:689`), non un parametro per pista; il play reverse, il taglio su `stopAt`, la
+  rampa `playFade`, la scadenza dell'arresto e il click del count-in stanno nella
+  stessa funzione, piu' sotto; `EnsureAsioDrivers` (`:845`) che pubblica
+  `asioDrivers`.
 - Azioni canale: `EndOtherTakes` (`:3431`, chiusa con `GridPlayPos` `:3448`),
   `NextBoundary` (`:3562`),
   `QuantizedStart` (`:3582`), `AnythingPlaying` (`:3598`), `CancelPendingStart`
@@ -921,8 +979,9 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 - **Harness headless**: `tests/timing-test.cpp` (include `../src/main.cpp` con
   `#define WinMain ...`, driver finto, guida `OnBufferSwitch`). Eseguirlo con
   `powershell -NoProfile -ExecutionPolicy Bypass -File tests/run-timing-test.ps1`
-  (compila con il g++ portatile in `work/tools`, poi lancia). **440 controlli
-  verdi** (`TUTTI I TEST PASSATI`, 0 falliti) sull'albero corrente, 386 sulla 0.3.9,
+  (compila con il g++ portatile in `work/tools`, poi lancia). **454 controlli
+  verdi** (`TUTTI I TEST PASSATI`, 0 falliti) sull'albero corrente (confine del
+  giro), **440 sulla 0.4.0 rilasciata**, 386 sulla 0.3.9,
   358 sulla 0.3.8,
   325 sulla 0.3.7 e 279 fino alla 0.3.6. **Attenzione per chi continua**: dal
   commit del vestito `103b015` questa prova non compilava piu' (`undefined
@@ -1028,10 +1087,30 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   == p` per 10..100 (andata e ritorno, cosi' un `project.json` non scivola), 0.8 ->
   il punto piu' vicino, e i segni che **scendono** verso sinistra (l'asserzione era
   scritta al contrario e dava 3 FAIL).
+- **Dal giro "confine del giro" la sezione 51 `premere REC un istante prima della
+  fine del giro`** (440 -> **454** controlli). Costruisce la sua prova sui numeri
+  del difetto, non sulla lunghezza dichiarata: griglia da due misure, `REC` a
+  **-100** frame dal confine, poi **4900** frame suonati con `0.7`. Chiede
+  `NonZero(1, 0, grid) == 4900` — la conta dei campioni davvero scritti, perche'
+  `LenOf` diceva 19200 anche quando il buffer ne conteneva 100 — piu' `IsDub`, la
+  coda (`Data[grid-1]`) e la testa (`Data[0]`) scritte, e che `FINE REC` staccata
+  dopo chiuda in `PLAY` senza perdere nulla. Poi il caso **1 frame** di anticipo
+  (4801 suonati, 4801 dentro) e il ramo opposto di `Azione Rec` (`REC->PLAY`: 100
+  campioni su 4900, perche' quello e' il suo lavoro). La sezione 12 non tocca piu'
+  `endMode` (sparito) ma `g_recAction` in entrambe le direzioni; le sezioni 2 e 17
+  dicono "arrivata alla griglia ripassa in OVERDUB, la pressione dopo chiude in
+  PLAY"; `Record()` dell'harness aggiunge quella seconda pressione, altrimenti le
+  sezioni che volevano un loop finito in mano resterebbero con una presa aperta.
+  **Verifica in negativo, eseguita**: riscrivendo il confine come stava prima
+  (`const bool dub = false`, cio' che `endMode{0}` produceva di fabbrica) la
+  sezione 51 dava **7 controlli rossi su 13**, e `NonZero` misurava 100 campioni su
+  4900 (1 su 4801 nel caso dell'unico frame) mentre `LenOf` rispondeva comunque
+  19200: e' la prova che l'assertione vera e la conta dei campioni, non la
+  lunghezza. In tutto l'harness su quell'albero segnava 13 fallimenti.
 - **Prova "le opzioni non fanno piu cadere l'app"**: `powershell -File
   tests/options-alive-probe.ps1` -> `alive after start: True`,
-  `title: CindyLooper 0.4.0`, `alive after options: True` (rieseguita su questa
-  build, 2026-12-12: `options: 1446864`).
+  `title: CindyLooper 0.4.0`, `alive after options: True` (rieseguita sull'albero del
+  confine del giro, 2026-12-12: `options: 723648`).
 - **Prova del timing dalla UI**: `powershell -File tests/tempo-ui.ps1` — **199
   esiti `OK`, 0 falliti** (`==> tempo panel: tutto ok`, finestra `840x755`)
   sull'albero corrente. Dal 0.3.7 la prova digita nella casella `IDC_EDIT_TEMPO`
@@ -1202,6 +1281,17 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 
 ## Semantica da non rompere
 
+- **Il confine del giro e' una porta, governata da `Azione Rec`.** Una pista in REC
+  che arriva a `limit` (griglia o `Measure` che sia) passa a OVERDUB con
+  `kRecActionOverdub` — il valore di fabbrica dell'unita', p.15 e p.30 — e a PLAY
+  solo con `kRecActionPlay`; `reverse`/`one shot` vanno a PLAY perche' non si
+  overdubbano. **Non esiste e non deve tornare un secondo parametro per pista**
+  (`MixerChannel::endMode`, la casella `Fine: dub`, il campo `endOfLoop` di
+  `project.json`): era la copia locale di una regola che sulla macchina e' unica,
+  e il suo default `0` era il motivo per cui un `REC` premato un attimo prima del
+  confine perdeva tutto quello che veniva dopo. La durata della presa resta il
+  giro: `limit` continua a essere il cap, cio' che cambia e che la scrittura
+  riprende dal campione 0 invece di fermarsi.
 - **Il vestito porta numeri, non refurtiva**: nell'exe non finisce **nessun bitmap
   dello skin** del programma di riferimento, **nessuna stringa del suo file di
   configurazione** e **nessun nome di marchio** in interfaccia ("no assolutamente
@@ -1383,6 +1473,16 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 
 ## Caveat onesti
 
+- **Il confine del giro non e' stato ascoltato**: i 454 controlli senza interfaccia
+  girano su un clock sintetico, senza driver ASIO/WASAPI. Dicono che la presa passa a
+  OVERDUB e che il buffer resta lungo la griglia della prima pista, non come suona un
+  take reale premuto un istante prima del confine. Il verdetto che manca e' la sua
+  prova fisica sull'unita' vera.
+- **Una presa che arriva al confine ora continua a stratificare**: con `Azione Rec` =
+  `REC->OVERDUB` il giro non si ferma piu' da solo alla griglia, e' lui che deve
+  premere di nuovo per uscire dall'overdub. E' il comportamento dell'unita' (p.15 e
+  p.30) ma e' diverso da 0.3.x, dove la chiusura arrivava con il confine: chi prova
+  deve ricordarsi che il secondo premio serve.
 - **Il vestito e' a meta', ed e' voluto**: le tre classi dipinte a mano sono il
   pulsante rotondo, lo `STOP` e l'`UNDO` (gia' loro) piu' meter e sottoclassi di
   BUTTON/COMBOBOX/trackbar. **Dalla 0.4.0 il pollice della levetta e' dipinto a mano**

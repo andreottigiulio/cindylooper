@@ -252,9 +252,13 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
   sotto l'ultima striscia arma la scelta e i pulsanti rotondi lampeggiano
   (verde = undo, rosso = redo); la pressione su una pista scala di un take la
   sua cronologia. La riga alta della striscia continua a dire il take corrente.
-- **`Azione Rec` e `Fine: dub`** sono nel riquadro `Parametri del canale`:
-  il primo è `Rec:Rec Action`, il secondo decide se a fine griglia il take va
-  in riproduzione o continua in overdub.
+- **`Azione Rec`** è nel riquadro `Parametri del canale`: è la `Rec:Rec Action`
+  dell'unità, un parametro solo che sulla macchina decide due cose. Governa
+  l'ordine che il pulsante rotondo percorre dopo `REC` e governa cosa succede
+  quando una presa arriva al confine del giro. Con `REC > OVERDUB`, il valore di
+  fabbrica, la pista continua a scrivere dal primo campione: premere `REC` un
+  attimo prima della fine del giro non costa la parte suonata dopo. Con
+  `REC > PLAY` il confine chiude la presa e la pista si mette a suonare.
 - **Tutta la pista si pilota da tastiera**: ogni canale ha una colonna di
   quattro tasti, dall'alto in basso `cycle / stop / undo / redo` —
   `1qaz`, `2wsx`, `3edc`, `4rfv`, `5tgb`, `6yhn`, `7ujm`, `8ik,`. Il tasto `+`
@@ -615,9 +619,9 @@ obj/                oggetti di build MSVC (ignorata da git)
    non si può cambiare mentre esiste un loop. La riga `Parametri del canale`
    sceglie la pista su cui lavorano i comandi sotto: `Partenza` e `Arresto`
    (`Track:Start Mode` / `Stop Mode`), `Azione Rec` (`Rec:Rec Action`, l'ordine
-   che il pulsante rotondo percorre alla prima pressione) e, sulla riga finale,
-   `Loop sync`, `Reverse`, `One shot` e `Fine: dub` (a fine griglia riproduce,
-   oppure resta in overdub).
+   che il pulsante rotondo percorre alla prima pressione e cosa fa una presa
+   arrivata al confine del giro) e, sulla riga finale,
+   `Loop sync`, `Reverse` e `One shot`.
 7. `Importa progetto` carica una cartella esportata in precedenza e sostituisce
    la sessione attuale (impostazioni audio, canali, volumi e loop); `Esporta
    progetto` salva l'intera sessione in una cartella vuota: `project.json` con
@@ -728,7 +732,6 @@ subito dopo l'esportazione.
       "loopFrames": 96000,
       "loopSeconds": 2.000,
       "sampleRate": 48000,
-      "endOfLoop": "play",
       "measures": "AUTO",
       "file": "audio/ch01.flac"
     }
@@ -737,8 +740,9 @@ subito dopo l'esportazione.
 ```
 
 `mode` è `stopped`, `rec`, `play` o `overdub`; `gain` e `masterGain` sono lineari
-0–1; `mute` è 0/1; `endOfLoop` è `play` (a fine loop riproduce) o `overdub`
-(continua in overdub) e vale anche per i take successivi all'import.
+0–1; `mute` è 0/1. Il campo `endOfLoop` dei progetti dalla 0.3.0 alla 0.3.9 non
+viene più letto: a fine giro ci pensa `Azione Rec`, che è un parametro della
+sessione e resta in `cindylooper.ini`.
 `timing` porta il blocco tempo della sessione: `loopMeasures` è 0 per `AUTO` o
 1…32 per una lunghezza fissa, `quantize` è 0/1/2 (`REC END`/`MISURA`/`BATTUTA`) e
 `countInRec`/`countInPlay` sono 0/1. `measures` è la `Measure` della pista:
@@ -760,8 +764,8 @@ versione senza questi campi viene importato lo stesso e usa i default.
   impostazioni audio attuali restano invariate.
 - I loop FLAC vengono decodificati con Media Foundation e, se la loro frequenza
   differisce da quella della sessione, risamplati (interpolazione lineare) a
-  quella corrente. Volume, mute e modo di fine loop (`endOfLoop`) di ogni canale
-  vengono ripristinati.
+  quella corrente. Volume e mute di ogni canale vengono ripristinati; a fine
+  giro comanda `Azione Rec`, che è della sessione e non del singolo canale.
 - I canali importati partono fermi: premere il pulsante rotondo della pista per
   ascoltarli. Il campo
   `mode` di `project.json` viene ignorato all'import.

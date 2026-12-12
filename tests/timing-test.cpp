@@ -69,7 +69,16 @@ static bool IsDub(int idx) { return ModeOf(idx) == static_cast<int>(LooperMode::
 static bool UndoReady(int idx) { return !g_mixer.ch[idx].undoStack.empty(); }
 static int TakeOf(int idx) { return g_mixer.ch[idx].takeVersion.load(); }
 static int UndoDepth(int idx) { return static_cast<int>(g_mixer.ch[idx].undoStack.size()); }
-static int EndModeOf(int idx) { return g_mixer.ch[idx].endMode.load(); }
+// Quanti campioni del buffer contengono davvero audio: il modo onesto per dire
+// "quello che ho suonato e' dentro" senza fidarsi della lunghezza dichiarata.
+static unsigned NonZero(int idx, unsigned from, unsigned to)
+{
+  const float* d = g_mixer.ch[idx].data.load();
+  if (!d) return 0;
+  unsigned n = 0;
+  for (unsigned i = from; i < to; ++i) if (d[i] != 0.0f) ++n;
+  return n;
+}
 static float* Data(int idx) { return g_mixer.ch[idx].data.load(); }
 
 // Runs until the audio clock reaches `target`. A take parked on a boundary
@@ -94,7 +103,11 @@ static void Record(int idx, unsigned frames, float base = 0.0f, float step = 0.0
   LetTakeStart(idx);
   for (unsigned i = 0; i < frames && IsRec(idx); ++i)
     Block(base + static_cast<float>(i) * step);
+  // Arrivata alla griglia la presa ripassa in overdub (Azione Rec), come
+  // sull'unita': la pressione che la chiude arriva comunque, qui, per lasciare la
+  // pista in play come faceva quando il confine era un muro.
   if (IsRec(idx)) ChannelRec(idx);
+  else if (IsDub(idx)) ChannelOverdub(idx);
 }
 
 // One bar of overdub with a steady input.
@@ -178,6 +191,9 @@ static void ResetSession()
   g_measurePref[0] = kMeasureAuto;
   g_measurePref[1] = kMeasureAuto;
   g_quantize.store(0);
+  // The factory order of the unit: a take that reaches the end of the loop keeps
+  // writing as an overdub instead of stopping there.
+  g_recAction.store(kRecActionOverdub);
   g_countInRec.store(0);
   g_countInPlay.store(0);
   g_metronome.store(0);
@@ -251,9 +267,15 @@ int main()
   // ------------------------------------------- 2: the grid caps the other loops
   AlignBar();
   const float base = 0.1f, step = 0.5f / static_cast<float>(mf);
-  Record(1, 2 * mf, base, step);   // pressed well past the grid
+  // Il confine del giro non e' un muro: arrivata li' la presa ripassa in overdub
+  // (Azione Rec, il valore dell'unita') e serve la pressione dopo per chiuderla.
+  ChannelRec(1);
+  LetTakeStart(1);
+  for (unsigned i = 0; i < mf && IsRec(1); ++i) Block(base + static_cast<float>(i) * step);
   Check(LenOf(1) == mf, "ch2 si ferma alla griglia, non uno di piu");
-  Check(IsPlay(1), "ch2 passa a PLAY da sola");
+  Check(IsDub(1), "arrivata alla griglia ch2 ripassa in OVERDUB, non si ferma");
+  ChannelOverdub(1);
+  Check(IsPlay(1), "la pressione dopo il confine chiude ch2 in PLAY");
   Check(g_gridMeasures.load() == 1, "la griglia resta 1 misura");
 
   bool contentOk = true;
@@ -354,11 +376,10 @@ int main()
   Check(ModeOf(1) == static_cast<int>(LooperMode::REC), "ch2 riparte in REC");
   ChannelRec(1);
 
-  // ------------------------------ 12: per-channel end of loop ("Fine: dub")
+  // --------------------- 12: cosa succede al confine del giro (Azione Rec)
   ResetSession();
   AlignBar();
-  g_mixer.ch[0].endMode.store(1, std::memory_order_relaxed);   // the panel box
-  Check(EndModeOf(0) == 1, "ch1: fine loop = OVERDUB");
+  Check(g_recAction.load() == kRecActionOverdub, "ch1: Azione Rec parte da REC->OVERDUB");
   g_mixer.ch[0].measure.store(1, std::memory_order_relaxed);   // one bar, auto-close
   ChannelRec(0);
   LetTakeStart(0);
@@ -372,8 +393,14 @@ int main()
   Check(std::fabs(Data(0)[0] - (before + 0.5f)) < 1e-5f,
         "in OVERDUB il campione corrente riceve l'ingresso");
   ChannelOverdub(0);   // back to PLAY
-  g_mixer.ch[0].endMode.store(0, std::memory_order_relaxed);
-  Check(EndModeOf(0) == 0, "ch1 di nuovo: fine loop = PLAY");
+  // The other value of the same parameter closes the take on the boundary.
+  g_recAction.store(kRecActionPlay);
+  ChannelClear(0);
+  ChannelRec(0);
+  LetTakeStart(0);
+  RunSilence(static_cast<int>(mf) - 1);
+  RunSilence(1);
+  Check(IsPlay(0) && !IsDub(0), "con Azione Rec REC->PLAY la fine misura chiude la presa");
 
   // ------------------------------------------------- 13: undo multilivello
   ResetSession();
@@ -448,7 +475,9 @@ int main()
   ChannelRec(0);
   LetTakeStart(0);
   RunSilence(static_cast<int>(2 * mf) + 500);   // nobody presses FINE REC
-  Check(LenOf(0) == 2 * mf && IsPlay(0), "Measure 2 chiude il take da solo");
+  Check(LenOf(0) == 2 * mf && IsDub(0), "Measure 2 chiude la presa da sola, in OVERDUB");
+  ChannelOverdub(0);
+  Check(IsPlay(0), "la pressione dopo chiude anche la Measure 2 in PLAY");
   Check(g_gridMeasures.load() == 2, "la griglia del giro prende 2 misure");
 
   // ------ 18: FREE outside Loop Sync keeps exactly what was played (free track)
@@ -776,15 +805,12 @@ int main()
   RunSilence(static_cast<int>(mf) - 3);
   Check(std::fabs(Block(0.0f) - Data(0)[0]) < 1e-5f,
         "reverse: l'ultimo campione del giro a ritroso e il primo del loop");
-  const int dubWas = EndModeOf(0);
   ChannelOverdub(0);
   Check(!IsDub(0), "reverse: l'overdub di un loop gia registrato non e possibile");
-  Check(dubWas == 0, "reverse: il canale resta in PLAY");
+  Check(IsPlay(0), "reverse: il canale resta in PLAY");
 
   // A take that ends while reverse is on plays instead of chaining an overdub.
   ResetSession();
-  g_mixer.ch[0].endMode.store(1, std::memory_order_relaxed);
-  Check(EndModeOf(0) == 1, "ch1: fine loop = OVERDUB");
   g_mixer.ch[0].reverse.store(1);
   Record(0, mf, 0.2f);
   Check(IsPlay(0) && !IsDub(0), "reverse: la ripresa chiusa va in PLAY, non in OVERDUB");
@@ -1954,6 +1980,78 @@ int main()
     DeleteObject(bmp);
     DeleteDC(mem);
     ReleaseDC(nullptr, screen);
+  }
+
+  // ------------------ 51: premere REC un istante prima della fine del giro
+  // Il caso del musicista: la batteria gira, lui aspetta la fine del giro per il
+  // basso e `REC` lo preme un microsecondo troppo presto. L'unita non ha un muro
+  // li' (p.30: a fine giro una pista in registrazione passa a overdub), quindi la
+  // presa deve continuare a scrivere dal primo campione, non chiudere con quello
+  // che restava.
+  ResetSession();
+  {
+    const unsigned bar = MF();
+    Record(0, 2 * bar, 0.2f);
+    const unsigned grid = g_loopFrames.load();
+    Check(grid == 2 * bar && LenOf(0) == grid, "ch1: la batteria gira su due misure");
+
+    // Il confine del giro piu' vicino, dopo l'istante corrente.
+    auto nextLoopEnd = [&]() {
+      const unsigned long long origin = g_posOrigin.load();
+      const unsigned long long done = (Clock() > origin) ? (Clock() - origin) : 0;
+      return origin + ((done / grid) + 1) * static_cast<unsigned long long>(grid);
+    };
+
+    // Presa iniziata 100 frame prima del confine, e il bassista continua per 4800.
+    RunUntil(nextLoopEnd() - 100);
+    ChannelRec(1);
+    LetTakeStart(1);
+    Check(IsRec(1), "ch2: REC premuto dentro l'ultimo frame del giro registra");
+    for (unsigned i = 0; i < 4900u; ++i) Block(0.7f);
+    Check(IsDub(1), "ch2: passata la fine del giro la presa continua in OVERDUB");
+    Check(LenOf(1) == grid, "ch2: la lunghezza resta il giro deciso dalla batteria");
+    Check(NonZero(1, 0, grid) == 4900u,
+          "ch2: dei 4900 frame suonati non ne è perso nemmeno uno");
+    Check(Data(1)[grid - 1] != 0.0f && Data(1)[0] != 0.0f,
+          "ch2: la coda del giro e la testa dopo il confine sono entrambe scritte");
+    // La regola di fase della 0.3.8 resta: il campione suonato appena prima del
+    // confine finisce nell'ultimo campione del giro, e da li' si riparte da 0.
+    Check(std::fabs(Data(1)[grid - 1] - 0.7f) < 1e-5f,
+          "ch2: l'ultimo campione prima del confine resta l'ultimo del giro");
+    Check(std::fabs(Data(1)[0] - 0.7f) < 1e-5f, "ch2: dopo il confine si scrive dal campione 0");
+    ChannelRec(1);   // FINE REC staccata dopo: il loop resta e suona
+    Check(IsPlay(1), "ch2: staccare dopo il confine chiude la presa");
+    Check(LenOf(1) == grid && NonZero(1, 0, grid) == 4900u,
+          "ch2: chiusa, il loop tiene il giro e tutti i suoi campioni");
+
+    // Stesso caso premuto un solo frame prima: un frame di anticipo non e' un
+    // take da un campione.
+    ChannelClear(1);
+    RunUntil(nextLoopEnd() - 1);
+    ChannelRec(1);
+    LetTakeStart(1);
+    for (unsigned i = 0; i < 4801u; ++i) Block(0.6f);
+    Check(NonZero(1, 0, grid) == 4801u && LenOf(1) == grid,
+          "ch2: un frame di anticipo registra comunque tutto il giro suonato");
+
+    // Con l'altro valore di Azione Rec il confine e' davvero un confine, e resta
+    // solo quello che c'era davanti: documentato, non dimenticato.
+    ResetSession();
+    Record(0, 2 * bar, 0.2f);
+    g_recAction.store(kRecActionPlay);
+    ChannelClear(1);
+    const unsigned grid2 = g_loopFrames.load();
+    const unsigned long long end2 =
+        g_posOrigin.load() + ((Clock() - g_posOrigin.load()) / grid2 + 1) *
+                                 static_cast<unsigned long long>(grid2);
+    RunUntil(end2 - 100);
+    ChannelRec(1);
+    LetTakeStart(1);
+    for (unsigned i = 0; i < 4900u; ++i) Block(0.7f);
+    Check(IsPlay(1), "Azione Rec REC->PLAY: a fine giro la pista si mette a suonare");
+    Check(NonZero(1, 0, grid2) == 100u,
+          "Azione Rec REC->PLAY: del suono dopo il confine non ne entra, per scelta");
+    g_recAction.store(kRecActionOverdub);
   }
 
   std::printf("\n");

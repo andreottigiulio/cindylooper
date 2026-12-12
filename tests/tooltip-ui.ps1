@@ -236,11 +236,11 @@ Hover 'Beat'             2015 'nota che porta'       $h $procId
 Hover 'selettore pista'  2080 'Mostra i parametri della pista 1' $h $procId
 Hover 'Partenza'         2120 'FADE IN'              $h $procId
 Hover 'Arresto'          2121 'in dissolvenza'       $h $procId
-Hover 'Azione Rec'       4401 'pulsante rotondo'     $h $procId
+Hover 'Azione Rec (ordine)' 4401 'pulsante rotondo'  $h $procId
+Hover 'Azione Rec (confine)' 4401 'confine del giro'  $h $procId
 Hover 'Loop sync'        2124 'capo del loop'        $h $procId
 Hover 'Reverse'          2122 'ultimo campione'      $h $procId
 Hover 'One shot'         2123 'una volta sola'       $h $procId
-Hover 'Fine: dub'        4402 'overdub'              $h $procId
 Hover 'Avvio di gruppo'  2061 'TUTTI AVVIA'          $h $procId
 
 # -------------------------------------------------------------------- le strisce

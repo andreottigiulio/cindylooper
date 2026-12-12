@@ -386,7 +386,9 @@ Check "terza pressione: il metronomo e' di nuovo giu'" ([W2]::GetCheck($meta) -e
 $cmbAction = [W2]::GetDlgItem($h, 4401)
 Check "combo Azione Rec" ([W2]::Items($cmbAction) -eq 2) ("voci=" + [W2]::Items($cmbAction))
 Check "Azione Rec di fabbrica" ([W2]::Item($cmbAction, [W2]::CurSel($cmbAction)) -eq 'REC > OVERDUB') ("scelta='" + [W2]::Item($cmbAction, [W2]::CurSel($cmbAction)) + "'")
-Check "Fine: dub spento di default" ([W2]::GetCheck([W2]::GetDlgItem($h, 4402)) -eq 0) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 4402)))
+# "Fine: dub" era la seconda copia dello stesso parametro dell'unita': ora il
+# confine del giro lo decide Azione Rec, e la casella non deve tornare.
+Check "la casella Fine: dub non esiste piu'" ([W2]::GetDlgItem($h, 4402) -eq [IntPtr]::Zero)
 
 function SelText1([IntPtr]$hwnd, [int]$id) {
   $c = [W2]::GetDlgItem($hwnd, $id)
