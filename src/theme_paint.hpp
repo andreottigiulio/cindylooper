@@ -238,11 +238,20 @@ void FillSunken(HDC dc, const RECT& rc, rn::Rgb back)
 }
 
 // ------------------------------------------------------------------ VU meter
-// The kit's meter is a grey channel with a continuous ramp carved inside it, not
-// a row of blocks. Measured on the reference shot: the three vu_meter_* tints sit
-// at fixed positions of the scale (low at the start, middle at 42%, high at 68%),
-// the unlit part is vu_meter_back_normal, and the peak is a 2 px vu_meter_peak
-// line. Horizontal, the way the strip and the master panel lay it out.
+// The kit's meter, read pixel by pixel off the reference strip: the bar is 11 px
+// thick and carries no frame of its own, and it is striped on a 2 px period over a
+// dark channel - a lit segment is a row of the ramp plus a row at 0.842 of it
+// (#F2A900 over #CC9100, where the kit says vu_meter_meter_middle), an unlit one is a
+// row of #303030 over the #222222 of the channel.
+// The peak is a 2 px band in vu_meter_peak (#DE622F, the same value the kit ships),
+// and vu_meter_back_clipped is the back of the bar once the signal is at the end.
+// Turned sideways for the horizontal run of this mixer: the stripes become columns,
+// because in the reference they always cross the travel.
+constexpr double kStripeDim      = 0.842;  // measured dim row of the pair
+constexpr double kUnlitMix       = 0.09;   // #222222 -> #303030 against vu_meter_meter
+constexpr int    kBarThickness   = 11;     // measured across the travel
+constexpr int    kStripePitch    = 2;
+
 inline double LevelFraction(float linearPeak)
 {
   if (linearPeak <= 0.001f) return 0.0;
@@ -260,29 +269,74 @@ inline rn::Rgb MeterRamp(double f)
   return g_pal.vu_meter_meter_high;
 }
 
-inline void PaintMeter(HDC dc, const RECT& rc, double level, double hold)
+rn::Rgb VuBarDark()
 {
-  FillSunken(dc, rc, g_pal.value_box_back);
-  const RECT chan{ rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1 };
-  FillRect(dc, &chan, RBrush(g_pal.vu_meter_back_normal));
-  const RECT band{ chan.left + 1, chan.top + 2, chan.right - 1, chan.bottom - 2 };
-  const int bandW = band.right - band.left;
-  if (bandW <= 0) return;
+  // Darkened past the inset surface, which is what the reference gap row is.
+  return rn::Scaled(rn::surface_inset(g_pal), 0.82);
+}
 
-  int litW = static_cast<int>(level * bandW + 0.5);
-  if (litW > bandW) litW = bandW;
-  for (int x = 0; x < litW; ++x)
+inline void PaintMeter(HDC dc, HWND h, const RECT& rc, double level, double hold)
+{
+  FillRect(dc, &rc, RBrush(SurfaceBehind(h)));
+  const int cy = (rc.top + rc.bottom) / 2;
+  const RECT bar{ rc.left + 1, cy - kBarThickness / 2, rc.right - 1, cy + kBarThickness / 2 + 1 };
+  const int barW = bar.right - bar.left;
+  if (barW <= 0) return;
+
+  const bool clipped = level >= 0.995;
+  const rn::Rgb dark = clipped ? g_pal.vu_meter_back_clipped : VuBarDark();
+  const rn::Rgb unlit = rn::Mix(dark, g_pal.vu_meter_meter, kUnlitMix);
+  FillRect(dc, &bar, RBrush(dark));
+  for (int x = 0; x < barW; x += kStripePitch)
   {
-    const RECT col{ band.left + x, band.top, band.left + x + 1, band.bottom };
-    FillRect(dc, &col, RBrush(MeterRamp((x + 0.5) / bandW)));
+    const double frac = (x + 0.5) / barW;
+    const bool lit = frac <= level;
+    const rn::Rgb bright = lit ? MeterRamp(frac) : unlit;
+    const RECT head{ bar.left + x, bar.top, bar.left + x + 1, bar.bottom };
+    FillRect(dc, &head, RBrush(bright));
+    // Only what is lit carries the second row of the pair: measured, the dark row of
+    // an unlit segment is the channel itself (#222222), while a lit one is the ramp at
+    // 0.842 of itself (#CC9100 under #F2A900).
+    if (!lit || x + 1 >= barW) continue;
+    const RECT tail{ bar.left + x + 1, bar.top, bar.left + x + 2, bar.bottom };
+    FillRect(dc, &tail, RBrush(rn::Scaled(bright, kStripeDim)));
   }
   if (hold > level)
   {
-    int px = band.left + static_cast<int>(hold * bandW);
-    if (px > band.right - 2) px = band.right - 2;
-    const RECT peak{ px, band.top, px + 2, band.bottom };
+    int px = bar.left + static_cast<int>(hold * barW);
+    if (px > bar.right - 2) px = bar.right - 2;
+    const RECT peak{ px, bar.top, px + 2, bar.bottom };
     FillRect(dc, &peak, RBrush(g_pal.vu_meter_peak));
   }
+}
+
+// ------------------------------------------------------------- fader geometry
+// The grip of the kit is the size its own blending bitmap carries: HSliderBlending
+// is 18x12, and the reference strip shows exactly that - a block 12 px across the
+// travel, 1 px dark caps at both ends of it, body #5E5E5E at the top falling to
+// #585858 at the bottom over a button_back face. The channel underneath is 6 px of
+// vu slider green between two pixels of the darkest surface in the theme.
+constexpr int    kGripHit      = 11;    // what comctl32 hit-tests, so a click lands
+constexpr int    kGripAcross   = 12;    // measured across the travel, HSliderBlending
+constexpr int    kGripAlong    = 18;    // HSliderBlending 18x12
+constexpr int    kChannelHigh  = 6;     // measured green rows of the reference track
+constexpr double kCapScale     = 0.29;  // #5B5B5B -> #1A1A1A, the caps of the grip
+constexpr double kGripTopScale = 1.05;  // #5E5E5E at the top of the measured body
+constexpr double kGripLowScale = 0.965; // #585858 at the bottom of it
+
+// Where the centre of a fader's grip sits for a value, in that control's own
+// coordinates. The scale drawn under the fader asks the same question, so the tick
+// of a mark lands where the grip covers the track for that same value.
+inline int GripCentre(int width, int pos, int lo, int hi)
+{
+  if (hi <= lo) hi = lo + 1;
+  if (pos < lo) pos = lo;
+  if (pos > hi) pos = hi;
+  const int half = kGripHit / 2;
+  const int travel = (width - half) - half - kGripHit;
+  const int step = static_cast<int>(
+      (static_cast<long long>(pos - lo) * travel + (hi - lo) / 2) / (hi - lo));
+  return half + step + kGripHit / 2;
 }
 
 // WM_CTLCOLOR* of the three windows: one answer, so a label in the mixer, in the
@@ -543,35 +597,80 @@ void PaintThemeTrack(HWND h, HDC dc)
   // holds, with the inset the control itself uses for hit-testing: the thumb lands
   // where a click expects it. The range is asked with a buffer, never with a null
   // lParam, and stays 0..100 when the control does not answer.
-  const int kGripW = 11;
   int lo = 0, hi = 100;
   SendMessageA(h, TBM_GETRANGEMIN, 0, reinterpret_cast<LPARAM>(&lo));
   SendMessageA(h, TBM_GETRANGEMAX, 0, reinterpret_cast<LPARAM>(&hi));
-  int pos = static_cast<int>(SendMessageA(h, TBM_GETPOS, 0, 0));
-  if (hi <= lo) hi = lo + 1;
-  if (pos < lo) pos = lo;
-  if (pos > hi) pos = hi;
-
+  const int pos = static_cast<int>(SendMessageA(h, TBM_GETPOS, 0, 0));
+  const int cx = GripCentre(rc.right - rc.left, pos, lo, hi);
   const int cy = (rc.top + rc.bottom) / 2;
-  const int chLeft = rc.left + kGripW / 2;
-  const int chRight = rc.right - kGripW / 2;
-  const int travel = (chRight - chLeft) - kGripW;
-  const int step = static_cast<int>(
-      (static_cast<long long>(pos - lo) * travel + (hi - lo) / 2) / (hi - lo));
-  RECT grip{ chLeft + step, cy - 8, chLeft + step + kGripW, cy + 9 };
 
-  RECT track{ chLeft, cy - 4, chRight, cy + 5 };
-  FillSunken(dc, track, rn::surface_inset(g_pal));
+  // The track of the reference: 6 px of vu slider green, one pixel of the darkest
+  // surface on each side of it, running the whole width. In the shot the fader is at
+  // the top of its travel so the green is lit end to end; the side the grip has not
+  // reached yet is kept, dimmed, because on a horizontal run that is the only thing
+  // that tells the two halves apart at a glance.
+  const rn::Rgb edge = rn::surface_base(g_pal);   // #161616 against the measured #1A1A1A
+  const RECT chan{ rc.left + 1, cy - kChannelHigh / 2 - 1, rc.right - 1,
+                   cy + kChannelHigh / 2 + 1 };
+  FillRect(dc, &chan, RBrush(edge));
+  const rn::Rgb green = rn::accent_secondary(g_pal);
+  const RECT lit{ chan.left + 1, cy - kChannelHigh / 2, cx, cy + kChannelHigh / 2 };
+  FillRect(dc, &lit, RBrush(green));
+  const RECT rest{ cx, cy - kChannelHigh / 2, chan.right - 1, cy + kChannelHigh / 2 };
+  FillRect(dc, &rest, RBrush(rn::Scaled(green, 0.62)));
 
   rn::Rgb face = rn::control_default(g_pal);
   if (IsPressed(h)) face = rn::Pressed(face);
   else if (IsHovered(h)) face = rn::Hover(face);
   if (!IsWindowEnabled(h)) face = rn::Disabled(face);
-  FillBevel(dc, grip, face, rn::ButtonBevel(face));
-  const int mx = (grip.left + grip.right) / 2;
-  HGDIOBJ old = SelectObject(dc, RPen(rn::text_secondary(g_pal), 1));
-  MoveToEx(dc, mx, cy - 5, nullptr);
-  LineTo(dc, mx, cy + 6);
+
+  // The grip: 18x12, its body a shade brighter at the top than at the bottom exactly
+  // as the measured rows of the reference fall (#5E5E5E to #585858 over a button_back
+  // face), with the travel ends capped in the dark outline colour.
+  const RECT grip{ cx - kGripAlong / 2, cy - kGripAcross / 2,
+                   cx + kGripAlong / 2, cy + kGripAcross / 2 };
+  const int high = grip.bottom - grip.top;
+  for (int row = 0; row < high; ++row)
+  {
+    const double t = high > 1 ? static_cast<double>(row) / (high - 1) : 0.0;
+    const double k = kGripTopScale + (kGripLowScale - kGripTopScale) * t;
+    const RECT line{ grip.left, grip.top + row, grip.right, grip.top + row + 1 };
+    FillRect(dc, &line, RBrush(rn::Scaled(face, k)));
+  }
+  const rn::Rgb cap = rn::Scaled(face, kCapScale);
+  const RECT capL{ grip.left, grip.top, grip.left + 1, grip.bottom };
+  const RECT capR{ grip.right - 1, grip.top, grip.right, grip.bottom };
+  FillRect(dc, &capL, RBrush(cap));
+  FillRect(dc, &capR, RBrush(cap));
+}
+
+// The scale of the reference fader, sideways: one mark per gain the track can reach,
+// a tick crossing the band and the number under it in the grey of body_font, the way
+// the reference writes 3 / 0 / -3 / -12 / -36 beside its channel. The marks themselves
+// come from the caller: what a fader means is not a painting question.
+struct FaderMark { int pos; char text[12]; };
+
+void PaintFaderScale(HWND h, HDC dc, const RECT& rc, int lo, int hi,
+                     const FaderMark* marks, int count)
+{
+  FillRect(dc, &rc, RBrush(SurfaceBehind(h)));
+  const rn::Rgb ink = rn::text_secondary(g_pal);
+  HGDIOBJ old = SelectObject(dc, UiFont());
+  SetBkMode(dc, TRANSPARENT);
+  const int width = rc.right - rc.left;
+  for (int i = 0; i < count; ++i)
+  {
+    const int x = GripCentre(width, marks[i].pos, lo, hi);
+    const RECT tick{ x, rc.top, x + 1, rc.top + 4 };
+    FillRect(dc, &tick, RBrush(ink));
+    // A mark at the very end of the travel would have half its number outside the
+    // band, so the text is pushed back inside and the tick stays where the grip is.
+    RECT text{ x - 16, rc.top + 4, x + 17, rc.bottom };
+    if (text.left < rc.left) { text.right += rc.left - text.left; text.left = rc.left; }
+    if (text.right > rc.right) { text.left -= text.right - rc.right; text.right = rc.right; }
+    SetTextColor(dc, Cr(ink));
+    DrawTextA(dc, marks[i].text, -1, &text, DT_CENTER | DT_SINGLELINE | DT_TOP);
+  }
   SelectObject(dc, old);
 }
 

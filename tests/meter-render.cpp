@@ -66,18 +66,24 @@ int main(int argc, char** argv)
   RECT bg{ 0, 0, bmpW, bmpH };
   FillRect(dc, &bg, th::RBrush(th::g_pal.main_back));
 
+  // The meter now asks which surface it sits on, so the renderer owns a window to
+  // be painted on. It stays off screen: only its parentage matters here.
+  HWND owner = CreateWindowExA(0, "STATIC", "", WS_POPUP, -32000, -32000, bmpW, bmpH, nullptr,
+                               nullptr, GetModuleHandleA(nullptr), nullptr);
+
   for (int i = 0; i < kRows; ++i)
   {
     const int y = kGap + i * (kH + kGap);
     RECT a{ kGap / 2, y, kGap / 2 + kW, y + kH };
-    th::PaintMeter(dc, a, kLevel[i], kHold[i]);
+    th::PaintMeter(dc, owner, a, kLevel[i], kHold[i]);
     // stessa coppia di valori sul tema corrente ma piu' corta, per vedere il
     // comportamento quando la barra e' quasi piena
     RECT b{ kGap / 2 + kW + kGap, y, kGap / 2 + kW * 2, y + kH };
-    th::PaintMeter(dc, b, kHold[i], kLevel[i] > kHold[i] ? kLevel[i] : kHold[i]);
+    th::PaintMeter(dc, owner, b, kHold[i], kLevel[i] > kHold[i] ? kLevel[i] : kHold[i]);
   }
 
   const bool ok = SaveBmp(out, dc, bmp, bmpW, bmpH);
+  if (owner) DestroyWindow(owner);
   SelectObject(dc, oldBmp);
   DeleteObject(bmp);
   DeleteDC(dc);

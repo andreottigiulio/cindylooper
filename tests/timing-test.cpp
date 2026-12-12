@@ -1684,6 +1684,245 @@ int main()
           "una pista invertita riparte comunque dal primo campione del buffer");
   }
 
+  // ------------- 50: il vestito della striscia, confrontato coi pixel del riferimento
+  {
+    // Every number the strip paints with was read off the reference screenshot, so the
+    // check is against those readings and not against what the code happens to do:
+    // the unlit channel is #222222 under a #303030 stripe, the amber of the ramp is
+    // #F2A900 over its #CC9100, the peak line is #DE622F, the grip is a button_back
+    // face with #1A1A1A caps, and the track is the slider green between dark pixels.
+    char msg[128];
+    auto Near = [](rn::Rgb c, uint32_t rgb, int tol) {
+      return std::abs(static_cast<int>(c.r) - static_cast<int>((rgb >> 16) & 0xFF)) <= tol &&
+             std::abs(static_cast<int>(c.g) - static_cast<int>((rgb >> 8) & 0xFF)) <= tol &&
+             std::abs(static_cast<int>(c.b) - static_cast<int>(rgb & 0xFF)) <= tol;
+    };
+
+    std::snprintf(msg, sizeof(msg), "fondo del meter %02X%02X%02X contro 222222",
+                  th::VuBarDark().r, th::VuBarDark().g, th::VuBarDark().b);
+    Check(Near(th::VuBarDark(), 0x222222, 1), msg);
+    const rn::Rgb unlitBar = rn::Mix(th::VuBarDark(), th::g_pal.vu_meter_meter, th::kUnlitMix);
+    std::snprintf(msg, sizeof(msg), "segmento spento %02X%02X%02X contro 303030",
+                  unlitBar.r, unlitBar.g, unlitBar.b);
+    Check(Near(unlitBar, 0x303030, 2), msg);
+    const rn::Rgb amber = th::MeterRamp(0.42);
+    std::snprintf(msg, sizeof(msg), "giallo della rampa %02X%02X%02X contro F2A900",
+                  amber.r, amber.g, amber.b);
+    Check(Near(amber, 0xF2A900, 6), msg);
+    const rn::Rgb amberDim = rn::Scaled(amber, th::kStripeDim);
+    std::snprintf(msg, sizeof(msg), "riga gemella del giallo %02X%02X%02X contro CC9100",
+                  amberDim.r, amberDim.g, amberDim.b);
+    Check(Near(amberDim, 0xCC9100, 2), msg);
+    std::snprintf(msg, sizeof(msg), "riga di picco %02X%02X%02X contro DE622F",
+                  th::g_pal.vu_meter_peak.r, th::g_pal.vu_meter_peak.g, th::g_pal.vu_meter_peak.b);
+    Check(Near(th::g_pal.vu_meter_peak, 0xDE622F, 0), msg);
+    std::snprintf(msg, sizeof(msg), "verde della levetta %02X%02X%02X, lo slider del kit",
+                  rn::accent_secondary(th::g_pal).r, rn::accent_secondary(th::g_pal).g,
+                  rn::accent_secondary(th::g_pal).b);
+    Check(Near(rn::accent_secondary(th::g_pal), 0x2A905E, 0), msg);
+    std::snprintf(msg, sizeof(msg), "corpo della manopola %02X%02X%02X contro 5B5B5B",
+                  rn::control_default(th::g_pal).r, rn::control_default(th::g_pal).g,
+                  rn::control_default(th::g_pal).b);
+    Check(Near(rn::control_default(th::g_pal), 0x5B5B5B, 0), msg);
+    const rn::Rgb cap = rn::Scaled(rn::control_default(th::g_pal), th::kCapScale);
+    std::snprintf(msg, sizeof(msg), "tappo della manopola %02X%02X%02X contro 1A1A1A",
+                  cap.r, cap.g, cap.b);
+    Check(Near(cap, 0x1A1A1A, 2), msg);
+    std::snprintf(msg, sizeof(msg), "bordo della pista %02X%02X%02X contro 1A1A1A",
+                  rn::surface_base(th::g_pal).r, rn::surface_base(th::g_pal).g,
+                  rn::surface_base(th::g_pal).b);
+    Check(Near(rn::surface_base(th::g_pal), 0x1A1A1A, 6), msg);
+    const rn::Rgb gripTop = rn::Scaled(rn::control_default(th::g_pal), th::kGripTopScale);
+    const rn::Rgb gripLow = rn::Scaled(rn::control_default(th::g_pal), th::kGripLowScale);
+    std::snprintf(msg, sizeof(msg), "caduta del corpo 5E5E5E..585858: %02X%02X%02X sopra, "
+                  "%02X%02X%02X sotto", gripTop.r, gripTop.g, gripTop.b,
+                  gripLow.r, gripLow.g, gripLow.b);
+    Check(Near(gripTop, 0x5E5E5E, 2) && Near(gripLow, 0x585858, 2), msg);
+
+    // The marks under the fader have to say what the gain law really gives at that
+    // position, or the scale is decoration: pos/100 IS the multiplier the callback
+    // uses, so 20*log10(pos/100) must be the number written under the tick.
+    FaderMark marks[4];
+    const int markCount = BuildFaderMarks(marks, 4);
+    Check(markCount == 4, "la scala della levetta ha i suoi quattro segni");
+    for (int i = 0; i < markCount; ++i) {
+      const double db = 20.0 * std::log10(marks[i].pos / 100.0);
+      const int written = std::atoi(marks[i].text);
+      std::snprintf(msg, sizeof(msg), "segno '%s' a %d: il guadagno vale %.1f dB",
+                    marks[i].text, marks[i].pos, db);
+      Check(std::fabs(db - written) < 0.8, msg);
+      if (i > 0) {
+        std::snprintf(msg, sizeof(msg), "il segno '%s' sta piu' a sinistra del precedente",
+                      marks[i].text);
+        Check(marks[i].pos < marks[i - 1].pos, msg);
+      }
+    }
+
+    // Where the tick of a value goes must be where the grip of that value goes, and
+    // the grip must never leave the control it is painted on.
+    Check(th::GripCentre(266, 0, 0, 100) == 10 && th::GripCentre(266, 100, 0, 100) == 255,
+          "la manopola tocca le due estremita' della pista senza uscirne");
+    Check(th::GripCentre(266, -40, 0, 100) == th::GripCentre(266, 0, 0, 100) &&
+              th::GripCentre(266, 900, 0, 100) == th::GripCentre(266, 100, 0, 100),
+          "un valore fuori scala non porta la manopola fuori dalla finestra");
+    Check(th::GripCentre(266, 100, 0, 100) + th::kGripAlong / 2 <= 266 &&
+              th::GripCentre(266, 0, 0, 100) - th::kGripAlong / 2 >= 0,
+          "la manopola da 18 px sta dentro la levetta anche ai due capi");
+    bool rising = true;
+    for (int v = 1; v <= 100; ++v)
+      if (th::GripCentre(266, v, 0, 100) < th::GripCentre(266, v - 1, 0, 100)) rising = false;
+    Check(rising, "la manopola sale sempre che il valore salga");
+
+    // Now the pixels, painted for real into a bitmap: the meter as the strip draws it.
+    // The window is parked off screen and never shown, it is only the parent the
+    // painting code asks for the surface colour.
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    HBITMAP bmp = CreateCompatibleBitmap(screen, 266, 22);
+    HGDIOBJ oldBmp = SelectObject(mem, bmp);
+    HWND dummy = CreateWindowExA(0, "STATIC", "", WS_POPUP, -32000, -32000, 266, 22, nullptr,
+                                 nullptr, GetModuleHandleA(nullptr), nullptr);
+    const RECT mrc{ 0, 0, 108, 14 };   // the meter of a strip, 108 px of bar inside
+    const uint32_t Panel = 0x161616;
+    auto Pixel = [&](int x, int y) -> uint32_t {
+      COLORREF c = GetPixel(mem, x, y);
+      return (static_cast<uint32_t>(GetRValue(c)) << 16) |
+             (static_cast<uint32_t>(GetGValue(c)) << 8) | GetBValue(c);
+    };
+    auto AsRgb = [&](uint32_t v) {
+      return rn::Rgb{ static_cast<uint8_t>((v >> 16) & 0xFF), static_cast<uint8_t>((v >> 8) & 0xFF),
+                      static_cast<uint8_t>(v & 0xFF) };
+    };
+    if (dummy && mem) {
+      // level 0: nothing lit. The bar is the 11 measured rows, the column pairs are
+      // the head of a stripe over the channel it is carved in.
+      th::PaintMeter(mem, dummy, mrc, 0.0, 0.0);
+      int thick = 0;
+      for (int y = 0; y < 14; ++y)
+        if (Pixel(20, y) != Panel) ++thick;
+      std::snprintf(msg, sizeof(msg), "barra del meter alta %d px come nel riferimento", thick);
+      Check(thick == th::kBarThickness, msg);
+      Check(Pixel(20, 0) == Panel && Pixel(20, 13) == Panel,
+            "il meter non ha cornice sua: sopra e sotto c'e' il pannello");
+      bool period = true;
+      for (int x = 3; x < 100; x += 2) {
+        if (Pixel(x, 7) != Pixel(x + 2, 7)) period = false;   // two heads alike
+        if (Pixel(x, 7) == Pixel(x + 1, 7)) period = false;   // head against channel
+      }
+      Check(period, "il meter spento e' a righe di 2 px, una sopra il fondo");
+      Check(Near(AsRgb(Pixel(3, 7)), 0x2F2F2F, 2) && Near(AsRgb(Pixel(4, 7)), 0x222222, 0),
+            "le righe spente sono 303030 sopra 222222, come nel riferimento");
+
+      // Half lit: the ramp under the level, the channel above it, and the dim partner
+      // column that only a lit stripe gets.
+      th::PaintMeter(mem, dummy, mrc, 0.5, 0.5);
+      bool litGreen = true, unlitGrey = true;
+      for (int x = 3; x < 30; x += 2) {
+        const uint32_t v = Pixel(x, 7);
+        if (((v >> 8) & 0xFF) <= ((v >> 16) & 0xFF)) litGreen = false;   // green over red
+      }
+      for (int x = 60; x < 100; x += 2) {
+        const uint32_t v = Pixel(x, 7);
+        if (((v >> 16) & 0xFF) != ((v >> 8) & 0xFF) || ((v >> 8) & 0xFF) != (v & 0xFF))
+          unlitGrey = false;
+      }
+      Check(litGreen, "inizio barra acceso: li' la rampa e' verde, non grigia");
+      Check(unlitGrey, "oltre il livello il meter torna il grigio del canale");
+      // The amber of the reference sits where the kit puts vu_meter_meter_middle, and
+      // the ramp is built to pass exactly through that token at 0.42 of the bar.
+      const uint32_t amberCol = Pixel(45, 7);
+      std::snprintf(msg, sizeof(msg), "a meta' della rampa %06X contro F2AD00", amberCol);
+      Check(Near(AsRgb(amberCol), 0xF2AD00, 4), "il giro dell'ambra e' quello del kit");
+      const uint32_t head = Pixel(3, 7);
+      const uint32_t tail = Pixel(4, 7);
+      std::snprintf(msg, sizeof(msg), "coppia accesa %06X e gemella %06X", head, tail);
+      Check(Near(AsRgb(tail), rn::Scaled(AsRgb(head), th::kStripeDim).argb() & 0x00FFFFFFu, 0), msg);
+
+      // The peak is two columns of vu_meter_peak and nothing more.
+      th::PaintMeter(mem, dummy, mrc, 0.3, 0.8);
+      const int peakX = 1 + static_cast<int>(0.8 * 106);
+      Check(Near(AsRgb(Pixel(peakX, 7)), 0xDE622F, 0) &&
+                Near(AsRgb(Pixel(peakX + 1, 7)), 0xDE622F, 0),
+            "il picco tiene due colonne del colore vu_meter_peak del kit");
+      Check(Pixel(peakX - 1, 7) != 0xDE622F && Pixel(peakX + 2, 7) != 0xDE622F,
+            "la riga di picco e' larga due px, non di piu'");
+
+      // At the end of the travel the ramp has reached vu_meter_meter_high, which is
+      // what the reference shows on the last columns of a hot strip.
+      th::PaintMeter(mem, dummy, mrc, 1.0, 0.0);
+      std::snprintf(msg, sizeof(msg), "a fondo scala l'ultima riga e' %06X sopra %06X",
+                    Pixel(105, 7), Pixel(106, 7));
+      Check(Near(AsRgb(Pixel(105, 7)), 0xF00251, 0) &&
+                Near(AsRgb(Pixel(106, 7)),
+                     rn::Scaled(rn::Rgb{0xF0, 0x02, 0x51}, th::kStripeDim).argb() & 0x00FFFFFFu, 0),
+            "la coda del meter a fondo scala e' il rosso alto del kit, rigato");
+
+      // The fader, painted by the subclass of the real control at its real size.
+      INITCOMMONCONTROLSEX icc{ sizeof(icc), ICC_BAR_CLASSES };
+      InitCommonControlsEx(&icc);
+      HWND trk = CreateWindowExA(0, "msctls_trackbar32", "", WS_CHILD | TBS_HORZ | TBS_NOTICKS,
+                                 0, 0, 266, 22, dummy, nullptr, GetModuleHandleA(nullptr),
+                                 nullptr);
+      if (trk) {
+        SendMessageA(trk, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
+        SendMessageA(trk, TBM_SETPOS, TRUE, 80);
+        th::PaintThemeTrack(trk, mem);
+        const int cy = 11;
+        const int gx = th::GripCentre(266, 80, 0, 100);
+        std::snprintf(msg, sizeof(msg), "manopola dell'80%% a %d px dal bordo", gx);
+        Check(gx == 206, msg);
+        const uint32_t capL = Pixel(gx - th::kGripAlong / 2, cy);
+        const uint32_t capR = Pixel(gx + th::kGripAlong / 2 - 1, cy);
+        const uint32_t topRow = Pixel(gx, cy - th::kGripAcross / 2);
+        const uint32_t lowRow = Pixel(gx, cy + th::kGripAcross / 2 - 1);
+        std::snprintf(msg, sizeof(msg), "grip 18x12: tappo %06X, corpo %06X sopra e %06X sotto",
+                      capL, topRow, lowRow);
+        Check(Near(AsRgb(capL), 0x1A1A1A, 0) && capL == capR,
+              "la manopola ha il suo tappo scuro su entrambe le teste");
+        Check(Near(AsRgb(topRow), 0x5E5E5E, 2) && Near(AsRgb(lowRow), 0x585858, 1),
+              "il corpo della manopola scende dal suo grigio chiaro al piu' scuro");
+        int gripRows = 0;
+        for (int y = 0; y < 22; ++y)
+          if (Pixel(gx, y) != Panel) ++gripRows;
+        std::snprintf(msg, sizeof(msg), "manopola alta %d px contro i 12 misurati", gripRows);
+        Check(gripRows == th::kGripAcross, msg);
+        // Along the top row of the grip nothing else is painted: the panel there is
+        // bare, so the columns that carry colour are the body between the two caps.
+        int gripCols = 0;
+        for (int x = gx - 12; x <= gx + 12; ++x)
+          if (Pixel(x, cy - th::kGripAcross / 2) != Panel &&
+              Pixel(x, cy - th::kGripAcross / 2) != capL) ++gripCols;
+        std::snprintf(msg, sizeof(msg), "manopola larga %d px piu' i due tappi, il kit ne da' 18",
+                      gripCols);
+        Check(gripCols == th::kGripAlong - 2, msg);
+
+        const uint32_t litGreen = Pixel(30, cy);
+        const uint32_t dimGreen = Pixel(250, cy);
+        std::snprintf(msg, sizeof(msg), "pista %06X, parte gia' percorsa %06X", litGreen, dimGreen);
+        Check(Near(AsRgb(litGreen), 0x2A905E, 0), "la pista a sinistra della manopola e' slider verde");
+        Check(dimGreen != litGreen && dimGreen < litGreen,
+              "a destra della manopola la pista resta, piu' spenta");
+        Check(Near(AsRgb(Pixel(30, cy - th::kChannelHigh / 2 - 1)), Panel, 0),
+              "la pista verde ha il suo pixel scuro sopra, come nel riferimento");
+        int greenRows = 0;
+        for (int y = 0; y < 22; ++y)
+          if (Pixel(30, y) == litGreen) ++greenRows;
+        std::snprintf(msg, sizeof(msg), "pista alta %d px contro i 6 misurati", greenRows);
+        Check(greenRows == th::kChannelHigh, msg);
+        DestroyWindow(trk);
+      } else {
+        std::printf("SKIP  la classe msctls_trackbar32 non e' disponibile qui\n");
+      }
+    } else {
+      std::printf("SKIP  nessun DC per dipingere il meter\n");
+    }
+    if (dummy) DestroyWindow(dummy);
+    SelectObject(mem, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+  }
+
   std::printf("\n");
   if (g_failures == 0) std::printf("TUTTI I TEST PASSATI\n");
   else std::printf("%d FALLIMENTI\n", g_failures);

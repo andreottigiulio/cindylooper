@@ -62,6 +62,7 @@ using namespace th;
 constexpr const char* kAppClass = "CindyLooperMain";
 constexpr const char* kOptClass = "CindyLooperOptions";
 constexpr const char* kMeterClass = "CindyLooperMeter";
+constexpr const char* kFaderScaleClass = "CindyLooperFaderScale";
 constexpr const char* kBtnClass = "CindyLooperTrackBtn";
 constexpr const char* kStopClass = "CindyLooperStopBtn";
 constexpr const char* kUndoClass = "CindyLooperUndoBtn";
@@ -129,6 +130,7 @@ enum : int {
   IDC_CH_STOP_BASE   = 3050,
   IDC_CH_UNDO_BASE   = 3060,
   IDC_CH_SLIDER_BASE = 3200,
+  IDC_CH_SCALE_BASE  = 3250,   // the decibel marks drawn under that channel's fader
   IDC_CH_METER_BASE  = 3600,
   IDC_MASTER_METER   = 3700,
   IDC_MASTER_SLIDER  = 3701,
@@ -252,6 +254,11 @@ constexpr int    kStopTop          = kKeysCenter - kStopSize / 2;
 constexpr int    kUndoTop          = kKeysCenter - kUndoSize / 2;
 constexpr int    kFaderTop         = kKeysCenter - kFaderHeight / 2;
 constexpr int    kMeterTop         = kStripBandTop + (kStripBandHeight - kMeterHeight) / 2;
+// The scale of the fader sits under it, in what the frame leaves free below the keys:
+// a tick every 4 px of the band and one row of DejaVu under them, which is exactly the
+// reference strip's 3 / 0 / -3 / -12 / -36 laid sideways.
+constexpr int    kScaleTop         = kFaderTop + kFaderHeight;
+constexpr int    kScaleHeight      = kFrameHeight - kScaleTop;
 
 // First-run guide window ("splash"). Pure GDI text, so the exe needs no .rc.
 // 420 px: five steps plus the version note have to fit without the note
@@ -506,6 +513,7 @@ struct MixerChannel {
   HWND frame = nullptr;
   HWND label = nullptr;
   HWND slider = nullptr;
+  HWND scale = nullptr;   // the decibel marks drawn under that slider
   HWND meter = nullptr;
   HWND btn = nullptr;
   HWND stop = nullptr;
@@ -3631,7 +3639,56 @@ LRESULT CALLBACK MeterProc(HWND h, UINT m, WPARAM w, LPARAM l)
         level = LevelFraction(g_meterVal[slot]);
         hold  = LevelFraction(g_meterHold[slot]);
       }
-      PaintMeter(dc, rc, level, hold);
+      PaintMeter(dc, h, rc, level, hold);
+      EndPaint(h, &ps);
+      return 0;
+    }
+    default:
+      return DefWindowProcA(h, m, w, l);
+  }
+}
+
+// ------------------------------------------------------------- fader scale
+// The strip fader holds 0..100 and the callback multiplies the loop by that value
+// over 100 (WM_HSCROLL), so the gain a position is really worth in decibels is
+// 20*log10(pos/100). These marks are that law written out the way the reference
+// strip writes its own: 0 dB at the end of the travel, -6 half way, -24 near the
+// start. GripCentre places them, the same function the fader paints the grip with,
+// so a tick is always under the grip that holds that value.
+int BuildFaderMarks(FaderMark* out, int max)
+{
+  const int db[4] = { 0, -6, -12, -24 };
+  const int n = max < 4 ? max : 4;
+  for (int i = 0; i < n; ++i) {
+    out[i].pos = static_cast<int>(std::pow(10.0, db[i] / 20.0) * 100.0 + 0.5);
+    std::snprintf(out[i].text, sizeof(out[i].text), i == 0 ? "0 dB" : "%d", db[i]);
+  }
+  return n;
+}
+
+LRESULT CALLBACK FaderScaleProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+  switch (m) {
+    case WM_ERASEBKGND:
+      return 1;                        // WM_PAINT covers the whole area
+    case WM_PAINT: {
+      PAINTSTRUCT ps{};
+      HDC dc = BeginPaint(h, &ps);
+      RECT rc{};
+      GetClientRect(h, &rc);
+      const int idx = GetDlgCtrlID(h) - IDC_CH_SCALE_BASE;
+      if (idx >= 0 && idx < kMaxMixerChannels) {
+        int lo = 0, hi = 100;
+        HWND slider = GetDlgItem(GetParent(h), IDC_CH_SLIDER_BASE + idx);
+        if (slider) {
+          SendMessageA(slider, TBM_GETRANGEMIN, 0, reinterpret_cast<LPARAM>(&lo));
+          SendMessageA(slider, TBM_GETRANGEMAX, 0, reinterpret_cast<LPARAM>(&hi));
+        }
+        FaderMark marks[4];
+        PaintFaderScale(h, dc, rc, lo, hi, marks, BuildFaderMarks(marks, 4));
+      } else {
+        FillRect(dc, &rc, RBrush(SurfaceBehind(h)));
+      }
       EndPaint(h, &ps);
       return 0;
     }
@@ -3774,6 +3831,18 @@ void CreateChannelControls(int idx)
   SendMessageA(slider, TBM_SETPOS, TRUE, 80);
   ShowWindow(slider, SW_SHOW);
   g_mixer.ch[idx].slider = slider;
+
+  // The marks of the fader, in the band under it. They are a window of their own and
+  // not part of the slider's paint because the trackbar only owns the keys' line: a
+  // scale drawn inside it would take clicks meant for the grip.
+  std::snprintf(tip, sizeof(tip), "Scala della pista %d: 0 dB e' il valore massimo della levetta, "
+                    "-6 e' meta' del segnale, -24 e' un sedicesimo. La levetta e' lineare, "
+                    "quindi i decibel si leggono dove il guadagno davvero vale cosi'.",
+                    idx + 1);
+  g_mixer.ch[idx].scale = AddControl(g_main, kFaderScaleClass, "", 0,
+                                     x + kFaderLeft, y + kScaleTop,
+                                     kRowWidth - kFaderLeft - 8, kScaleHeight,
+                                     IDC_CH_SCALE_BASE + idx, true, tip);
 
   UpdateChannelStrip(idx);
   // A strip built under an already visible window inherits the pixels the
@@ -6968,6 +7037,11 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
   mc.lpszClassName = kMeterClass;
   mc.hCursor       = LoadCursor(nullptr, IDC_ARROW);
   RegisterClassA(&mc);
+
+  WNDCLASSA fc = mc;
+  fc.lpfnWndProc   = &FaderScaleProc;
+  fc.lpszClassName = kFaderScaleClass;
+  RegisterClassA(&fc);
 
   WNDCLASSA bc{};
   bc.hInstance     = hInst;
