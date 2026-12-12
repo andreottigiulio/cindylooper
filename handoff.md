@@ -875,10 +875,10 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   tutto il range arrotondato invece del solo tratto oltre `len` diventano 7.
 - **Prova "le opzioni non fanno piu cadere l'app"**: `powershell -File
   tests/options-alive-probe.ps1` -> `alive after start: True`,
-  `title: CindyLooper 0.3.8`, `alive after options: True` (rieseguita su questa
+  `title: CindyLooper 0.3.9`, `alive after options: True` (rieseguita su questa
   build).
 - **Prova del timing dalla UI**: `powershell -File tests/tempo-ui.ps1` — **199
-  esiti `OK`, 0 falliti** (`==> tempo panel: tutto ok`, finestra `840x717`)
+  esiti `OK`, 0 falliti** (`==> tempo panel: tutto ok`, finestra `840x755`)
   sull'albero corrente. Dal 0.3.7 la prova digita nella casella `IDC_EDIT_TEMPO`
   (2013) e legge i due decimali, controlla che i controlli legati alle battute
   siano spenti finche' il BPM non c'e', e che **le piste siano otto all'avvio** con
@@ -932,8 +932,19 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   PowerShell diventa una stringa vuota e **non cancella niente** (l'ini derivava
   di run in run e le asserzioni "di fabbrica" erano false) - serve
   `[NullString]::Value`.
-  Salva `tests/out/timing-panel.png` (840x717) e
+  Salva `tests/out/timing-panel.png` (840x755) e
   `tests/out/tempo-ui.log`.
+- **Bonifica dell'exe** (prima che una zip vada da qualche parte): `powershell
+  -File tests/leak-check.ps1` e `... -Path work\dist\<zip>` — cerca nome utente,
+  `C:\Users`, `\AppData`, `\Documents\Qoder`, `.pdb`, share e host GitHub nei
+  byte CP1252 del file. Sull'exe di questa release: `==> nessuna perdita`. **Dal
+  vestito il pattern degli share aveva bisogno di una forma verosimile**
+  (`\\\\[a-z0-9_.-]{3,}\\[a-z0-9_$][a-z0-9_$.-]+`): i font DejaVu sono RCDATA
+  dentro l'exe e il programma TrueType di una glifo contiene sequenze come
+  `\NN\\NN\q`, che il pattern vecchio leggeva come `\\NN\q` e faceva fallire la
+  guardia su un falso positivo. Copertura riverificata su un file sentinella:
+  `\\nas01\share\a.txt` e `\\DESKTOP-AB\c$` vengono ancora segnalati, e i nomi
+  veri di questa macchina restano presi dai pattern letterali (`nas\`, nome del PC).
 - **Prova dei palloncini**: `powershell -File tests/tooltip-ui.ps1` — **55 esiti
   `OK`, 0 falliti** (`==> tooltip: tutto ok`) sull'exe di questa release. Muove il
   puntatore vero (il palloncino nasce dai messaggi del mouse, non da un comando
@@ -980,7 +991,7 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   sinistra `Avvio di gruppo`, `Parametri del canale` e le tre righe di display
   sopra `Master`, senza sovrapposizioni, e **sotto l'ultima striscia non c'e' piu'
   nessun pulsante** (la prova fallisce se 1005 o 4400 esistono). La finestra e'
-  sempre `840x717`, percio' lo script non tocca l'ini.
+  ora `840x755` (`kLeftBottom` 726 di client + titolo), percio' lo script non tocca l'ini.
 - **Screenshot guida**: `tests/splash-shot.ps1` -> `tests/out/splash.png`
   (nasconde l'ini per simulare il primo avvio, verifica `Ho capito` e `?`, e
   **rimette a posto l'ini**); l'ultima prova mostra i tre passi, il disegno della
@@ -1235,7 +1246,11 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   una volta (quattro per riga), e occupa la colonna di sinistra. Dalla rimessa a
   due colonne il prezzo lo paga solo la larghezza (840 px, `kWinWidth`): con otto
   piste la finestra e' **840x717** (verificato dalla sonda su questa build), perche'
-  la colonna piste finisce a 522 px e la sinistra a 688. Su un netbook stretto i
+  la colonna piste finisce a 522 px e la sinistra a 688. **Dalla 0.3.9 non e' piu'
+  cosi'**: il passo delle strisce e' derivato (`kRowHeight` 89) e le otto piste
+  arrivano in fondo alla colonna, percio' la finestra e' **840x755** (client
+  834x726, misurato da `tests/tempo-ui.ps1` e `tests/strip-fill.ps1` su questa
+  build). Su un netbook stretto i
   430 px di colonna piste sono pero' il vincolo nuovo, e adesso le otto strisce si
   vedono sempre: non c'e' piu' il caso "ne aggiungo due e la finestra cresce".
 - I tasti della pista funzionano solo quando la finestra principale e' quella

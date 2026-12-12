@@ -31,8 +31,12 @@ if ($Path) {
 # by that repo-relative name and it carries no machine identity.
 $literal = @('C:\Users', 'Users\', '\AppData\', '\Documents\Qoder',
              'nas://', 'nas\', 'Robocopy', 'https://github.com/')
-# Real regular expressions, kept as written.
-$regex = @('\.pdb$', '\\\\[a-z0-9_.-]+\\[a-z$]')
+# Real regular expressions, kept as written. The UNC pattern needs a plausible
+# path shape: with the fonts embedded as RCDATA the binary runs of a TrueType
+# program contain `\NN\\NN\q`, which the old two-segment pattern read as a share.
+# A real one is still caught here and by the literal `nas\` / computer-name
+# patterns above, so tightening the shape removes noise, not coverage.
+$regex = @('\.pdb$', '\\\\[a-z0-9_.\-]{3,}\\[a-z0-9_$][a-z0-9_$\-.]+')
 if ($env:USERNAME -and $env:USERNAME.Length -ge 4) { $literal += $env:USERNAME }
 if ($env:USERPROFILE -and $env:USERPROFILE -ne 'C:\Users\' + $env:USERNAME) {
   $literal += $env:USERPROFILE
