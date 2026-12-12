@@ -10,6 +10,40 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 > usabili; il mixer ha ancora funzioni essenziali
 > (vedi [Limiti noti](#limiti-noti)).
 
+## Novità 0.4.1
+
+- **Premere `REC` un istante prima della fine del giro non cancella più la
+  presa**: "aspetto che finisca il giro e premo rec per registrare sul canale 2...
+  però essendo umano a volte sbaglio e premo rec un microsecondo prima della
+  chiusura del giro. e lui con questa impostazione non registra niente. non mi pare
+  fosse mai successo sul vero rc505". Misurato: premendo 100 campioni prima del
+  confine entravano 100 campioni su 4900, il resto del giro andava perso. Il
+  confine ora è una porta: la pista ripassa in overdub e continua a scrivere dal
+  primo campione, quindi la presa che hai suonato resta tutta.
+- **La lunghezza la decide la prima traccia, sempre**: "quando registro il basso
+  lui deve registrarmi la lunghezza esatta di una o due misure AL MASSIMO se non
+  stacco prima. non importa se comincio sul 1 sul 3 o sulla fine del 4". Con
+  `Loop sync` attivo il giro resta lungo la griglia della prima pista (una o due
+  misure secondo `Measure`), indipendentemente da dove premi; la fase non cambia —
+  il campione suonato appena prima del confine resta l'ultimo del giro e si
+  ricomincia a scrivere dall'indice 0.
+- **Comanda `Azione Rec`, che ora fa anche quello**: è `Rec:Rec Action`
+  dell'unità, p.15 (valore di fabbrica `REC→OVERDUB`) e p.30, "when recording with
+  Loop Sync set to ON, once the end of the longest track is reached, the RC-505
+  automatically switches to overdub". Con `REC→PLAY` il confine chiude ancora la
+  presa come nella 0.3.x; `reverse` e `one shot` vanno a PLAY perché non si
+  overdubbano. **È cambiato il default**: una pista che arriva al confine continua
+  a stratificare finché non ripremi il tasto, come sull'unità.
+- **Via la casella `Fine: dub`**: era un secondo interruttore sullo stesso
+  interruttore, e poteva mettersi in contraddizione con `Azione Rec`. Il campo
+  `endOfLoop` dei file progetto scritti dalla 0.3.0 alla 0.3.9 non viene più letto
+  (la preferenza vive in `cindylooper.ini`), quindi un progetto vecchio si apre ma
+  a fine giro comanda `Azione Rec`.
+- **Verifiche**: 454 controlli senza interfaccia (prima 440), con una sezione nuova
+  che riproduce il tuo caso — presa a 100 campioni e a 1 campione dal confine, con
+  la misura di quanti campioni contengono davvero audio — più 199 esiti della prova
+  pannello, 55 dei palloncini, 8 del testo centrato.
+
 ## Novità 0.4.0
 
 - **La levetta del canale è una scala di decibel**: prima la posizione valeva

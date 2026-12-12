@@ -1,37 +1,37 @@
-# Handoff — CindyLooper 0.4.0 (rilasciato)
+# Handoff — CindyLooper 0.4.1 (rilasciato)
 
 Stato al 2026-12-12. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
 estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
 italiano, stringhe letterali solo ASCII (le chiamate `*A` le interpreta in
-CP1252, non UTF-8). Release di questo giro: **`v0.4.0`**, il vestito sulle strisce
-e la levetta in decibel. Due richieste sue, entrambe prese alla lettera: il foto
-di una striscia Renoise con "vorrei questo stile qua per i vu meter e gli slider e
-i font... ruba tutto. dove sta scritto che non posso copiare uno stile?" (e alla
-domanda se la levetta la voleva verticale ha risposto **"orizzontali"**, quindi la
-griglia 840x755 non si tocca), e "i vu meter i colori vanno da verde a rosso. non
-viola. le linette nere un po piu nere sennò sembra una striscia colorata continua.
-diciamo nero al 75%". Poi "scala db vera", che apre la voce (2) della tabella di
-parità per il volume. **Vincoli che restano: nessun bitmap dello skin nell'exe,
-nessun testo del `.xrnc`, nessun marchio di terzi nei nomi delle tute** — solo
-valori di colore, metriche e regole di composizione, ridisegnate in GDI.
-Il codice e' `365abba`+`90c5b78` piu' `23a4e56` di versione e documenti; la release
-e' **pubblicata**: tag annotato `v0.4.0` su origin, zip
-`work/dist/cindylooper-0.4.0-win64.zip` **1336851 byte = 1306 KB** (solo exe +
-README, nessuna `.ini`), md5
+CP1252, non UTF-8). Release di questo giro: **`v0.4.1`**, **il confine del giro e'
+una porta governata da `Azione Rec`**. Nasce da una sua segnalazione dopo la 0.4.0:
+*"aspetto che finisca il giro e premo rec per registrare sul canale 2... pero'
+essendo umano a volte sbaglio e premo rec un microsecondo prima della chiusura del
+giro. e lui con questa impostazione non registra niente. non mi pare fosse mai
+successo sul vero rc505"*, e dalla sua specifica: *"quando registro il basso lui
+deve registrarmi la lunghezza esatta di una o due misure AL MASSIMO se non stacco
+prima. non importa se comincio sul 1 sul 3 o sulla fine del 4. lui comunque deve
+registrare la lunghezza pari alla prima traccia che decide"*. Dettagli, numeri e
+pagine del manuale in `## Fatto in questo giro (0.4.1)`.
+**Cambia il comportamento a fine giro, ed e' la prima cosa da sapere**: con
+l'ordine di fabbrica `REC->OVERDUB` una pista che arriva al confine **non si ferma
+piu'** da sola, continua a stratificare finche' non ripreme il tasto (prima la
+chiusura arrivava con la griglia). 454 controlli senza interfaccia, 199 della prova
+pannello, 55 dei palloncini, 8 del testo centrato e `strip-fill` con la scala di
+Ch 8 dentro il client, tutti verdi sull'exe di questa release; bonifica
+`tests/leak-check.ps1` pulita su exe e zip.
+Base precedente rilasciata: **`v0.4.0`** (codice `365abba`+`90c5b78`, versione e
+documenti `23a4e56`, registro della pubblicazione `e929feb`, zip
+`work/dist/cindylooper-0.4.0-win64.zip` **1336851 byte = 1306 KB**, md5
 `a3ce328b0e397f2b7225c91669d5ad5c`, sha256
-`137e7366a6754cb134607fc4a437310a61f6e48b9136051f5e7cecb4b0400513` (uguale al
-`digest` di GitHub, riverificato riscaricando l'asset). Release id `479455586`,
-`releases/latest` risponde `v0.4.0`.
-**Cambia il suono, ed e' la prima cosa da dire se dice che l'audio e' piu' forte**:
-una pista nuova parte da `0 dB` (prima 0.8 = -1.9 dB) e il `Master` parte
-dall'80% (prima 100), quindi il mix e' circa 2 dB piu' caldo. 440 controlli senza
-interfaccia, 199 della prova pannello, 55 dei palloncini, 8 del testo centrato e
-`strip-fill` con la scala di Ch 8 dentro il client, tutti verdi sull'exe di questa
-release; bonifica `tests/leak-check.ps1` pulita su exe e zip.
-**Sull'albero, non ancora rilasciato, c'e' gia' il giro "il confine del giro e' una
-porta"**: 454 controlli senza interfaccia, 199 e 55 delle prove UI verdi; la release
-la si fa quando lui decide (vedi `## Prossimi passi`).
+`137e7366a6754cb134607fc4a437310a61f6e48b9136051f5e7cecb4b0400513` uguale al
+`digest` di GitHub, release id `479455586`): il vestito Renoise sulle strisce e la
+levetta in decibel. **Cambiava il suono**: una pista nuova partiva da `0 dB` (prima
+0.8 = -1.9 dB) e il `Master` dall'80% (prima 100), quindi il mix e' circa 2 dB piu'
+caldo; **vincoli che restano anche adesso: nessun bitmap dello skin nell'exe, nessun
+testo del `.xrnc`, nessun marchio di terzi nei nomi delle tute** — solo valori di
+colore, metriche e regole di composizione, ridisegnate in GDI.
 Base precedente rilasciata: **`v0.3.9`** (tag `2339b09`, codice `103b015`..`0eacb5e`,
 zip `work/dist/cindylooper-0.3.9-win64.zip` 1334002 byte, md5
 `0ea0e6a2be1841170c067d960f7bce13`, sha256
@@ -70,7 +70,7 @@ tastiera `1qaz`..`8ik,`), `v0.3.3` (pannello `Tempo
 sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
 (tempo/beat/misure RC-505, guida al primo avvio).
 
-## Fatto in questo giro (un rilasciato: il confine del giro e' una porta)
+## Fatto in questo giro (0.4.1, rilasciato: il confine del giro e' una porta)
 
 La sua segnalazione, dopo la 0.4.0: *"per registrare un giro di basso aspetto che
 finisca il giro e premo rec per registrare sul canale 2... pero' essendo umano a
@@ -1109,8 +1109,10 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   lunghezza. In tutto l'harness su quell'albero segnava 13 fallimenti.
 - **Prova "le opzioni non fanno piu cadere l'app"**: `powershell -File
   tests/options-alive-probe.ps1` -> `alive after start: True`,
-  `title: CindyLooper 0.4.0`, `alive after options: True` (rieseguita sull'albero del
-  confine del giro, 2026-12-12: `options: 723648`).
+  `title: CindyLooper 0.4.1`, `alive after options: True` (rieseguita sul 2026-12-12
+  prima del tag). Il numero che la sonda stampa dopo `options:` **e' l'handle della
+  finestra**, non una misura: cambia a ogni avvio, va letto solo come "non nullo,
+  quindi il pannello Opzioni si apre".
 - **Prova del timing dalla UI**: `powershell -File tests/tempo-ui.ps1` — **199
   esiti `OK`, 0 falliti** (`==> tempo panel: tutto ok`, finestra `840x755`)
   sull'albero corrente. Dal 0.3.7 la prova digita nella casella `IDC_EDIT_TEMPO`
