@@ -1,30 +1,41 @@
-# Handoff — CindyLooper 0.3.9 (rilasciato)
+# Handoff — CindyLooper 0.4.0 (da pubblicare)
 
 Stato al 2026-12-12. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
 estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
 italiano, stringhe letterali solo ASCII (le chiamate `*A` le interpreta in
-CP1252, non UTF-8). Release di questo giro: **`v0.3.9`**, il vestito. Suoi
-requisiti, dati da lui e rimasti vincolanti: applicare il kit `renoise-design`
-anche a cursori e menu a tendina, **DejaVu incorporato nell'exe**, anche le misure
-del kit, colori "seguo il kit al 100%", e **"no assolutamente non copiare le
-icone"**: nell'exe non finisce nessun bitmap dello skin né nessun testo del file
-`.xrnc`, solo valori di colore, metriche e regole di composizione; i nomi delle
-tute in interfaccia non citano marchi. Il giro porta anche le correzioni di
-griglia nate dalle sue prove a schermo (righe da 16 px, palloncini neri, scritta
-"traccia vuota" fuori centro, le otto piste che lasciavano il vuoto sotto Ch 8).
-Il codice e' `0eacb5e`+`751a183` piu' i documenti `fbff35b`/`2339b09`; la release e'
-pubblicata: tag annotato `v0.3.9` su origin (punta `2339b09`), zip
-`work/dist/cindylooper-0.3.9-win64.zip` **1334002 byte = 1303 KB** (solo exe +
-README, nessuna `.ini`), md5 `0ea0e6a2be1841170c067d960f7bce13`, sha256
-`c75be137cadf1fd1621feb846bc48620a890fdc7c8f3db630b96390d49cfc208`, release GitHub
-id `479006571`. Riprovata a valle: il file riscaricato da
-`releases/download/v0.3.9/...` ha lo stesso sha256 e la stessa dimensione del
-locale, e `releases/latest` risponde `v0.3.9`, quindi l'updater integrato la offre
-a chi ha una build piu' vecchia. 386 controlli senza interfaccia, 199 della prova
-pannello, 55 dei palloncini, 8 del testo centrato e 8 del riempimento della
-colonna, tutti verdi sull'exe di questa release; bonifica `tests/leak-check.ps1`
-pulita su exe e zip.
+CP1252, non UTF-8). Release di questo giro: **`v0.4.0`**, il vestito sulle strisce
+e la levetta in decibel. Due richieste sue, entrambe prese alla lettera: il foto
+di una striscia Renoise con "vorrei questo stile qua per i vu meter e gli slider e
+i font... ruba tutto. dove sta scritto che non posso copiare uno stile?" (e alla
+domanda se la levetta la voleva verticale ha risposto **"orizzontali"**, quindi la
+griglia 840x755 non si tocca), e "i vu meter i colori vanno da verde a rosso. non
+viola. le linette nere un po piu nere sennò sembra una striscia colorata continua.
+diciamo nero al 75%". Poi "scala db vera", che apre la voce (2) della tabella di
+parità per il volume. **Vincoli che restano: nessun bitmap dello skin nell'exe,
+nessun testo del `.xrnc`, nessun marchio di terzi nei nomi delle tute** — solo
+valori di colore, metriche e regole di composizione, ridisegnate in GDI.
+Il codice e' `365abba`+`90c5b78` piu' versione e documenti di questo giro; la release
+e' **preparata, non ancora pubblicata** mentre scrivo: zip
+`work/dist/cindylooper-0.4.0-win64.zip` **1336851 byte = 1306 KB** (solo exe +
+README, nessuna `.ini`), md5
+`a3ce328b0e397f2b7225c91669d5ad5c`, sha256
+`137e7366a6754cb134607fc4a437310a61f6e48b9136051f5e7cecb4b0400513`.
+L'ultimo passo di questo giro e' tag annotato `v0.4.0`, push e
+`scripts/publish-release.ps1`; id e `releases/latest` si annotano qui sotto appena
+fatto, come per la 0.3.9.
+**Cambia il suono, ed e' la prima cosa da dire se dice che l'audio e' piu' forte**:
+una pista nuova parte da `0 dB` (prima 0.8 = -1.9 dB) e il `Master` parte
+dall'80% (prima 100), quindi il mix e' circa 2 dB piu' caldo. 440 controlli senza
+interfaccia, 199 della prova pannello, 55 dei palloncini, 8 del testo centrato e
+`strip-fill` con la scala di Ch 8 dentro il client, tutti verdi sull'exe di questa
+release; bonifica `tests/leak-check.ps1` pulita su exe e zip.
+Base precedente rilasciata: **`v0.3.9`** (tag `2339b09`, codice `103b015`..`0eacb5e`,
+zip `work/dist/cindylooper-0.3.9-win64.zip` 1334002 byte, md5
+`0ea0e6a2be1841170c067d960f7bce13`, sha256
+`c75be137cadf1fd1621feb846bc48620a890fdc7c8f3db630b96390d49cfc208`, release id
+`479006571`): il vestito su finestre, tasti, caselle, menu a tendina e cursori,
+DejaVu incorporato, sette tute, i palloncini d'aiuto e le righe da 16 px.
 Base precedente rilasciata: **`v0.3.8`** (commit/tag `a282553`, codice `f0a43a3`,
 zip `work/dist/cindylooper-0.3.8-win64.zip` 383584 byte = 375 KB, md5
 `873aa7f8b2e2ddd60dfcbff082d523e6`, sha256
@@ -56,6 +67,48 @@ comandi, `STOP` tenuto 2 s,
 tastiera `1qaz`..`8ik,`), `v0.3.3` (pannello `Tempo
 sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
 (tempo/beat/misure RC-505, guida al primo avvio).
+
+## Fatto in questo giro (0.4.0, da pubblicare)
+
+Due commit di codice (`365abba`, `90c5b78`) piu' versione e documenti. Il primo e'
+presentation, il secondo **tocca l'audio**: la legge del guadagno cambia.
+
+- **`365abba` — le strisce indossano il vestito del foto**. Tutto e' stato misurato
+  pixel per pixel sul riferimento, non inventato: il **meter** ha la barra da 11 px
+  senza cornice propria, rigata a 2 px su un canale `#222222` (`th::VuBarDark()`),
+  riga di picco di 2 px in `vu_meter_peak` `#DE622F`; la **levetta** ha la manopola
+  18x12 di `HSliderBlending` con 1 px di tappo `#1A1A1A` su entrambe le teste, il
+  corpo che scende `#60`→`#58` sopra `control_default` `#5B5B5B`, e sei pixel di
+  `slider` `#2A905E` bordati di `#161616`; la parte non ancora percorsa resta,
+  attenuata a 0.62, perche' su una corsa orizzontale e' l'unica cosa che distingue
+  le due meta'. In `src/theme_paint.hpp`: `PaintMeter(dc, h, rc, level, hold)` (il
+  `h` serve a `SurfaceBehind`, il meter non decide il suo fondo),
+  `PaintThemeTrack`, `PaintFaderScale`, `GripCentre(width, pos, lo, hi)` e i
+  `constexpr` `kStripeDim`/`kUnlitMix`/`kBarThickness`/`kStripePitch`/
+  `kGripHit`/`kGripAcross`/`kGripAlong`/`kChannelHigh`/`kCapScale`/
+  `kGripTopScale`/`kGripLowScale`. **`GripCentre` e' unica**: la usa il disegno della
+  manopola e la usa la scala, quindi un segno sta sempre sotto la manopola che
+  tiene quel valore. La scala e' una finestra sua (`kFaderScaleClass`,
+  `IDC_CH_SCALE_BASE` **3250**) nella fascia di 20 px sotto i tasti
+  (`kScaleTop`/`kScaleHeight` in `src/main.cpp`): dentro il trackbar avrebbe rubato
+  click alla manopola. **Attenzione agli id**: 3300 era un id retired controllato
+  dalla censimento di `tests/tempo-ui.ps1` ("nessun altro controllo per canale") e
+  la scala ci e' cascata; `3250` e' libero, `3300` resta vietato. Tolto il vecchio
+  `PaintMeter` a quattro argomenti (lo usava solo `tests/meter-render.cpp`, che ora
+  possiede uno `STATIC` fuori schermo come superficie).
+- **`90c5b78` — il meter va dal verde al rosso e la levetta diventa una scala di
+  decibel**. `MeterRamp` chiude su `vu_meter_back_clipped` `#FF1200` invece di
+  `vu_meter_meter_high` `#F00251`: quel token ha 81 di blu e su 11 px legge viola.
+  `kStripeDim` passa da 0.842 a **0.25** (nero al 75%) **solo sulle righe accese**:
+  sulle spente il fondo resta il `#222222` misurato, perche' annerire anche quelle
+  fa sparire un meter muto. Poi la legge: in `src/main.cpp` `FaderDbAt`/
+  `FaderGainAt`/`FaderPosForGain` sostituiscono `pos/100` nel `WM_HSCROLL`.
+  Ancore **100→+3, 80→0, 60→-3, 40→-12, 10→-36, 0→silenzio**, lineari in decibel
+  fra un'ancora e l'altra, e i primi dieci pixel sfumano a zero. I segni diventano
+  quelli del riferimento (`+3 / 0 dB / -3 / -12 / -36`, cinque, `BuildFaderMarks`
+  ne passa 5 a `PaintFaderScale`). `project.json` continua a salvare il lineare:
+  `FaderPosForGain` e' una scansione 0..100 del guadagno piu' vicino, quindi un 0.8
+  di una 0.3.x riparte da 67 (0.798).
 
 ## Fatto in questo giro (0.3.9, rilasciato)
 
@@ -620,10 +673,11 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 
 ## Mappa del codice (`src/main.cpp`, un namespace anonimo)
 
-> Nota sulle righe: `src/main.cpp` e' **7050 righe** sulla 0.3.9. Gli ancore
-> `:NNNN` dei blocchi che il vestito non ha toccato sono quelle della 0.3.8 e
-> vanno spostate in avanti di ~200 righe (tema + palloncini); quelle scritte in
-> **grassetto** e i due blocchi qui sopra sono invece verificati sulla 0.3.9.
+> Nota sulle righe: `src/main.cpp` e' **7174 righe** sulla 0.4.0, `src/theme_paint.hpp`
+> **757**. Gli ancore `:NNNN` **in grassetto** sono verificate sulla 0.4.0; le altre
+> vengono dalla 0.3.9/0.3.8 e scivolano via via che si scende nel file (+2 nella
+> zona delle costanti, ~+360 a meta', ~+487 in fondo perche' li' ci sono il blocco
+> della levetta in decibel e la scala). Rileggi il sorgente prima di citarne una.
 
 - **Il vestito sta fuori da `main.cpp`, in tre file** (`#include` a `:46-48`):
   `src/renoise_theme.hpp` (391 righe) e' il **modello**, nessuna Win32 dentro —
@@ -636,22 +690,66 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   righe) e' la **tabella delle tute**: `struct ThemeSpec` `:30`, `kThemes[]`
   `:35` (Cenere, Notte, Morbido, Blu, Verde, Ambra, Rubino), `BuildPalette`
   che ricala solo le superfici e l'accento lasciando i rosso/ambra/verde dei LED
-  alla palette di riferimento. `src/theme_paint.hpp` (652 righe) e' la **meta'
-  GDI**: `kCaptionBand` 18 `:41` (la riga di DejaVu e' 16 px), `EmbedFont` `:92`
-  + `InitThemeFonts` `:114` + `FontOf` `:138`, i ruoli `kRoleDisplay/Panel/Label/
-  Control` `:35` e `BackOf/TextOf/ThemeColor` `:199/:206/:290`, `FillBevel` `:218`,
-  `FillSunken` `:235`, `LevelFraction`/`MeterRamp`/`PaintMeter` `:246/:254/:263`,
-  `EnableDarkTitle` `:305` (unica chiamata DWM, `DWMWA_USE_IMMERSIVE_DARK_MODE`
-  = 20), `RepaintTheme` `:316`, le sottoclassi `ThemeButtonProc`/`ThemeComboProc`
-  `:521`/quella della trackbar `:564`.
-- **I palloncini** stanno in `src/main.cpp`: `TipWindow(owner)` `:1861` (una
+  alla palette di riferimento. `src/theme_paint.hpp` (**757 righe**) e' la **meta'
+  GDI**: `kCaptionBand` 18 **:41** (la riga di DejaVu e' 16 px), `RBrush` **:51**,
+  `EmbedFont` **:92** + `InitThemeFonts` **:114** + `FontOf` **:138**, i ruoli
+  `kRoleLabel/Panel/Display/Control` **:33-36**, `RoleOf` **:175**,
+  `SurfaceBehind` **:183**, `BackOf` **:199**, `TextOf` **:206**, `FillBevel`
+  **:218**, `FillSunken` **:235**, `EnableDarkTitle` **:365** (unica chiamata DWM,
+  `DWMWA_USE_IMMERSIVE_DARK_MODE` = 20), `RepaintTheme` **:376**, `ThemeColor`
+  **:350** (`WM_CTLCOLOR*` di tutto), le sottoclassi `ThemeButtonProc` **:535**,
+  `ThemeComboProc` **:581**, `ThemeTrackProc` **:683**.
+- **Il blocco del meter**, `src/theme_paint.hpp:252-317`: i `constexpr` `kStripeDim`
+  **0.25** / `kUnlitMix` 0.09 / `kBarThickness` 11 / `kStripePitch` 2 **:252-255**,
+  `LevelFraction(float linearPeak)` **:257**, `MeterRamp(double f)` **:265** (verde
+  `#00CC5E` fino a 0.42, ambra `#F2AD00` fino a 0.68, poi `vu_meter_back_clipped`
+  `#FF1200`: il token di chiusura del kit, `vu_meter_meter_high` `#F00251`, ha 81 di
+  blu e su 11 px legge viola), `VuBarDark()` **:278** (`surface_inset` sceso a 0.82
+  = il `#222222` misurato della reference) e `PaintMeter(HDC, HWND, const RECT&,
+  double level, double hold)` **:284**. **L'`HWND` del `PaintMeter` non e'
+  decorativo**: il meter e' rigato e il fondo della striscia buca fra una riga e
+  l'altra, quindi il colore viene da `SurfaceBehind(h)`, che trova il pannello
+  guardando i fratelli e non duplicando il layout. La vecchia `PaintMeter` a quattro
+  argomenti non esiste piu'; `tests/meter-render.cpp` crea un `STATIC` fuori schermo
+  come superficie e chiama questa. Lettore: `MeterProc` in `src/main.cpp` **:3623**,
+  che prende `g_meterVal[]`/`g_meterHold[]` **:3620-3621** (fila del thread UI,
+  attacco istantaneo e decadimento sul timer dell'indicatore) e li passa gia' come
+  `LevelFraction`.
+- **Il blocco della levetta**, `src/theme_paint.hpp:325-350` e **:595-680**: i
+  `constexpr` `kGripHit` 11 / `kGripAcross` 12 / `kGripAlong` 18 /
+  `kChannelHigh` 6 / `kCapScale` 0.29 / `kGripTopScale` 1.05 / `kGripLowScale`
+  0.965 `:325-331`, `GripCentre(int width, int pos, int lo, int hi)` **:336**,
+  `PaintThemeTrack(HWND, HDC)` **:595** (chiamata dalla sottoclasse della trackbar
+  `:695`), `struct FaderMark { int pos; char text[12]; }` **:657** e
+  `PaintFaderScale(HWND, HDC, const RECT&, int lo, int hi, const FaderMark*, int)`
+  **:659**. `GripCentre` **unica**: il disegno della manopola e la scala passano di
+  qui, quindi il segno e la manopola non possono divergere. La **manopola non puo'
+  essere chiesta a comctl32**: `TBM_GETTHUMBRECT`/`TBM_GETCHANNELRECT` restano senza
+  risposta nel build che stiamo usando, quindi `PaintThemeTrack` prende la posizione
+  con `TBM_GETPOS`, la corsa con `TBM_GETRANGE` (**sempre con un buffer, mai
+  `lParam` nullo**) e posa la manopola con l'interno che il controllo usa per i
+  click, `kGripHit`. `GripCentre` **non assume 0..100**: clampa la posizione fra
+  `lo`/`hi` prima di mapparla, perche' una fuori range finirebbe oltre la fine della
+  traccia.
+- **Il blocco della levetta in decibel**, `src/main.cpp:3651-3735`: `FaderDbAt(int pos)`
+  **:3658** (le ancore 10/-36, 40/-12, 60/-3, 80/0, 100/+3, lineari in decibel fra
+  un'ancora e l'altra), `FaderGainAt(int pos)` **:3674** (sotto 10 i pixel sfumano
+  a zero, **richiama se stesso** su 10 perche' `FaderDbAt(-36)` e zero non sono lo
+  stesso numero), `FaderPosForGain(float)` **:3686** (scansione 0..100 del guadagno
+  piu' vicino, usata dal `project.json`), `BuildFaderMarks(FaderMark*, int)`
+  **:3701** (+3 / 0 dB / -3 / -12 / -36) e `FaderScaleProc` **:3713**, la sottoclasse
+  della finestra di scala che prende l'indice da `GetDlgCtrlID(h) -
+  IDC_CH_SCALE_BASE` **:3723**. Chi scrive il guadagno: `WM_HSCROLL` **:6939**,
+  `ResetMixer` `FaderGainAt(80)` **:5414**, il progetto chiama
+  `FaderPosForGain` sul master **:5786** e sulla pista **:5868**.
+- **I palloncini** stanno in `src/main.cpp`: `TipWindow(owner)` **:1869** (una
   `tooltips_class32` per finestra proprietaria, proprieta' `kTipProperty`,
   `TTS_NOPREFIX|TTS_ALWAYSTIP`, `TTDT_INITIAL 250`, `TTDT_AUTOPOP 15000`,
   `TTM_SETMAXTIPWIDTH` 320, **nessun `TTM_SETTIP*COLOR`**: sulla comctl v5
-  spengono la scritta, vedi `0.3.9`), `PopTips` `:1889`, `TakesMouse` `:1909`
+  spengono la scritta, vedi `0.3.9`), `PopTips` **:1897**, `TakesMouse` **:1917**
   (sceglie `TTF_IDISHWND|TTF_SUBCLASS` contro il tool ancorato a un `RECT`),
-  `FlushTips` `:1957` (i tool creati prima che la finestra fosse visibile
-  restavano in `g_pendingTips`), `ApplyTheme` `:1809` che aggiorna le tute e
+  `FlushTips` **:1965** (i tool creati prima che la finestra fosse visibile
+  restavano in `g_pendingTips`), `ApplyTheme` **:1817** che aggiorna le tute e
   lascia invariati i ruoli dei palloncini.
 - ID (`enum : int` `:71-135`): i pulsanti della barra `IDC_BTN_OPTIONS`..
   `IDC_ST_POSITION` = 1001..1010 (`:72-81`), i controlli del pannello
@@ -663,37 +761,47 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   `IDC_TAB_CH_BASE = 2080` (`:104-105`), `IDC_CMB_FADE = 2100` e la fila pista
   `IDC_CMB_STARTMODE`/`IDC_CMB_STOPMODE`/`IDC_CHK_REVERSE`/`IDC_CHK_ONESHOT`/
   `IDC_CHK_LOOPSYNC` = 2120..2124 (`:106-111`), il metronomo a scatto
-  `IDC_BTN_METRONOME = 2130` (`:113`). Blocco striscia (`:120-127`):
+  `IDC_BTN_METRONOME = 2130` (`:113`). Blocco striscia (**`:129-137`**):
   `IDC_CH_BTN_BASE` 3000, `IDC_CH_STOP_BASE` 3050, `IDC_CH_UNDO_BASE` 3060,
-  `IDC_CH_SLIDER_BASE` 3200, `IDC_CH_METER_BASE` 3600,
+  `IDC_CH_SLIDER_BASE` 3200, **`IDC_CH_SCALE_BASE` 3250**, `IDC_CH_METER_BASE` 3600,
   `IDC_MASTER_METER` 3700, `IDC_MASTER_SLIDER` 3701, `IDC_CH_STATUS_BASE` 4200
   (`:119-126`), `IDC_CMB_RECACTION` 4401 e `IDC_CHK_ENDMODE` 4402 (`:130-131`).
   Le basi dei pulsanti tolti (3100/3300/3400/3500/3800/3900/4000/4100, il 3070 del
   redo, il **1005 di `Aggiungi canale`** e il **4400 del selettore `UNDO`**) non
   esistono piu': `tests/tempo-ui.ps1` e `tests/window-shot.ps1` verificano che
-  1005 e 4400 siano assenti.
-- Classi di pittura: `kBtnClass` `CindyLooperTrackBtn`, **`kStopClass`
-  `CindyLooperStopBtn` e `kUndoClass` `CindyLooperUndoBtn` (`:57-59`)**,
-  registrate in `WinMain` (`:6536-6570`, ognuna riusa il `WNDCLASSA` precedente e
-  cambia solo `lpfnWndProc`). La classe del pulsante redo (`kHistClass`) non esiste
-  piu.
+  1005 e 4400 siano assenti. **La scala prende 3250 e non 3300 perche' 3300 e' una
+  di quelle basi retired**, e il censimento della sonda ("nessun altro controllo per
+  canale") la prima volta ce l'ha fatta fallire con "rimasti: 3300".
+- Classi di pittura (`:62-70`, **otto**): `kAppClass`, `kOptClass`,
+  **`kMeterClass` `CindyLooperMeter`**, **`kFaderScaleClass`
+  `CindyLooperFaderScale`** `:65`, `kBtnClass` `CindyLooperTrackBtn`,
+  **`kStopClass` `CindyLooperStopBtn` e `kUndoClass` `CindyLooperUndoBtn`**, piu'
+  `kSplashClass`. `WinMain` **:7070-7117** le registra in sequenza riciclando il
+  `WNDCLASSA` precedente (`mc` per la scala, `bc` per stop e undo) e cambiando solo
+  `lpfnWndProc`; `bc` ha **`hbrBackground = nullptr`**, il `WM_PAINT` possiede tutto
+  il tasto. La classe del redo (`kHistClass`) non esiste piu'.
 - Costanti: `kRates`/`kBeats` (`:136`/`:140`), `kTempoMin` (`:144`),
   `kMaxGridMeasures` (`:150`), `kStartImmediate` (`:153`), `kUnity` (`:166`),
   `kMaxMixerChannels` 8 (`:172`), `kMaxLoopSeconds` 30 (`:173`), layout
   `kTimingTop` 150 / `kTimingHeight` 432 (`:192-193`), `kDisplayTop`/
   `kDisplayHeight` 52 (`:202-203`), `kMasterTop` (`:204`), **la geometria della
-  striscia e' derivata, non fissata (`:245-253`)**: `kStripGap` 6,
+  striscia e' derivata, non fissata (`:247-261`)**: `kStripGap` 6,
   `kStripBottomPad` 4, **`kRowHeight` = (`kLeftBottom` - `kStripTop` - pad) / 8 =
   89**, **`kFrameHeight` = 83**, **`kKeysCenter` = 52** e da li `kBtnTop`/
-  `kStopTop`/`kUndoTop`/`kFaderTop`/`kMeterTop`; `kRowWidth` 392 (`:206`),
+  `kStopTop`/`kUndoTop`/`kFaderTop`/**`kScaleTop` 63**/**`kScaleHeight` 20**/
+  `kMeterTop`; `kRowWidth` 392 (`:206`),
   `kStripBandTop` 2 / `kStripBandHeight` 20 (`:215-216`),
   `kStripLeft` 430 / `kWinWidth` = 834 client (`:220-222`), `kLeftWidth` 418
   (`:219`), guida `kSplash*` (`:230-240`) + `kSplashSteps[]` (`:237`) +
   `kSplashNoteBody` (`:281`) + le costanti del disegno tastiera (`:288-292`,
   `rowShift[3] = {0, 5, 8}` in `PaintSplashKeys` `:6051`) + `kSplashKeysHeight`
-  132 per tre righe (`:293`), **`kAppVersion` `0.3.9` (`:5921`)**, che
-  `CMakeLists.txt:3` (`project(CindyLooper VERSION 0.3.9)`) deve tenere a paro per
-  la `VERSIONINFO` dell'exe.
+  132 per tre righe (`:293`), **`kAppVersion` `0.4.0` (`:6035`)**, che
+  `CMakeLists.txt:3` (`project(CindyLooper VERSION 0.4.0)`) deve tenere a paro.
+  **Attenzione pero': `kAppVersion` e' l'unica versione che si vede** - nel titolo
+  della finestra e nella guida - perche' nell'exe non c'e' nessuna risorsa
+  `VERSIONINFO` (`app.rc` porta solo l'icona, e `Get-Item .VersionInfo` risponde
+  vuoto). Nessuna prova GUI controlla la versione nel titolo, quindi il bump non
+  fa fallire niente: lo si nota solo a occhio.
 - Stato tempo: `g_tempo` (`:586`, `0.0` = non definito), `g_loopFrames` (`:593`),
   `g_loopRate` (`:594`), `g_loopLenPref` (`:597`), `g_countInRec`/`g_countInPlay`
   (`:601-602`), `g_streamFrames` (`:609`), `g_click` (`:624`),
@@ -730,15 +838,20 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 - Display: `AppendReadout` (`:3036`), `TimeLeftSeconds` (`:3046`, che durante una
   presa ancorata conta i frame che mancano alla fine del loop),
   `UpdatePosition` (`:3076`).
-- Layout/mixer/pittura: `WindowHeightFor` (`:3235`), `LayoutMainWindow`
-  (`:3242`, **senza parametro**: ridimensiona la finestra su
+- Layout/mixer/pittura: `WindowHeightFor` **:3597**, `LayoutMainWindow`
+  **:3604**, **senza parametro**: ridimensiona la finestra su
   `WindowHeightFor(kMaxMixerChannels)`, perche' non c'e' piu' nessun pulsante da
   riposizionare sotto le strisce), `AddControl` (`:1767`), `UpdateChannelStrip`
   (`:2933`, LED e lampeggiata `:2947-2960` — resta solo il verde 3 dell'arresto in
   coda), `undoReady` del pulsante di pista `:2967-2968`, `UpdateChannelStrips`
   (`:2985`, che accende e spegne il timer 2 secondo `g_blinkTimer`),
-  `CreateChannelControls` (`:3343`), **`BuildMixerChannels` (`:3420`)** al posto di
-  `AddMixerChannel`, `ResetMixer` (`:4910`, libera `undoStack` di ogni pista);
+  `CreateChannelControls` **:3791** — e li' **la scala e' una finestra propria**
+  `:3887-3890` (`AddControl(..., kFaderScaleClass, ..., x + kFaderLeft, y +
+  kScaleTop, kRowWidth - kFaderLeft - 8, kScaleHeight, IDC_CH_SCALE_BASE + idx,
+  true, tip)`), **dentro il trackbar avrebbe rubato click alla manopola**;
+  `BuildMixerChannels` **:3903** al posto di
+  `AddMixerChannel`, `ResetMixer` **:5384** (libera `undoStack` di ogni pista e
+  riporta la levetta all'unita' `FaderGainAt(80)` `:5414`);
   `WS_CLIPCHILDREN` sullo stile della finestra principale.
 - Pittura dei pulsanti: `TrackButtonProc` (`:4185`, il tenuto che cancellava e'
   stato tolto; `WM_LBUTTONDOWN` = `ChannelCycle` della propria pista,
@@ -800,8 +913,9 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 - **Harness headless**: `tests/timing-test.cpp` (include `../src/main.cpp` con
   `#define WinMain ...`, driver finto, guida `OnBufferSwitch`). Eseguirlo con
   `powershell -NoProfile -ExecutionPolicy Bypass -File tests/run-timing-test.ps1`
-  (compila con il g++ portatile in `work/tools`, poi lancia). **386 controlli
-  verdi** (`TUTTI I TEST PASSATI`, 0 falliti) sull'albero corrente, 358 sulla 0.3.8,
+  (compila con il g++ portatile in `work/tools`, poi lancia). **440 controlli
+  verdi** (`TUTTI I TEST PASSATI`, 0 falliti) sull'albero corrente, 386 sulla 0.3.9,
+  358 sulla 0.3.8,
   325 sulla 0.3.7 e 279 fino alla 0.3.6. **Attenzione per chi continua**: dal
   commit del vestito `103b015` questa prova non compilava piu' (`undefined
   reference to __imp_DwmSetWindowAttribute`) perche' `tests/run-timing-test.ps1`
@@ -880,6 +994,32 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   guardia sull'arrotondamento disattivata i fallimenti sono 2 ("la nota e' ancora al
   suo posto", "la fine della nota non e' tagliata dal beat"), riempiendo di silenzio
   tutto il range arrotondato invece del solo tratto oltre `len` diventano 7.
+- **Dal 0.4.0 la sezione 50 `la striscia veste il kit: colore, righe e decibel`**
+  (428 -> **440** controlli). Non si fida dei nomi, misura i pixel:
+  `PaintMeter`/`PaintThemeTrack` vengono chiamate **dentro un `HDC` di memoria
+  266x22** con uno `STATIC` `WS_POPUP` fuori schermo come proprietario (serve
+  perche' il `PaintMeter` vuole `h` per `SurfaceBehind`, e senza una finestra vera
+  `GetParent` risponderebbe vuoto e il fondo sarebbe un altro colore). Lì dentro
+  chiede: **11 righe di barra e nessuna cornice** sopra il fondo della striscia,
+  il periodo delle righe **2 px**, la banda di picco **2 px** `#DE622F` quando
+  `hold > level`, l'ultima colonna accesa `#FF1200` sopra `Scaled(..., 0.25)`, e la
+  colonna di coda **non dipinta** sul segmento spento. Poi la **levetta vera**: una
+  `msctls_trackbar32` figlia (con `InitCommonControlsEx`, range 0..100, posizione
+  80) e si controlla che il pollice cada a **206**, che sia **18x12**, che il canale
+  verde sia **6 righe** `#2A905E` e che la riga di bordo sia `#161616` — cioe' che
+  `GripCentre` e il disegno non divergano dal controllo che il mouse colpisce.
+  I colori del vestito: `#222222` del canale, `#303030` dello spento, ambra
+  `#F2A900` entro 6, la riga scura del giallo `3C2B00`, manopola `#5B5B5B` con il
+  tappo `#1A1A1A` e il corpo che scende a `#5E`/`#58`. **La rampa senza viola** e'
+  verificato spazzolando `f` da 0 a 1 e pretendendo che il blu **non superi mai** il
+  verde (`c.b > c.g` falso a ogni campione), con partenza verde e arrivo rosso: e'
+  il test che la correzione "non viola" lascia dietro di se. Infine la **verita' dei segni**: per ogni mark stampato
+  ricalcola `20*log10(FaderGainAt(pos))` e pretende il decimale scritto (`+3`,
+  `0 dB`, `-3`, `-12`, `-36`), `FaderGainAt(80) == 1.0f`, `FaderGainAt(0) == 0`,
+  `+3 dB` = 1.4125, monotonia su tutta la corsa, `FaderPosForGain(FaderGainAt(p))
+  == p` per 10..100 (andata e ritorno, cosi' un `project.json` non scivola), 0.8 ->
+  il punto piu' vicino, e i segni che **scendono** verso sinistra (l'asserzione era
+  scritta al contrario e dava 3 FAIL).
 - **Prova "le opzioni non fanno piu cadere l'app"**: `powershell -File
   tests/options-alive-probe.ps1` -> `alive after start: True`,
   `title: CindyLooper 0.3.9`, `alive after options: True` (rieseguita su questa
@@ -924,7 +1064,11 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   dello stop e prima della levetta (confronta i centri x dei controlli, non
   pixel fissi), che stia sull'asse verticale della levetta, che il suo corpo
   sia chiaro `RGB(205,207,212)` sulla pista vuota, e che **l'id 3070 non esista
-  di nuovo**: il redo sulla striscia e' stato tolto. Dal 0.3.7 controlla anche
+  di nuovo**: il redo sulla striscia e' stato tolto. **Dal 0.4.0 la lista dei nove
+  id retired (`tests/tempo-ui.ps1:305`) ha fatto il suo lavoro**: la finestra della
+  scala in decibel era nata su `3300` e la prova ha risposto `rimasti: 3300`, quindi
+  la base e' spostata a **`IDC_CH_SCALE_BASE` 3250** (3250..3257, libera) e la sonda
+  non e' stata allentata. Dal 0.3.7 controlla anche
   l'assenza di 1005 e 4400 e che la griglia `Misure per canale` mostri tutti e otto
   gli slot (`2027` compreso). In coda c'e il
   blocco tastiera, fatto sull'istanza 2 perche' li' la finestra e' gia' pulita:
@@ -978,7 +1122,12 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   tests/strip-fill.ps1` — stampa il `pitch` fra le righe e dove finisce l'ultima
   levetta: `pitch=89` su tutte e otto e `ultima levetta finisce a 722 su client
   726: sotto restano 4 px` (prima erano ~200). E' la misura dietro "non rimanga il
-  vuoto sotto il canale 8".
+  vuoto sotto il canale 8". **Dal 0.4.0 stampa anche la fascia della scala** (`scala
+  {top}-{bottom}` per ogni pista, finestra `3250+i`) e **fallisce se la scala di Ch 8
+  esce dal client**: `OK la scala di Ch 8 sta dentro il client, che finisce a 752:
+  sopra restano 10 px`. Misura con `ClientToScreen`, non con l'altezza del controllo:
+  i pixel della finestra sono relativi alla finestra, il client no, e il confronto
+  diretto dava un falso "sta fuori".
 - **Audit di sovrapposizione**: `tests/out/layout-audit.ps1` (sonda volante, non
   tracciata) elenca i figli della finestra principale e stampa le coppie che si
   toccano e ogni testo piu' largo del suo controllo: sull'exe di questa release
@@ -1006,12 +1155,15 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   gia' pronte quando il programma si apre.") e la nota
   versione senza tagli, perche' `ShowSplash` allarga la
   finestra con `SplashNeededHeight`. Output in `tests/out/` (ignorato da git).
-- **Artifact della release**: `scripts/make-zip.ps1 -Version 0.3.8` mette nello zip solo
+- **Artifact della release**: `scripts/make-zip.ps1 -Version 0.4.0` mette nello zip solo
   `cindylooper.exe` e `README.md`, **mai** `cindylooper.ini`, quindi niente
   percorsi della macchina di build. Lo zip di questa release ha due voci
-  (`cindylooper-0.3.8-win64\cindylooper.exe` 1330015 byte e
-  `...\README.md` 50443), 383584 byte totale; `cmp` conferma che le due copie
+  (`cindylooper-0.4.0-win64\cindylooper.exe` 3174371 byte (sha256
+  `6525c00e779cd0ebfa8458f824d90f110a49cf1ddb5f49ca52402bef478548ca`) e
+  `...\README.md` 56862), 1336851 byte totale; `cmp` conferma che le due copie
   stagionate sono identiche a `bin/cindylooper.exe` e alla `README.md` committata.
+  **Le voci sono scritte con `\\`** (e' cosi' da sempre, `unzip` di git-bash se ne
+  lamenta e vuole `-d`); non e' cambiato niente questo giro.
   Verifica sul binario rilasciato:
   nessuna stringa `labor`, `Users`, `.pdb`, `server` o `winlibs` (`grep -ac`
   sull'exe: 0 per ognuno, controllati anche `5f34fc80`, `Qoder`, `Documents`, `NAS`)
@@ -1061,6 +1213,42 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   (`kRowHeight` da `kLeftBottom`), non un numero fisso: rimettere 64 a mano
   riporterebbe il vuoto sotto Ch 8. Se si cambia l'altezza del pannello o del
   display, il pitch e `WindowHeightFor` si aggiornano da soli.
+- **La posizione della levetta e' una lettura in decibel, non una frazione.**
+  `WM_HSCROLL` **:6939** chiama `FaderGainAt(Clamp(pos,0,100))`; rimettere `pos/100`
+  vorrebbe dire rimettere una scala che mente, e la prova dei segni (che ricalcola
+  `20*log10` di cio' che il codice fa davvero) lo becchera'. Le ancore sono
+  **100→+3, 80→0, 60→-3, 40→-12, 10→-36, 0→silenzio** perche' sono quelle stampate
+  sotto la levetta: cambiarle senza cambiare `BuildFaderMarks` e' il modo piu'
+  veloce di rompere questo contratto.
+- **`project.json` continua a salvare il moltiplicatore lineare, non la posizione**:
+  `FaderPosForGain` fa una scansione 0..100 e prende il guadagno piu' vicino. Se si
+  mettesse la posizione, ogni progetto della 0.3.x cambierebbe di suono da solo (uno
+  0.8, che allora voleva dire "80%", oggi significherebbe +3 dB). Un 0.8 di prima
+  riparte da **67**, cioe' 0.798.
+- **Il livello di partenza e' 0 dB, non la fine della corsa**: `ResetMixer`
+  `:5414` mette `FaderGainAt(80)` e il `Master` nasce all'**80**, non al 100. A +3
+  la sessione partirebbe gia' piu' calda del segnale; "semplificare" portando tutto
+  a 100 e' esattamente l'errore che la 0.3.x faceva col 0.8.
+- **Il `PaintMeter` vuole l'`HWND`**: cinque argomenti, perche' il meter e' rigato e
+  fra una riga e l'altra buca il fondo della striscia, che si chiede con
+  `SurfaceBehind(h)` guardando i fratelli. Un valore passato a mano (il grigio del
+  pannello) rende bene su una striscia e male sul `Master`, che sta su un'altra
+  superficie.
+- **La rampa finisce su `vu_meter_back_clipped` `#FF1200` e non torna su
+  `vu_meter_meter_high` `#F00251`**: "i vu meter i colori vanno da verde a rosso.
+  non viola". Il token di chiusura del kit porta 81 di blu e su una barra da 11 px
+  legge viola; la prova spazzola `f` da 0 a 1 e fallisce se il blu supera il verde.
+- **`kStripeDim` 0.25 annerisce solo le righe accese.** Sulle spente il canale resta
+  `VuBarDark()` (`#222222`), perche' scurire anche il segmento non raggiunto rende
+  il meter spento indistinguibile dalla cornice.
+- **La scala e' una finestra propria `IDC_CH_SCALE_BASE` 3250, non parte del
+  trackbar**: dentro al trackbar si prenderebbe i click della manopola. E **non puo'
+  stare su 3300**, che e' un id retired controllato dalla censura di
+  `tests/tempo-ui.ps1`.
+- **Il segno e la manopola devono cadere sullo stesso pixel**: entrambi passano da
+  `GripCentre(width, pos, lo, hi)`. Chi disegna la levetta senza chiedere a
+  comctl32 (quei messaggi restano senza risposta nel build corrente) deve tenere il
+  `kGripHit` del colpo, sennò la manopola si sposta dove il mouse non arriva.
 - I frame non sono niente senza il rate a cui sono stati catturati:
   `g_loopRate` + `RecomputeSessionGrid()` vanno aggiornati insieme, e un cambio
   di frequenza scarta la griglia.
@@ -1187,10 +1375,26 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 
 - **Il vestito e' a meta', ed e' voluto**: le tre classi dipinte a mano sono il
   pulsante rotondo, lo `STOP` e l'`UNDO` (gia' loro) piu' meter e sottoclassi di
-  BUTTON/COMBOBOX/trackbar. **Non** sono ancora owner-draw completi gli stati
-  hover/pressed dei pulsanti standard, il pollice della levetta e il pannello
-  interno della combo: la lista a tendina resta quella di sistema tinta col kit.
+  BUTTON/COMBOBOX/trackbar. **Dalla 0.4.0 il pollice della levetta e' dipinto a mano**
+  (`PaintThemeTrack`), mentre **non** sono ancora owner-draw completi gli stati
+  hover/pressed dei pulsanti standard e il pannello interno della combo: la lista a
+  tendina resta quella di sistema tinta col kit.
   Sono i moduli rimandati in `Prossimi passi`, uno alla volta.
+- **La scala in decibel non e' sotto il `Master`**: i cinque segni stanno solo sotto
+  le otto strisce (`3250+i`), la levetta dell'uscita resta senza segni e senza
+  riga. Il `Master` per ora e' la stessa legge di guadagno applicata a una scala non
+  scritta; se serve la scritta, la finestra della scala va creata anche li'.
+- **Il mix di partenza e' circa 2 dB piu' caldo di prima, e non e' stato
+  ascoltato**: una pista nuova sta a 0 dB (prima 0.8 = -1.9 dB) e il `Master`
+  all'80 (prima 100). I controlli senza driver verificano la legge, non che il
+  risultato suoni bene con una batteria vera; se dice che e' forte, la leva su cui
+  agire e' `FaderGainAt(80)` in `ResetMixer` `:5414` (0 dB), oppure il -2 dB = pos 67
+  come nuova partenza.
+- **Le metriche della striscia sono misurate su un solo riferimento**: 11 px di
+  barra, 18x12 di manopola, 6 di canale, `#222222` del fondo riga, il `3C2B00` della
+  riga scura del giallo. Vengono da uno screenshot a 96 dpi del tema Cenere, non da
+  una griglia ufficiale; su un monitor diverso o con un'altra tinta (`Notte`,
+  `Rubino`) il confronto visivo non e' mai stato fatto.
 - **Le tute non sono state guardate una per una a schermo**: la prova GUI gira su
   Cenere (quella nell'ini di chi prova) e controlla i ruoli di due pixel (faccia
   `UNDO` a riposo e LED spento). Le altre sei cambiano solo superfici e accento per
@@ -1350,8 +1554,16 @@ dell'RC-505 resta `Pan`/`PlayLevel` per pista in dB**, che e' musica e non verni
 3. **Salvare la memoria corrente** (e lo stato della guida): il numero di piste
    non e' piu' una cosa da salvare, le otto strisce ci sono sempre; resta che un
    riavvio riporta le impostazioni per pista dall'ini ma non la memoria scelta.
-4. Per canale: `Pan` e `Play Level` in dB (oggi e una posizione 0..100), poi
-   `Play Mode` MULTI/SINGLE e `Loop Sync`.
+4. Per canale, la meta' rimasta: **`Pan` in dB**. La meta' `Play Level`/volume e'
+   fatta dalla 0.4.0 (`FaderDbAt`/`FaderGainAt`, i segni `+3 / 0 / -3 / -12 / -36`
+   sotto la levetta); il `Pan` oggi non esiste proprio, e la stessa legge si
+   ri-usa pari pari (centro = 0 dB, fine = ±). Poi `Play Mode` MULTI/SINGLE e
+   `Loop Sync`.
+4b. **Moduli del vestito ancora aperti**, quando tocca a lui: hover/pressed
+   owner-draw dei pulsanti standard, i combo owner-draw (la lista a tendina e' di
+   sistema), le metriche della striscia del kit (passo 82 px, barra colore 73x6,
+   `kTrackColorRamp[]` per la fascia del nome) e la griglia tipografica del
+   display. Uno alla volta, a sua richiesta.
 5. `Sys:Display` a pagine (`MEMORY NUMBER` / `LEVEL` / `REVERSE` / `1SHOT` /
    `MULTI`) se serve fedelta, anche se il testo normale e piu leggibile.
 6. Metronomo con livello e uscita dedicati, poi sincronia MIDI.

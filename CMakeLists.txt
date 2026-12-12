@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(CindyLooper VERSION 0.3.9 LANGUAGES CXX)
+project(CindyLooper VERSION 0.4.0 LANGUAGES CXX)
 enable_language(RC)   # app.rc embeds assets/project.ico
 
 set(CMAKE_CXX_STANDARD 17)

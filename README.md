@@ -10,6 +10,34 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 > usabili; il mixer ha ancora funzioni essenziali
 > (vedi [Limiti noti](#limiti-noti)).
 
+## Novità 0.4.0
+
+- **La levetta del canale è una scala di decibel**: prima la posizione valeva
+  `pos/100` in lineare e il massimo era 0 dB senza boost. Ora la corsa è ancorata
+  come su un banco: `+3 dB` in cima, `0 dB` all'80%, `-3` al 60%, `-12` al 40%,
+  `-36` al 10% e silenzio assoluto a fine corsa, con i primi dieci pixel che
+  chiudono il canale. I segni disegnati sotto la levetta sono quelli veri: il
+  numero scritto lì è il guadagno che il callback applica davvero, misurato dai
+  test (`FaderGainAt` rovesciato da `FaderPosForGain`, 440 controlli).
+- **Due livelli cambiano di conseguenza, ed è giusto saperlo prima**: una pista
+  nuova parte da `0 dB` invece che da 0.8 (-1.9 dB), quindi il mix è circa 2 dB
+  più caldo di prima; il `Master` parte dall'80% (`0 dB`) invece che dal 100%,
+  perché al massimo della levetta vorrebbe dire +3 dB sull'uscita. I file di
+  progetto restano in lineare: un `0.8` salvato con la 0.3.x riparte dalla
+  posizione 67, che vale 0.798, quindi il livello salvato torna quasi esatto.
+- **Il vestito Renoise arriva sulle strisce**: il VU meter disegna la barra da
+  11 px del riferimento, rigata su un canale scuro, con la riga di picco di 2 px
+  nel colore del kit; la levetta prende la manopola 18x12 con i tappi scuri sopra
+  sei pixel di verde `#2A905E` bordati di scuro, e la parte non ancora percorsa
+  resta visibile, più spenta. Tutte le misure vengono dal foto del riferimento,
+  letto pixel per pixel, e i test confrontano i pixel dipinti con quelle misure.
+- **Il meter va dal verde al rosso**: la rampa finiva su `vu_meter_meter_high`
+  (`#F00251`), che ha troppo blu e su una barra da 11 px legge viola. Chiude ora
+  sul rosso del clip del kit (`#FF1200`), e la riga in mezzo alle strisce — che
+  nel riferimento è a 0.842 del colore, troppo poco perché si veda — scende a
+  nero al 75%, così la barra si legge a scatti e non come una striscia continua.
+  Le strisce spente restano come nel riferimento (`#303030` su `#222222`).
+
 ## Novità 0.3.9
 
 - **L'interfaccia è vestita col kit**: palette di ruoli di colore (non colori
@@ -532,7 +560,8 @@ obj/                oggetti di build MSVC (ignorata da git)
    aggiungere, la presa va su quella che si preme. L'ingresso selezionato viene
    sempre monitorato in uscita.
    La riga `Master` sopra i canali ha la levetta che regola il volume dell'intera
-   uscita e il meter del picco del mix.
+   uscita — anche lei in decibel, ferma a `0 dB` all'80% — e il meter del picco
+   del mix.
 5. Ogni striscia ha l'etichetta `Ch N`, una riga di stato (`Registrazione, take 2`,
    `Arresto alla fine, take 3`, `Traccia vuota`), un meter a segmenti
    (verde/giallo/rosso) sul picco del canale e quattro comandi, i tre
@@ -552,7 +581,10 @@ obj/                oggetti di build MSVC (ignorata da git)
      è vuota; si mette a riposo anche mentre la pista sta scrivendo, perché un
      take in corso non è annullabile. Di ripristino non c'è niente: un take
      scalato torna solo risuonandolo.
-   - La levetta regola il livello del canale sull'uscita.
+   - La levetta regola il livello del canale **in decibel**: i segni sotto la
+     striscia dicono il guadagno vero — `+3` in cima, `0 dB` all'80% (il segnale
+     così com'è, dove la pista parte), `-12` a un quarto, `-36` quasi in fondo,
+     e gli ultimi dieci pixel chiudono il canale.
    Sotto l'ultima striscia non c'è più niente: il selettore armato dell'unità è
    uscito di scena perché l'annullamento si fa sul pulsante della pista, e il
    pulsante per aggiungere canali non serve perché le piste sono già otto.
