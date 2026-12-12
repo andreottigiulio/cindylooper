@@ -13,11 +13,18 @@ icone"**: nell'exe non finisce nessun bitmap dello skin né nessun testo del fil
 tute in interfaccia non citano marchi. Il giro porta anche le correzioni di
 griglia nate dalle sue prove a schermo (righe da 16 px, palloncini neri, scritta
 "traccia vuota" fuori centro, le otto piste che lasciavano il vuoto sotto Ch 8).
-Il codice e' `0eacb5e` piu' i documenti di questo commit; la release e' pubblicata:
-tag `v0.3.9` su origin, zip `work/dist/cindylooper-0.3.9-win64.zip` ... byte, md5
-..., sha256 ..., release id .... 386 controlli senza interfaccia, 199 della prova
-pannello, 55 dei palloncini e 8 del testo centrato, tutti verdi sull'exe di
-questa release.
+Il codice e' `0eacb5e`+`751a183` piu' i documenti `fbff35b`/`2339b09`; la release e'
+pubblicata: tag annotato `v0.3.9` su origin (punta `2339b09`), zip
+`work/dist/cindylooper-0.3.9-win64.zip` **1334002 byte = 1303 KB** (solo exe +
+README, nessuna `.ini`), md5 `0ea0e6a2be1841170c067d960f7bce13`, sha256
+`c75be137cadf1fd1621feb846bc48620a890fdc7c8f3db630b96390d49cfc208`, release GitHub
+id `479006571`. Riprovata a valle: il file riscaricato da
+`releases/download/v0.3.9/...` ha lo stesso sha256 e la stessa dimensione del
+locale, e `releases/latest` risponde `v0.3.9`, quindi l'updater integrato la offre
+a chi ha una build piu' vecchia. 386 controlli senza interfaccia, 199 della prova
+pannello, 55 dei palloncini, 8 del testo centrato e 8 del riempimento della
+colonna, tutti verdi sull'exe di questa release; bonifica `tests/leak-check.ps1`
+pulita su exe e zip.
 Base precedente rilasciata: **`v0.3.8`** (commit/tag `a282553`, codice `f0a43a3`,
 zip `work/dist/cindylooper-0.3.8-win64.zip` 383584 byte = 375 KB, md5
 `873aa7f8b2e2ddd60dfcbff082d523e6`, sha256
