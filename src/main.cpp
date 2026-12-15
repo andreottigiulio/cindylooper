@@ -743,7 +743,7 @@ struct SeqEvent {
 // 4096 transitions is far more than an arrangement of eight tracks needs; a
 // sequence that reaches the end simply stops growing rather than overwriting.
 constexpr unsigned kSeqMaxEvents = 4096;
-constexpr int kSeqIdle = 0, kSeqRecording = 1;
+constexpr int kSeqIdle = 0, kSeqRecording = 1, kSeqPlaying = 2;
 
 SeqEvent g_seq[kSeqMaxEvents];
 std::atomic<unsigned> g_seqCount{0};
@@ -751,6 +751,12 @@ std::atomic<int> g_seqState{kSeqIdle};
 std::atomic<unsigned long long> g_seqOrigin{0};
 std::atomic<unsigned long long> g_seqSpan{0};   // frames of the last event
 std::atomic<unsigned> g_seqLoop{0};             // giro the sequence was built on
+// Where the replay is: the clock frame its frame zero sits on, the length it
+// repeats over, and how far into the log the callback has already walked.
+std::atomic<unsigned long long> g_seqPlayOrigin{0};
+std::atomic<unsigned long long> g_seqPeriod{0};
+std::atomic<unsigned> g_seqCursor{0};
+std::atomic<unsigned long long> g_seqCycle{0};
 
 // The channels live in one array, so a transition knows which track it belongs to
 // without every caller carrying the index around.
@@ -793,6 +799,7 @@ void SetChannelModeAt(MixerChannel& ch, int mode, unsigned long long clockFrame)
 // Arming begins an empty sequence counted from this instant. The giro the sequence
 // will repeat on is only known when the player stops it, because on this unit the
 // first take of the session is what defines the loop length.
+void UpdateChannelStrips();   // the sequencer repaints them, and only the UI may
 void SequencerArm()
 {
   g_seqCount.store(0, std::memory_order_relaxed);
@@ -816,6 +823,127 @@ void SequencerClear()
   g_seqSpan.store(0, std::memory_order_relaxed);
   g_seqOrigin.store(0, std::memory_order_relaxed);
   g_seqLoop.store(0, std::memory_order_relaxed);
+  g_seqPeriod.store(0, std::memory_order_relaxed);
+  g_seqPlayOrigin.store(0, std::memory_order_relaxed);
+  g_seqCursor.store(0, std::memory_order_relaxed);
+  g_seqCycle.store(0, std::memory_order_relaxed);
+}
+
+// Frames the arrangement repeats over: whole giri, long enough to hold its last
+// event. This is what makes a two-loop build come back after two giri instead of
+// after one, while every track still enters on the same phase of the loop.
+unsigned long long SeqPeriodFrames()
+{
+  unsigned long long loop = g_seqLoop.load(std::memory_order_relaxed);
+  if (!loop) loop = g_loopFrames.load(std::memory_order_relaxed);
+  const unsigned long long span = g_seqSpan.load(std::memory_order_relaxed);
+  if (!loop) return span + 1;
+  return ((span + 1 + loop - 1) / loop) * loop;
+}
+
+// Plays the log back. It starts on the next boundary of the session giro, the same
+// anchor a quantized start waits for, so the arrangement comes in in phase with
+// what is already rolling; without a session grid it starts on the press.
+void SequencerPlay()
+{
+  if (g_seqState.load(std::memory_order_relaxed) == kSeqRecording) return;
+  if (g_seqCount.load(std::memory_order_acquire) == 0) return;
+  const unsigned long long period = SeqPeriodFrames();
+  if (period == 0) return;
+  const unsigned long long now = g_streamFrames.load(std::memory_order_relaxed);
+  const unsigned long long session = g_posOrigin.load(std::memory_order_relaxed);
+  unsigned long long giro = g_seqLoop.load(std::memory_order_relaxed);
+  if (!giro) giro = g_loopFrames.load(std::memory_order_relaxed);
+  unsigned long long start = now;
+  if (giro && session) {
+    const unsigned long long into = now > session ? now - session : 0;
+    start = session + ((into + giro - 1) / giro) * static_cast<unsigned long long>(giro);
+  }
+  g_seqPeriod.store(period, std::memory_order_relaxed);
+  g_seqPlayOrigin.store(start, std::memory_order_relaxed);
+  g_seqCursor.store(0, std::memory_order_relaxed);
+  g_seqCycle.store(0, std::memory_order_relaxed);
+  // "un play che parte con il looper in silenzio": the sequence owns the whole
+  // arrangement from here, so it starts from a mixer that is quiet and every track
+  // audible, instead of from whatever the last take happened to leave running.
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  for (int i = 0; i < n && i < kMaxMixerChannels; ++i) {
+    MixerChannel& ch = g_mixer.ch[i];
+    ch.pendingMode.store(-1, std::memory_order_release);
+    ch.pendingAt.store(0, std::memory_order_relaxed);
+    ch.stopAt.store(0, std::memory_order_relaxed);
+    ch.fadingOut.store(0, std::memory_order_relaxed);
+    ch.playFade.store(kUnity, std::memory_order_relaxed);
+    ch.fadeStep.store(0, std::memory_order_relaxed);
+    ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_release);
+    ch.playPos.store(0, std::memory_order_relaxed);
+    ch.mute.store(0, std::memory_order_relaxed);
+  }
+  UpdateChannelStrips();
+  g_seqState.store(kSeqPlaying, std::memory_order_release);
+}
+
+// Letting go of the sequence leaves the loops where they are: it stops the hand,
+// not the music, which is what the player expects from a button named after it.
+void SequencerStopPlay()
+{
+  if (g_seqState.load(std::memory_order_relaxed) != kSeqPlaying) return;
+  g_seqState.store(kSeqIdle, std::memory_order_release);
+}
+
+// One event reaching the track it belongs to. A mode goes through the pending
+// action the callback already owns, so the transition lands on its frame with the
+// bookkeeping a press gets; the mute is only an output switch and has no waiting.
+void SeqApply(const SeqEvent& ev, unsigned long long due)
+{
+  if (ev.channel < 0 || ev.channel >= kMaxMixerChannels) return;
+  MixerChannel& ch = g_mixer.ch[ev.channel];
+  if (ev.kind == kSeqMute) {
+    ch.mute.store(ev.value, std::memory_order_relaxed);
+    return;
+  }
+  // A take the player started by recording is, on a replay, the loop that comes in
+  // and plays: its audio is already in the buffer, and writing over it is not what
+  // "riascolta come l'ho costruito" means. An overdub is the same pass again.
+  int mode = ev.value;
+  if (mode == static_cast<int>(LooperMode::REC) || mode == static_cast<int>(LooperMode::OVERDUB))
+    mode = static_cast<int>(LooperMode::PLAY);
+  if (mode == static_cast<int>(LooperMode::PLAY) &&
+      ch.length.load(std::memory_order_relaxed) == 0)
+    return;   // nothing was ever captured here: there is no state to come back to
+  // The log of a take carries its door too (presa -> sovraincisione -> riproduzione),
+  // and all three become one entrance on a replay: a track already in that state is
+  // not restarted, which would throw its phase back to the top of the phrase.
+  if (ch.mode.load(std::memory_order_acquire) == mode) return;
+  ch.pendingAt.store(due, std::memory_order_relaxed);
+  ch.pendingMode.store(mode, std::memory_order_release);
+}
+
+// The replay walks its own log on the audio clock: whatever falls inside the frames
+// this callback covers is parked on its track at its frame, and the arrangement
+// returns to the top of the giro when the log runs out.
+void SeqStep(unsigned long long clock, unsigned long long frames)
+{
+  const unsigned n = g_seqCount.load(std::memory_order_acquire);
+  const unsigned long long origin = g_seqPlayOrigin.load(std::memory_order_relaxed);
+  const unsigned long long period = g_seqPeriod.load(std::memory_order_relaxed);
+  if (n == 0 || period == 0) return;
+  const unsigned long long stop = clock + frames;
+  if (stop <= origin) return;   // the sequence is still waiting for its boundary
+  unsigned long long cycle = g_seqCycle.load(std::memory_order_relaxed);
+  unsigned i = g_seqCursor.load(std::memory_order_relaxed);
+  if (i >= n) { ++cycle; i = 0; }
+  // Events are stored in the order they happened, so the walk simply follows them;
+  // two rounds at most can fall inside one callback, and a log that would loop
+  // faster than that stops at the round it reached.
+  for (int round = 0; round < 2 && i < n; ++round) {
+    const unsigned long long due = origin + cycle * period + g_seq[i].frame;
+    if (due >= stop) break;
+    SeqApply(g_seq[i], due);
+    if (++i >= n) { ++cycle; i = 0; }
+  }
+  g_seqCursor.store(i, std::memory_order_relaxed);
+  g_seqCycle.store(cycle, std::memory_order_relaxed);
 }
 
 // Frames of one measure: beats per measure, each one worth 4/denominator of a
@@ -1576,6 +1704,10 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
   // The audio clock is what knows when a measure or beat boundary arrives, so
   // a quantized start or a count-in is parked by the UI and fired here.
   const unsigned long long clock = g_streamFrames.load(std::memory_order_relaxed);
+  // A sequence that is playing puts its transitions on the tracks before the
+  // callback looks for what is due, so an event can take effect on this very pass.
+  if (g_seqState.load(std::memory_order_acquire) == kSeqPlaying)
+    SeqStep(clock, static_cast<unsigned long long>(p->frames));
   for (int c = 0; c < n; ++c) {
     MixerChannel& ch = g_mixer.ch[c];
     const int pending = ch.pendingMode.load(std::memory_order_acquire);
@@ -3626,6 +3758,9 @@ void UpdatePosition()
     MixerChannel& ch = g_mixer.ch[i];
     const int mode = ch.mode.load(std::memory_order_acquire);
     const int pending = ch.pendingMode.load(std::memory_order_acquire);
+    // A sequence plays the output from the audio thread, where a strip must not be
+    // painted: this tick is where a mute the hand never pressed gets its face back.
+    if ((ch.mute.load(std::memory_order_relaxed) ? 1 : 0) != ch.muteShown) UpdateChannelStrip(i);
     const bool waiting = StopPending(ch);
     const unsigned len = ch.length.load(std::memory_order_relaxed);
     const double left = TimeLeftSeconds(ch, mode, rate, clock);

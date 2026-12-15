@@ -2222,6 +2222,86 @@ int main()
           "sequencer: cancellarlo toglie tutto, come fa il reset di una sessione");
   }
 
+  // ------------------ 54: la sequenza la risuona il giro, non il dito
+  // "a avere a registrazione terminata un play che parte con il looper in silenzio...
+  // il primo loop registrato... il secondo": the arrangement is rebuilt out of the
+  // log, on the grid, in the order the hands made it.
+  {
+    ResetSession();
+    SequencerClear();
+    AlignBar();
+    SequencerArm();
+    Record(0, MF(), 0.3f);
+    Record(1, MF(), 0.2f);
+    ChannelMute(0);
+    SequencerStop();
+    Check(g_seqCount.load() >= 5, "sequencer: l'arrangiamento da risuonare e' nel registro");
+    // Where each gesture sits in the sequence, read back from the log itself rather
+    // than guessed from the frame counts of the test.
+    unsigned long long f1 = 0, fMute = 0;
+    for (unsigned i = 0; i < g_seqCount.load(); ++i) {
+      if (f1 == 0 && g_seq[i].channel == 1) f1 = g_seq[i].frame;
+      if (g_seq[i].kind == kSeqMute && g_seq[i].value == 1) fMute = g_seq[i].frame;
+    }
+    Check(f1 > 0 && fMute > f1, "sequencer: il registro conserva l'ordine dei gesti");
+
+    Check(IsPlay(0) && IsPlay(1) && g_mixer.ch[0].mute.load() == 1,
+          "sequencer: le mani lasciano il giro cosi' come erano arrivate");
+    const unsigned period = static_cast<unsigned>(SeqPeriodFrames());
+    SequencerPlay();
+    Check(g_seqState.load() == kSeqPlaying && period > 0,
+          "sequencer: play, e il registro ha un giro suo da ripetere");
+    // His words: "un play che parte con il looper in silenzio". The sequence owns
+    // the arrangement from here, so it takes the mixer back to quiet and every track
+    // audible instead of resuming a half-finished performance.
+    Check(!IsPlay(0) && !IsPlay(1) && g_mixer.ch[0].mute.load() == 0 &&
+              LenOf(0) > 0 && LenOf(1) > 0,
+          "sequencer: la ripresa parte dal silenzio, e i loop restano dove sono");
+    const unsigned long long origin = g_seqPlayOrigin.load();
+    const unsigned long long giro = g_loopFrames.load();
+    Check(giro > 0 && ((origin - g_posOrigin.load()) % giro) == 0,
+          "sequencer: la ripresa parte su un confine del giro, non su un istante a caso");
+    RunUntil(origin + 1);
+    Check(IsPlay(0), "sequencer: il primo loop registrato rientra per primo");
+    Check(!IsPlay(1), "sequencer: il secondo non ha ancora superato il suo momento");
+    RunUntil(origin + f1 + 1);
+    Check(IsPlay(1), "sequencer: il secondo loop entra sul frame in cui era entrato");
+    const std::vector<float> prima = Tap(64);
+    Check(std::fabs(prima[10] - 0.5f) < 1e-4f, "sequencer: rientrato, si sentono entrambi");
+    RunUntil(origin + fMute + 1);
+    Check(g_mixer.ch[0].mute.load() == 1, "sequencer: la pressione del muto arriva sul suo frame");
+    const std::vector<float> dopo = Tap(64);
+    Check(std::fabs(dopo[10] - 0.2f) < 1e-4f,
+          "sequencer: da li' in poi esce solo quello che il registro ha lasciato");
+    Check(IsPlay(0) && g_mixer.ch[0].playPos.load() > 0,
+          "sequencer: la pista muta continua a girare, come dal vivo");
+
+    // The arrangement is longer than one giro, so the second round has to come back
+    // at the top of the sequence, not at the top of the loop.
+    const unsigned long long again = origin + period;
+    ChannelMute(0);
+    ChannelStop(0);
+    ChannelStop(1);
+    RunUntil(again + 1);
+    Check(IsPlay(0) && !IsPlay(1),
+          "sequencer: il capo del registro e' il suo frame zero, sul giro dopo");
+    RunUntil(again + f1 + 1);
+    Check(IsPlay(1), "sequencer: anche al secondo giro il secondo entra sul suo frame");
+
+    // Letting go of the sequence stops the hand, not the music.
+    SequencerStopPlay();
+    const int m0 = ModeOf(0), m1 = ModeOf(1);
+    RunSilence(static_cast<int>(period));
+    Check(g_seqState.load() == kSeqIdle && ModeOf(0) == m0 && ModeOf(1) == m1,
+          "sequencer: fermato, non tocca piu' niente e lascia suonare le piste");
+
+    // An empty mixer has nothing to rebuild: play must not invent states.
+    SequencerClear();
+    SequencerPlay();
+    Check(g_seqState.load() == kSeqIdle,
+          "sequencer: senza registro non c'e' niente da risuonare");
+  }
+
   std::printf("\n");
   if (g_failures == 0) std::printf("TUTTI I TEST PASSATI\n");
   else std::printf("%d FALLIMENTI\n", g_failures);
