@@ -175,6 +175,24 @@ $zoom.Save($zoomPng, [System.Drawing.Imaging.ImageFormat]::Png)
 $zoom.Dispose()
 Write-Output ("saved " + $zoomPng)
 
+# La colonna di sinistra dalla sua ultima riga (One shot) al readout sessione, cioe'
+# tutto il blocco del sequencer: i bordi vengono dai rect dei controlli, quindi il
+# ritaglio segue il pannello quando cresce.
+$rowShot = [Shot]::Screen($h)
+$rowTop = [Shot]::TopOf($h, 2123)
+$rowBot = [Shot]::TopOf($h, 1004)
+$rowRight = [Shot]::LeftOf($h, 3000)
+if ($rowTop -lt 0 -or $rowBot -lt 0 -or $rowRight -lt 0) {
+  Write-Output 'FAIL: il ritaglio della colonna non ha i suoi controlli'
+} else {
+  $row = [Shot]::Zoom($rowShot, 0, $rowTop, $rowRight, ($rowBot - $rowTop + 6), 2)
+  $rowPng = Join-Path $work 'left-column.png'
+  $row.Save($rowPng, [System.Drawing.Imaging.ImageFormat]::Png)
+  $row.Dispose()
+  Write-Output ("saved " + $rowPng + " (" + $rowRight + "x" + ($rowBot - $rowTop + 6) + " da y=" + $rowTop + ")")
+}
+$rowShot.Dispose()
+
 # Le preferenze, stesse condizioni: la finestra esiste da sola, si fotografa da sola.
 if ($ho -ne [IntPtr]::Zero) {
   [Shot]::HideOthers([uint32]$p.Id, $ho) | Out-Null

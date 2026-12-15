@@ -242,6 +242,9 @@ Hover 'Loop sync'        2124 'capo del loop'        $h $procId
 Hover 'Reverse'          2122 'ultimo campione'      $h $procId
 Hover 'One shot'         2123 'una volta sola'       $h $procId
 Hover 'Avvio di gruppo'  2061 'TUTTI AVVIA'          $h $procId
+Hover 'Sequencer: Registra'   2150 'luce al registro'  $h $procId
+Hover 'Sequencer: Riproduci'  2151 'mette prima il mixer in silenzio' $h $procId
+Hover 'Sequencer: riga'       2152 'Quanti gesti'      $h $procId
 
 # -------------------------------------------------------------------- le strisce
 foreach ($i in 0..7) {

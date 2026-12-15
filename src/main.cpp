@@ -122,6 +122,10 @@ enum : int {
   IDC_CMB_THEME        = 2140,   // which colour set the interface is wearing
   // Session metronome: a latching on/off, not a per-track setting.
   IDC_BTN_METRONOME    = 2130,
+  // The sequencer row under the timing panel: two keys and what they hold.
+  IDC_BTN_SEQ_ARM      = 2150,
+  IDC_BTN_SEQ_PLAY     = 2151,
+  IDC_ST_SEQ           = 2152,
 
   // One control block per mixer channel index (base + channel). The strip has
   // the three controls the unit has per track - the round [play/record] button,
@@ -195,7 +199,10 @@ constexpr size_t kMaxHistoryBytes  = 64u * 1024u * 1024u;
 // its descenders cut and lands on the control under it.
 constexpr int    kTextRow          = 16;    // one line of the suit's text
 constexpr int    kTimingTop        = 150;
-constexpr int    kTimingHeight     = 432;
+// The panel grew one more row for the sequencer: the keys have to be where the
+// hands already are, not behind a dialog. Everything under it (display, master,
+// the eight strips) is derived from this number, so the column just gets taller.
+constexpr int    kTimingHeight     = 470;
 constexpr int    kTimingLeft       = 18;    // first column of the panel
 constexpr int    kTimingPitch      = 96;    // four channel slots per grid row
 constexpr int    kTimingSlotWidth  = 88;    // wide enough for AUTO/FREE/32
@@ -303,7 +310,7 @@ const char* const kSplashSteps[] = {
   "continua a suonare dentro, sparisce solo l'audio in uscita, e la levetta "
   "resta dov'era. Le otto piste sono gia' tutte li' quando apri: "
   "non c'e' un canale da aggiungere. Il disegno qui sotto da' i tasti da "
-  "tastiera: ogni pista ha la sua colonna di tre chiavi, dalla piu' in alto "
+  "tastiera: ogni pista ha la sua colonna di quattro chiavi, dalla piu' in alto "
   "alla piu' in basso, e la colonna e' la stessa delle piste.",
 
   "4.  Con la griglia AUTO il primo take che chiudi decide la lunghezza del "
@@ -323,7 +330,12 @@ const char* const kSplashSteps[] = {
   "c'e' il tasto Metronomo: "
   "premuta una volta resta giu' e fa il click a due toni, TI sul primo "
   "battere e TA sugli altri, ripremuto si rilascia; senza BPM non suona. "
-  "Sotto, il display dice in parole cosa e attivo.",
+  "Nell'ultima riga del pannello c'e' il Sequencer: Registra accende il registro "
+  "e da' luce a tutto cio' che le piste fanno - presa, riproduzione, arresto, "
+  "muto - scritto sul frame del giro in cui succede; Riproduci mette il mixer in "
+  "silenzio e rifà quei gesti in ordine, ripetendoli ogni giro. La riga accanto "
+  "dice quanti gesti ci sono e su quanti giri stanno. Sotto, il display dice in "
+  "parole cosa e attivo.",
 
   "5.  Esporta progetto salva audio e impostazioni in un unico file, Importa "
   "progetto rimette giu' tutto. Il pulsante [?] in alto a destra riapre "
@@ -891,6 +903,23 @@ void SequencerStopPlay()
   g_seqState.store(kSeqIdle, std::memory_order_release);
 }
 
+// The two keys of the panel, the way a hand uses them: press and they stay down,
+// press again and they let go. Recording and replaying never run together, so
+// arming hands the mixer back to the player before the log starts growing.
+void SequencerToggleArm()
+{
+  if (g_seqState.load(std::memory_order_relaxed) == kSeqRecording) { SequencerStop(); return; }
+  SequencerStopPlay();
+  SequencerArm();
+}
+
+void SequencerTogglePlay()
+{
+  if (g_seqState.load(std::memory_order_relaxed) == kSeqPlaying) { SequencerStopPlay(); return; }
+  if (g_seqState.load(std::memory_order_relaxed) == kSeqRecording) SequencerStop();
+  SequencerPlay();
+}
+
 // One event reaching the track it belongs to. A mode goes through the pending
 // action the callback already owns, so the transition lands on its frame with the
 // bookkeeping a press gets; the mute is only an output switch and has no waiting.
@@ -1172,6 +1201,7 @@ void SetTrackLoopSync(MixerChannel& ch, int sync);
 void UpdateChannelStrip(int idx);
 void UpdateChannelStrips();
 void UpdateLoopInfo();
+void RefreshSequencerRow();
 void SaveTimingSettings();
 void RecomputeSessionGrid();
 unsigned FadeFrames();
@@ -2872,6 +2902,31 @@ void CreateTimingPanel(HWND h)
              194, ctlG, 84, 20, IDC_CHK_ONESHOT,
              true, "La frase suona una volta sola e si ferma alla fine, invece di "
                    "andare a loop (Track:One-Shot).");
+
+  // ------------------------------------------------------------- il sequencer
+  // Two keys under the groove, where the hands already are: one writes what the
+  // tracks do, the other plays it back on the giro. The line beside them is the
+  // only place that says how long the arrangement in the log really is.
+  const int seqLabel = ctlG + 20 + 8, seqCtl = seqLabel + kTextRow + 4;
+  AddControl(h, "STATIC", "Sequencer", SS_LEFT, kTimingLeft, seqLabel, 160, kTextRow, 0,
+             true, "Registra gli stati che dai alle piste, non il suono: la ripetizione "
+                   "li rimette nell'ordine in cui li hai fatti, sugli stessi frame del "
+                   "giro. L'audio resta quello che hai gia' preso.");
+  AddControl(h, "BUTTON", "Registra", BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
+             kTimingLeft, seqCtl, 96, 26, IDC_BTN_SEQ_ARM,
+             true, "Da' luce al registro: da adesso ogni pista che entra in presa, si "
+                   "mette a suonare, si sovraincide, si ferma o va in muto viene scritta "
+                   "col suo frame. Ripremuto, il registro si congela come e'.");
+  AddControl(h, "BUTTON", "Riproduci", BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
+             kTimingLeft + 104, seqCtl, 104, 26, IDC_BTN_SEQ_PLAY,
+             true, "Suona il registro: mette prima il mixer in silenzio, poi rifà i gesti "
+                   "sul confine del giro, uno dopo l'altro, e ritorna dal capo quando il "
+                   "giro del registro finisce. Una presa registrata diventa la pista che "
+                   "rientra e suona, non una ripresa nuova.");
+  AddControl(h, kReadoutClass, "vuoto", SS_LEFT, 240, seqCtl + 5, 160, kTextRow,
+             IDC_ST_SEQ, true,
+             "Quanti gesti sono nel registro e su quanti giri sta. Il conteggio riparte "
+             "quando lo armi di nuovo.");
 }
 
 // WS_CLIPCHILDREN keeps the parent from wiping the controls, but hiding a slot
@@ -2883,6 +2938,49 @@ void InvalidateFreed(HWND w)
   GetWindowRect(w, &rc);
   MapWindowPoints(nullptr, g_main, reinterpret_cast<POINT*>(&rc), 2);
   InvalidateRect(g_main, &rc, TRUE);
+}
+
+// What the sequencer row says. The engine owns the state, so the keys are read
+// back from it rather than trusted from the click that asked for a change.
+void RefreshSequencerRow()
+{
+  if (!g_main) return;
+  const int state = g_seqState.load(std::memory_order_relaxed);
+  const unsigned n = g_seqCount.load(std::memory_order_relaxed);
+  const int armed = state == kSeqRecording ? BST_CHECKED : BST_UNCHECKED;
+  const int play = state == kSeqPlaying ? BST_CHECKED : BST_UNCHECKED;
+  HWND armBtn = GetDlgItem(g_main, IDC_BTN_SEQ_ARM);
+  HWND playBtn = GetDlgItem(g_main, IDC_BTN_SEQ_PLAY);
+  // A tick repaints the keys only when the engine moved, so the row can ride the
+  // timer without flickering for nothing.
+  if (armBtn && SendMessageA(armBtn, BM_GETCHECK, 0, 0) != armed)
+    SendMessageA(armBtn, BM_SETCHECK, armed, 0);
+  if (playBtn && SendMessageA(playBtn, BM_GETCHECK, 0, 0) != play)
+    SendMessageA(playBtn, BM_SETCHECK, play, 0);
+  // An empty log has nothing to replay: the key stays out of reach until there is
+  // one, instead of silencing the mixer for nothing.
+  const BOOL canPlay = n > 0 ? TRUE : FALSE;
+  if (playBtn && IsWindowEnabled(playBtn) != canPlay) EnableWindow(playBtn, canPlay);
+
+  unsigned long long giro = g_seqLoop.load(std::memory_order_relaxed);
+  if (!giro) giro = g_loopFrames.load(std::memory_order_relaxed);
+  const unsigned long long period = SeqPeriodFrames();
+  const unsigned long long giri = giro ? period / giro : 1;
+  char text[96];
+  if (state == kSeqRecording)
+    std::snprintf(text, sizeof(text), "registro acceso: %u gesti", n);
+  else if (state == kSeqPlaying)
+    std::snprintf(text, sizeof(text), "in riproduzione: %u gesti", n);
+  else if (n)
+    std::snprintf(text, sizeof(text), "%u gesti su %llu %s", n, giri,
+                  giri == 1 ? "giro" : "giri");
+  else
+    std::snprintf(text, sizeof(text), "vuoto");
+  HWND st = GetDlgItem(g_main, IDC_ST_SEQ);
+  if (!st) return;
+  char current[96] = {};
+  GetWindowTextA(st, current, sizeof(current));
+  if (std::strcmp(current, text) != 0) SetWindowTextA(st, text);
 }
 
 // Re-syncs the panel with the stored settings. The flag keeps our own
@@ -2969,6 +3067,7 @@ void RefreshTimingControls()
   EnableWindow(GetDlgItem(g_main, IDC_BTN_METRONOME), hasTempo);
   EnableWindow(GetDlgItem(g_main, IDC_BTN_ALL),
                g_drv.started && hasTempo ? TRUE : FALSE);
+  RefreshSequencerRow();
   g_timingUiSyncInProgress = false;
 }
 
@@ -7354,6 +7453,9 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
       UpdateStatus();
       UpdateChannelStrips();
       UpdateLoopInfo();
+      // The sequence advances in the audio thread, so the only way the row can say
+      // what it is doing now is to ask the engine on every tick.
+      RefreshSequencerRow();
       UpdatePosition();
       UpdateMeters();
       if (g_opts && IsWindowVisible(g_opts)) UpdateInfo();
@@ -7409,6 +7511,14 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
            id == IDC_CHK_LOOPSYNC || id == IDC_CHK_REVERSE ||
            id == IDC_CHK_ONESHOT || id == IDC_BTN_METRONOME)) {
         if (!g_timingUiSyncInProgress) ApplyTimingFromMain(h);
+        break;
+      }
+      // The sequencer keys are switches like the metronome, but their state lives
+      // in the engine: the click asks for the change, the row is read back from it.
+      if (note == BN_CLICKED && (id == IDC_BTN_SEQ_ARM || id == IDC_BTN_SEQ_PLAY)) {
+        if (id == IDC_BTN_SEQ_ARM) SequencerToggleArm();
+        else SequencerTogglePlay();
+        RefreshSequencerRow();
         break;
       }
       // The row of numbers picks which channel the parameters below edit.
