@@ -16,11 +16,14 @@ niente di semantico**: e' pittura, e infatti le verifiche sono gli stessi numeri
 sull'exe di questa release; bonifica `tests/leak-check.ps1` pulita su exe e zip.
 Dettagli, numeri e la prova `objdump` su Renoise in
 `## Fatto in questo giro (0.4.2, rilasciato)`.
-**Pubblicata**: tag annotato `v0.4.2`, zip
+**Pubblicata**: tag annotato `v0.4.2` su `7298d47` (doppio buffer `f3248af`, colonna di
+sessione `82d15db`, versione e documenti `7298d47`), zip
 `work/dist/cindylooper-0.4.2-win64.zip` **1341814 byte = 1310 KB** (solo exe +
 README, nessuna `.ini`), md5 `2ba4452d4110cd2f934de307af98f500`, sha256 del zip
 `f339ee56da34c8c9e7dab1d951c7221168cea0e09021baa2817b07a502e53dc0`, sha256 dell'exe
-`95c003bf8e8bbfd8a444f440c16fe2312b36026efd894aab3ecd6cd12131c30e`.
+`95c003bf8e8bbfd8a444f440c16fe2312b36026efd894aab3ecd6cd12131c30e`. Release GitHub id
+`483584194`, `releases/latest` risponde `v0.4.2`, il `digest` di GitHub e' lo stesso
+sha256 del file locale e la copia riscaricata e' identica byte a byte (`cmp`).
 **Il verdetto visivo e' ancora suo**: lo sfarfallio non e' misurabile da qui senza un
 driver ASIO che muova i meter, quindi la release esce sulla prova dei pixel (che ora
 vedono i controlli dipinti) e sul suo occhio.
@@ -1371,7 +1374,8 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   stagionate sono identiche a `bin/cindylooper.exe` e alla `README.md` committata.
   **Le voci sono scritte con `\\`** (e' cosi' da sempre, `unzip` di git-bash se ne
   lamenta e vuole `-d`); non e' cambiato niente questo giro.
-  Verifica sul binario rilasciato:
+  Verifica sul binario rilasciato (`tests/leak-check.ps1`, eseguito tre volte: exe,
+  `README.md` e lo zip con `-Path`):
   nessuna stringa `labor`, `Users`, `.pdb`, `server` o `winlibs` (`grep -ac`
   sull'exe: 0 per ognuno, controllati anche `5f34fc80`, `Qoder`, `Documents`, `NAS`)
   e import limitato alle DLL di sistema
@@ -1395,7 +1399,11 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   Il corpo delle note dice per primo che l'interfaccia non sfarfalla piu' e che non
   cambia niente di audio, perche' e' la domanda da cui il giro e' nato. La correzione
   che rende possibile il corpo accentato sta in `Fatto in questo giro (0.4.0)`.
-  Esito di questo giro: registrato nel commit successivo alla pubblicazione.
+  Esito di questo giro: `main` e il tag `v0.4.2` su origin, release `v0.4.2` id
+  `483584194`, asset `cindylooper-0.4.2-win64.zip` da 1341814 byte, `digest` di
+  GitHub `sha256:f339ee56da34c8c9e7dab1d951c7221168cea0e09021baa2817b07a502e53dc0`
+  uguale allo sha256 locale **e** a quello della copia riscaricata (`curl` + `cmp`:
+  1341814 byte identici).
 
 ## Semantica da non rompere
 
@@ -1801,10 +1809,10 @@ dell'RC-505 resta `Pan`/`PlayLevel` per pista in dB**, che e' musica e non verni
    ripreme). Poi la stessa prova con `Azione Rec` = `REC->PLAY`, dove invece il
    confine chiude.
 2. **Pubblicare fa parte dell'HRCR** (chiarito il 2026-12-09: "beh lo devi
-   fare. e' implicito nell'hrcr"). Di questo giro sono su origin `main` e il tag
-   `v0.4.2`, con la release GitHub e l'asset; id, hash e `releases/latest` sono
-   annotati nei due punti `Artifact della release` e `Pubblicazione` della sezione
-   `Test` nel commit di registro.
+   fare. e' implicito nell'hrcr"), e questo giro e' finito li': `main` e il tag
+   `v0.4.2` sono su origin, release GitHub `v0.4.2` id `483584194` con l'asset da
+   1341814 byte, e `releases/latest` risponde `v0.4.2`. id e hash sono annotati nei
+   due punti `Artifact della release` e `Pubblicazione` della sezione `Test`.
 3. **Salvare la memoria corrente** (e lo stato della guida): il numero di piste
    non e' piu' una cosa da salvare, le otto strisce ci sono sempre; resta che un
    riavvio riporta le impostazioni per pista dall'ini ma non la memoria scelta.
