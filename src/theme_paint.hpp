@@ -805,7 +805,7 @@ int RoleFor(const char* cls, const char* text, DWORD style)
 {
   if (!std::strcmp(cls, "BUTTON"))
     return (style & BS_TYPEMASK) == BS_GROUPBOX ? kRolePanel : kRoleControl;
-  if (!std::strcmp(cls, "STATIC")) {
+  if (!std::strcmp(cls, "STATIC") || !std::strcmp(cls, "CindyLooperReadout")) {
     if (style & WS_BORDER) return kRolePanel;
     return (!text || !*text) ? kRoleDisplay : kRoleLabel;
   }

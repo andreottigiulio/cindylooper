@@ -66,6 +66,7 @@ constexpr const char* kFaderScaleClass = "CindyLooperFaderScale";
 constexpr const char* kBtnClass = "CindyLooperTrackBtn";
 constexpr const char* kStopClass = "CindyLooperStopBtn";
 constexpr const char* kUndoClass = "CindyLooperUndoBtn";
+constexpr const char* kReadoutClass = "CindyLooperReadout";
 constexpr const char* kSplashClass = "CindyLooperSplash";
 constexpr const char* kAppTitle = "CindyLooper";
 constexpr const char* kIniSectionAudio = "Audio";
@@ -3584,6 +3585,56 @@ void UpdatePosition()
   if (std::strcmp(current, text) != 0) SetWindowTextA(st, text);
 }
 
+// ------------------------------------------------------------- readout window
+// While the session runs the left column writes itself again on every refresh, and
+// a STATIC answers by erasing its whole rectangle and drawing the text over it: two
+// writes that reach the screen one after the other, which is the flash. This class
+// keeps the text as window text - so the probes, the tooltip and GetWindowText still
+// read it - and paints it the way the strips are painted: composed off-screen,
+// presented with one blit.
+LRESULT CALLBACK ReadoutProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+  switch (m) {
+    case WM_ERASEBKGND:
+      return 1;                        // WM_PAINT covers the whole area
+    case WM_SETTEXT: {
+      const LRESULT r = DefWindowProcA(h, m, w, l);
+      InvalidateRect(h, nullptr, FALSE);
+      return r;
+    }
+    case WM_PAINT: {
+      PAINTSTRUCT ps{};
+      HDC win = BeginPaint(h, &ps);
+      Offscreen buf(h, win);
+      HDC dc = buf.dc();
+      RECT rc{};
+      GetClientRect(h, &rc);
+
+      const int role = RoleOf(h);
+      FillRect(dc, &rc, RBrush(BackOf(h, role)));
+      char text[512] = {};
+      GetWindowTextA(h, text, static_cast<int>(sizeof(text)));
+      if (text[0]) {
+        HGDIOBJ old = SelectObject(dc, ControlFont(h));
+        const int prevBk = SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, Cr(TextOf(role)));
+        const DWORD type = static_cast<DWORD>(GetWindowLongA(h, GWL_STYLE)) & SS_TYPEMASK;
+        UINT flags = DT_WORDBREAK | DT_TOP;
+        flags |= (type == SS_RIGHT) ? DT_RIGHT
+                 : (type == SS_CENTER || type == SS_CENTERIMAGE) ? DT_CENTER : DT_LEFT;
+        DrawTextA(dc, text, -1, &rc, flags);
+        SetBkMode(dc, prevBk);
+        SelectObject(dc, old);
+      }
+      buf.Present();
+      EndPaint(h, &ps);
+      return 0;
+    }
+    default:
+      return DefWindowProcA(h, m, w, l);
+  }
+}
+
 // The window is as tall as the taller of its two columns. With the pitch derived
 // from kLeftBottom the eight strips end exactly where the master row does, so the
 // session column is the taller one and the height never moves.
@@ -6870,20 +6921,20 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                  true, "Un colpo ferma quello che suona; il successivo mette in play, "
                        "sullo stesso confine e dal primo campione, tutte le piste "
                        "segnate in Avvio di gruppo.");
-      AddControl(h, "STATIC", "", SS_LEFT, 10, 88, kLeftWidth - 24, 56, IDC_ST_STATUS,
+      AddControl(h, kReadoutClass, "", SS_LEFT, 10, 88, kLeftWidth - 24, 56, IDC_ST_STATUS,
                  true, "Che cosa sta facendo il programma in questo momento: driver, "
                        "canali e avvisi.");
       CreateTimingPanel(h);
       AddControl(h, "STATIC", "Sessione", SS_LEFT, 10, kTimingTop + kTimingHeight + 8,
                  120, 18, 0, true,
                  "Riassunto del tempo in uso: BPM, battute e durata del giro.");
-      AddControl(h, "STATIC", "", SS_LEFT | SS_RIGHT, 150, kTimingTop + kTimingHeight + 8,
+      AddControl(h, kReadoutClass, "", SS_LEFT | SS_RIGHT, 150, kTimingTop + kTimingHeight + 8,
                  kLeftWidth - 160, 18, IDC_ST_LOOP, true,
                  "Riassunto del tempo in uso: BPM, battute e durata del giro.");
       // Measure/beat of the session, the state of every live channel and the
       // track parameters that are switched on, in words instead of the cell
       // display of the unit.
-      AddControl(h, "STATIC", "", SS_LEFT,
+      AddControl(h, kReadoutClass, "", SS_LEFT,
                  10, kDisplayTop,
                  kLeftWidth - 24, kDisplayHeight, IDC_ST_POSITION, true,
                  "Misura e battito in corso, quanto manca alla fine del giro, le "
@@ -7090,6 +7141,14 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
   mc.lpszClassName = kMeterClass;
   mc.hCursor       = LoadCursor(nullptr, IDC_ARROW);
   RegisterClassA(&mc);
+
+  // No background brush: ReadoutProc lays the surface down itself, which is the
+  // whole point of the class.
+  WNDCLASSA rdwc = mc;
+  rdwc.style         = CS_HREDRAW | CS_VREDRAW;
+  rdwc.lpfnWndProc   = &ReadoutProc;
+  rdwc.lpszClassName = kReadoutClass;
+  RegisterClassA(&rdwc);
 
   WNDCLASSA fc = mc;
   fc.lpfnWndProc   = &FaderScaleProc;

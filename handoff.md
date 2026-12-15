@@ -28,9 +28,10 @@ annotato `v0.4.1` su `f9cc3ac` (codice `4d87150` + versione e documenti
 `digest` di GitHub e alla copia riscaricata, `cmp` identico byte a byte), release id
 `479895321`, `releases/latest` risponde `v0.4.1`.
 **Sull'albero, non ancora rilasciato, c'e' il giro "le strisce si dipingono fuori
-schermo"** (`th::Offscreen`, nove punti di pittura): exe ricostruita a 3108 KB, 454
-+ 199 + 55 + 8 verdi, e la prova di `WS_EX_COMPOSITED` fallita documentata per non
-rifarla. Lui deve ancora guardarla a schermo.
+schermo"** (`th::Offscreen` in nove punti + la classe `CindyLooperReadout` per la
+colonna di sessione): exe ricostruita a 3109 KB, 454 + 199 + 55 + 8 verdi, e la prova
+di `WS_EX_COMPOSITED` fallita documentata per non rifarla. Lui deve ancora guardarla
+a schermo.
 Base precedente rilasciata: **`v0.4.0`** (codice `365abba`+`90c5b78`, versione e
 documenti `23a4e56`, registro della pubblicazione `e929feb`, zip
 `work/dist/cindylooper-0.4.0-win64.zip` **1336851 byte = 1306 KB**, md5
@@ -130,6 +131,10 @@ diretta: la guida si dipinge una volta e non si muove.
 pixel del posto liberato il fondo del padre, e le due etichette sono `STATIC` che
 dipingono solo il testo e hanno bisogno della cancellazione. Non e' sfarfallio
 loro: e' il cancellare-e-ridipingere che per una casella di testo e' l'unico modo.
+Lo stesso vale per le etichette delle strisce (`Traccia vuota`, `Registrazione`):
+sono `STATIC` perche' `SetTextIfChanged` le tocca solo quando lo stato cambia, non a
+ogni aggiornamento; se un giorno si vedesse anche li', la conversione a
+`CindyLooperReadout` e' di una riga per controllo.
 
 **Test.** Ricostruita l'exe (**3108 KB**, +8 KB dal doppio buffer) e rieseguita tutta
 la batteria: **454 controlli senza interfaccia / 0 falliti**, pannello **199 OK / 0
@@ -138,6 +143,28 @@ OK, `options-alive` `title: CindyLooper 0.4.1` e viva. I 27 controlli che lo sti
 aveva accecato vedono di nuovo i pixel: `LED spento` e `il tasto si vede premuto`
 sono tornati verdi coi loro valori di prima (`rgb=100,100,100` e `91,91,91` contro
 `218,96,45`), e `readout-centre` rilegge `righe 5-14`.
+
+**Secondo giro, dopo la sua risposta:** *"l'area di stato (dove dice cosa sta facendo
+il programma) flickera allegramente"*. Era il predetto: quelle tre caselle sono
+`STATIC`, e un `STATIC` che cambia testo risponde cancellando tutto il rettangolo e
+rimettendo il testo — due scritture separate, e il testo di `UpdatePosition` cambia a
+ogni aggiornamento perche' porta i secondi con i decimali. Da li' la classe
+**`CindyLooperReadout`** (`kReadoutClass` **:69**, proc **:3595**, registrata in
+`WinMain` **:7149** senza pennello di fondo): tiene il testo come window text — cosi'
+`GetWindowText`, i palloncini e le prove continuano a leggerlo — e si dipinge da sola
+con `th::Offscreen`, con `BackOf`/`TextOf`/`ControlFont` quindi lo stesso colore e lo
+stesso carattere di prima, e `DT_WORDBREAK` piu' l'allineamento cavato dallo stile
+(`SS_RIGHT` per il riepilogo del giro). `RoleFor` di `src/theme_paint.hpp:804` tratta
+la classe come trattava `STATIC`, `WM_SETTEXT` invalida senza cancellare.
+**Convertite le tre caselle della colonna di sessione** (`IDC_ST_STATUS`, `IDC_ST_LOOP`,
+`IDC_ST_POSITION`); restano `STATIC` i titoli (`Sessione`, `Master`, le didascalie) perche'
+non cambiano mai, e restano `STATIC` le etichette delle strisce perche' `SetTextIfChanged`
+le tocca solo quando lo stato cambia davvero.
+Verificato dopo la conversione: exe **3109 KB**, **454 / 0** senza interfaccia, **199 OK /
+0 FAIL** al pannello (le prove leggono ancora il testo di `1010`, e `display ripristinato`
+e' verde), **55 OK** ai palloncini (il tooltip su `1010` c'e'), **8 OK** `readout-centre`,
+`strip-fill` OK, e la foto `tests/out/main-screen.png` mostra le tre righe del display al
+posto di prima.
 **Il verdetto che manca e' il suo occhio**: lo sfarfallio non e' misurabile da qui
 senza un driver ASIO che muova i meter, quindi la prova e' lanciare `bin\cindylooper.exe`
 e muovere una levetta con una pista che suona.
@@ -1561,12 +1588,11 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 ## Caveat onesti
 
 - **Lo sfarfallio non l'ha ancora guardato nessuno**: il doppio buffer toglie il
-  meccanismo (le primitive non arrivano piu' al video una per una), ma qui non c'e'
-  un driver ASIO che muova i meter, quindi nessuno ha visto la differenza a schermo.
-  Se dice che sfarfalla ancora, il prossimo indiziato non e' piu' il dipinto delle
-  strisce: sono le `STATIC` di etichetta e stato, che si cancellano e si ridipingono
-  per conto loro, e la cosa si risolve trasformandole in finestre dipinte (un modulo
-  a se'), non con un altro buffer.
+  meccanismo (le primitive non arrivano piu' al video una per una) e la colonna di
+  sessione non e' piu' un `STATIC`, ma qui non c'e' un driver ASIO che muova i meter,
+  quindi nessuno ha visto la differenza a schermo. Se dice che qualcosa sfarfalla
+  ancora, restano da convertire le etichette delle strisce (`Traccia vuota`,
+  `Registrazione`) e i titoli della colonna, che pero' cambiano di rado.
 - **Il confine del giro non e' stato ascoltato**: i 454 controlli senza interfaccia
   girano su un clock sintetico, senza driver ASIO/WASAPI. Dicono che la presa passa a
   OVERDUB e che il buffer resta lungo la griglia della prima pista, non come suona un
