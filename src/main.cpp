@@ -66,6 +66,7 @@ constexpr const char* kFaderScaleClass = "CindyLooperFaderScale";
 constexpr const char* kBtnClass = "CindyLooperTrackBtn";
 constexpr const char* kStopClass = "CindyLooperStopBtn";
 constexpr const char* kUndoClass = "CindyLooperUndoBtn";
+constexpr const char* kMuteClass = "CindyLooperMuteBtn";
 constexpr const char* kReadoutClass = "CindyLooperReadout";
 constexpr const char* kSplashClass = "CindyLooperSplash";
 constexpr const char* kAppTitle = "CindyLooper";
@@ -130,6 +131,7 @@ enum : int {
   IDC_CH_BTN_BASE    = 3000,
   IDC_CH_STOP_BASE   = 3050,
   IDC_CH_UNDO_BASE   = 3060,
+  IDC_CH_MUTE_BASE   = 3070,
   IDC_CH_SLIDER_BASE = 3200,
   IDC_CH_SCALE_BASE  = 3250,   // the decibel marks drawn under that channel's fader
   IDC_CH_METER_BASE  = 3600,
@@ -223,7 +225,13 @@ constexpr int    kStripBandHeight  = 20;
 // the fader and the window proportions stay exactly as they were.
 constexpr int    kUndoSize         = 24;
 constexpr int    kUndoLeft         = 86;
-constexpr int    kFaderLeft        = 118;   // the fader starts beside the buttons
+// The mute of the track, after its undo. The unit has no such button: a track
+// there goes silent with its fader, which on stage means losing the take's level
+// along with the sound. Here the loop keeps running and its gain stays put, only
+// the output goes away - the same thing the mixer does on the master row.
+constexpr int    kMuteSize         = 24;
+constexpr int    kMuteLeft         = 114;
+constexpr int    kFaderLeft        = 144;   // the fader starts beside the buttons
 constexpr int    kFaderHeight      = 22;
 constexpr int    kHoldClearMs      = 2000;  // the unit clears a track held 2 s
 constexpr int    kBlinkMs          = 300;   // the round button blinks on a queued stop
@@ -243,7 +251,7 @@ constexpr int    kLeftBottom       = kMasterTop + kMasterHeight + 8;
 // filled, not padded: the eight strips share the height of the session column
 // from kStripTop down to kLeftBottom, so no empty band is left under Ch 8. The
 // frame keeps a gap between rows; the name band stays pinned to its top and the
-// keys (round button, stop, undo, fader) are centred in the room under it, all
+// keys (round button, stop, undo, mute, fader) are centred in the room under it, all
 // four still on the same centre line they had in the 64 px row.
 constexpr int    kStripGap         = 6;     // space between one frame and the next
 constexpr int    kStripBottomPad   = 4;     // the column ends level with the master row
@@ -253,6 +261,7 @@ constexpr int    kKeysCenter       = (kStripBandTop + kStripBandHeight + kFrameH
 constexpr int    kBtnTop           = kKeysCenter - kBtnSize / 2;
 constexpr int    kStopTop          = kKeysCenter - kStopSize / 2;
 constexpr int    kUndoTop          = kKeysCenter - kUndoSize / 2;
+constexpr int    kMuteTop          = kKeysCenter - kMuteSize / 2;
 constexpr int    kFaderTop         = kKeysCenter - kFaderHeight / 2;
 constexpr int    kMeterTop         = kStripBandTop + (kStripBandHeight - kMeterHeight) / 2;
 // The scale of the fader sits under it, in what the frame leaves free below the keys:
@@ -290,7 +299,9 @@ const char* const kSplashSteps[] = {
   "se lo tieni premuto due secondi, cancella la pista. Accanto c'e' UNDO di "
   "quella pista sola: ogni pressione toglie l'ultima presa, piu' volte se "
   "serve, e si spegne da solo quando non c'e' piu' nulla da togliere o mentre "
-  "la pista sta registrando. Le otto piste sono gia' tutte li' quando apri: "
+  "la pista sta registrando. L'ultimo e' M, la Muta della pista: il suo giro "
+  "continua a suonare dentro, sparisce solo l'audio in uscita, e la levetta "
+  "resta dov'era. Le otto piste sono gia' tutte li' quando apri: "
   "non c'e' un canale da aggiungere. Il disegno qui sotto da' i tasti da "
   "tastiera: ogni pista ha la sua colonna di tre chiavi, dalla piu' in alto "
   "alla piu' in basso, e la colonna e' la stessa delle piste.",
@@ -333,7 +344,7 @@ constexpr int kKeyGap            = 3;    // between the columns
 constexpr int kKeyRowGap         = 6;    // between the rows
 constexpr int kKeyLabelW         = 96;   // the row names on the left
 constexpr int kKeyGridX          = kSplashTextL + kKeyLabelW;
-constexpr int kSplashKeysHeight  = 132;  // title, headers, three rows, note
+constexpr int kSplashKeysHeight  = 158;  // title, headers, four rows, note
 
 // ---------------------------------------------------- ASIOSampleRate shim
 // With IEEE754_64FLOAT defined, ASIOSampleRate is a simple typedef to double.
@@ -522,6 +533,7 @@ struct MixerChannel {
   HWND btn = nullptr;
   HWND stop = nullptr;
   HWND undo = nullptr;
+  HWND muteBtn = nullptr;
   HWND status = nullptr;
   // The colour the round button paints with, and the blink it shows while a stop
   // is queued. Both are recomputed by UpdateChannelStrip.
@@ -530,6 +542,8 @@ struct MixerChannel {
   // Whether the undo button of the strip has a take to step back to, so
   // UpdateChannelStrip repaints it only when that changes.
   int undoReady = 0;
+  // Whether the mute button of the strip is painted sunk, same reason.
+  int muteShown = 0;
 };
 
 struct MixerState {
@@ -3327,15 +3341,26 @@ void UpdateChannelStrip(int idx)
     if (ch.undo) InvalidateRect(ch.undo, nullptr, FALSE);
   }
 
+  // The mute button is sunk while the track is silent, and the strip is the only
+  // place that knows when the state moved (import, the button, the key).
+  const int muteShown = ch.mute.load(std::memory_order_relaxed) ? 1 : 0;
+  if (muteShown != ch.muteShown) {
+    ch.muteShown = muteShown;
+    if (ch.muteBtn) InvalidateRect(ch.muteBtn, nullptr, FALSE);
+  }
+
+  const char* muteNote = muteShown ? ", in muto" : "";
   const char* name = "Arrestata";
   if (led == 1) name = "Registrazione";
   else if (led == 2) name = "Sovraincisione";
   else if (led == 3) name = StopPending(ch) ? "Arresto alla fine" : "Riproduzione";
   char text[64];
-  if (len == 0 && led == 0 && !waiting) std::snprintf(text, sizeof(text), "Traccia vuota");
-  else std::snprintf(text, sizeof(text), "%s%s, take %d", name,
-                     waiting ? " in attesa" : "",
-                     ch.takeVersion.load(std::memory_order_relaxed));
+  if (len == 0 && led == 0 && !waiting)
+    std::snprintf(text, sizeof(text), "Traccia vuota%s", muteNote);
+  else
+    std::snprintf(text, sizeof(text), "%s%s%s, take %d", name,
+                  waiting ? " in attesa" : "", muteNote,
+                  ch.takeVersion.load(std::memory_order_relaxed));
   SetTextIfChanged(ch.status, text);
 }
 
@@ -3522,6 +3547,10 @@ void UpdatePosition()
     else
       std::snprintf(part, sizeof(part), "%s%d: riproduce %.2f s",
                     busy == 1 ? "\r\n" : "  ", i + 1, len / rate);
+    // A track that runs in silence is the one case where the meter and the ear
+    // disagree, so the readout says it.
+    if (ch.mute.load(std::memory_order_relaxed))
+      std::strncat(part, ", muta", sizeof(part) - std::strlen(part) - 1);
     AppendReadout(text, sizeof(text), part);
   }
   if (!busy) {
@@ -3821,18 +3850,25 @@ void UpdateMeters()
 }
 
 // ------------------------------------------------------------- track keys
-// Every track owns one column of the keyboard: its three keys are the round
-// button, [stop] and undo, so the whole mixer never needs more than the
-// eight keys of a row. Channel 1 is 1/q/a, channel 2 is 2/w/s and every
+// Every track owns one column of the keyboard: its four keys are the round
+// button, [stop], undo and mute, so the whole mixer never needs more than the
+// eight keys of a row. Channel 1 is 1/q/a/z, channel 2 is 2/w/s/x and every
 // next channel moves one key to the right. The strips are built before this is
 // read by the keyboard handler, and the hover help of a strip quotes the same
 // table instead of repeating the letters.
-constexpr int kKeyCycle = 0, kKeyStop = 1, kKeyUndo = 2;
-const BYTE kTrackKeys[3][kMaxMixerChannels] = {
+// The eighth column of the last row is the comma key, whose virtual code is not
+// its character, unlike letters and digits.
+constexpr int kKeyCycle = 0, kKeyStop = 1, kKeyUndo = 2, kKeyMute = 3;
+const BYTE kTrackKeys[4][kMaxMixerChannels] = {
   {'1', '2', '3', '4', '5', '6', '7', '8'},
   {'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I'},
   {'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K'},
+  {'Z', 'X', 'C', 'V', 'B', 'N', 'M', VK_OEM_COMMA},
 };
+
+// The character printed on a key cap, used by the strip hover help and by the
+// first-run guide; defined with the guide.
+const char* KeyNameFor(BYTE vk);
 
 // Creates one channel strip. The unit has three controls per track - the round
 // [play/record] button, the [stop] button and the volume fader - and this has
@@ -3863,10 +3899,12 @@ void CreateChannelControls(int idx)
   char label[32];
   sprintf(label, "Ch %d", idx + 1);
   char tip[256];
+  // Defined with the first-run guide, which draws the same caps.
   std::snprintf(tip, sizeof(tip), "Pista %d: il tasto rotondo registra e rimette in play, STOP la "
-                    "ferma, UNDO le toglie l'ultimo take, la levetta e' il suo volume. "
-                    "La sua colonna sulla tastiera e' %c, %c, %c.",
-               idx + 1, kTrackKeys[0][idx], kTrackKeys[1][idx], kTrackKeys[2][idx]);
+                    "ferma, UNDO le toglie l'ultimo take, M la zittisce, la levetta e' il suo "
+                    "volume. La sua colonna sulla tastiera e' %s, %s, %s, %s.",
+               idx + 1, KeyNameFor(kTrackKeys[0][idx]), KeyNameFor(kTrackKeys[1][idx]),
+               KeyNameFor(kTrackKeys[2][idx]), KeyNameFor(kTrackKeys[3][idx]));
   g_mixer.ch[idx].label = AddControl(g_main, "STATIC", label, SS_LEFT | SS_CENTERIMAGE,
                                      x + kStripTextLeft, y + kStripBandTop, 40, kStripBandHeight,
                                      0, true, tip);
@@ -3900,6 +3938,15 @@ void CreateChannelControls(int idx)
                                     x + kUndoLeft, y + kUndoTop, kUndoSize, kUndoSize,
                                     IDC_CH_UNDO_BASE + idx, true, tip);
   g_mixer.ch[idx].undoReady = 0;
+
+  std::snprintf(tip, sizeof(tip), "Zittisce la pista %d senza fermarle il giro: il loop continua a "
+                    "girare, la levetta resta dov'e' e sparisce solo l'audio in uscita. Il suo tasto "
+                    "sulla tastiera e' %s.",
+                idx + 1, KeyNameFor(kTrackKeys[kKeyMute][idx]));
+  g_mixer.ch[idx].muteBtn = AddControl(g_main, kMuteClass, "", WS_TABSTOP,
+                                       x + kMuteLeft, y + kMuteTop, kMuteSize, kMuteSize,
+                                       IDC_CH_MUTE_BASE + idx, true, tip);
+  g_mixer.ch[idx].muteShown = g_mixer.ch[idx].mute.load(std::memory_order_relaxed) ? 1 : 0;
 
   g_meterVal[idx] = 0.0f;
   g_meterHold[idx] = 0.0f;
@@ -4660,6 +4707,19 @@ void ChannelUndo(int idx)
   UpdateChannelStrip(idx);
 }
 
+// Silences one track without touching anything else it owns: the loop keeps
+// running in the callback, the fader keeps its decibels, the take keeps its
+// place on the grid. On the unit this does not exist - a track goes silent by
+// pulling its fader down, which also throws the level away when it comes back.
+void ChannelMute(int idx)
+{
+  const int n = g_mixer.count.load(std::memory_order_acquire);
+  if (idx < 0 || idx >= n) return;
+  MixerChannel& ch = g_mixer.ch[idx];
+  ch.mute.store(ch.mute.load(std::memory_order_relaxed) ? 0 : 1, std::memory_order_relaxed);
+  UpdateChannelStrip(idx);
+}
+
 // ------------------------------------------------- the round track button
 // The unit puts one round [play/record] button and one fader on every track and
 // does everything else with the global buttons, so the strip does the same.
@@ -4953,10 +5013,73 @@ LRESULT CALLBACK UndoButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
   }
 }
 
+LRESULT CALLBACK MuteButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+  const int idx = GetDlgCtrlID(h) - IDC_CH_MUTE_BASE;
+  const bool valid = idx >= 0 && idx < kMaxMixerChannels;
+  switch (m) {
+    case WM_ERASEBKGND:
+      return 1;                       // WM_PAINT covers the whole area
+    case WM_LBUTTONDOWN: {
+      if (!valid) return 0;
+      SetCapture(h);
+      ChannelMute(idx);
+      InvalidateRect(h, nullptr, FALSE);
+      return 0;
+    }
+    case WM_LBUTTONUP:
+      if (GetCapture() == h) ReleaseCapture();
+      InvalidateRect(h, nullptr, FALSE);
+      return 0;
+    case WM_PAINT: {
+      PAINTSTRUCT ps{};
+      HDC win = BeginPaint(h, &ps);
+      Offscreen buf(h, win);
+      HDC dc = buf.dc();
+      RECT rc{};
+      GetClientRect(h, &rc);
+      FillRect(dc, &rc, RBrush(SurfaceBehind(h)));
+
+      const int muted = valid ? g_mixer.ch[idx].muteShown : 0;
+      const int inset = 1;
+      RECT body{inset, inset, rc.right - inset, rc.bottom - inset};
+      // A track that is silent is the kit's armed look, the one the metronome and
+      // the group-start keys already wear: the button stays down while it is on.
+      rn::Rgb face = muted ? rn::control_selected(g_pal) : rn::control_default(g_pal);
+      if (GetCapture() == h) face = rn::Pressed(face);
+      const rn::Edges edge = rn::ButtonBevel(face);
+      HGDIOBJ oldBrush = SelectObject(dc, RBrush(face));
+      HGDIOBJ oldPen = SelectObject(dc, RPen(edge.bottom, 1));
+      RoundRect(dc, body.left, body.top, body.right, body.bottom, 6, 6);
+      SelectObject(dc, RPen(edge.top, 1));
+      SelectObject(dc, GetStockObject(NULL_BRUSH));
+      RoundRect(dc, body.left + 1, body.top + 1, body.right, body.bottom, 6, 6);
+
+      const rn::Rgb ink = muted ? rn::text_on_accent(g_pal) : rn::text_on_control(g_pal);
+      HGDIOBJ oldFont = SelectObject(dc, ControlFont(h));
+      const int prevBk = SetBkMode(dc, TRANSPARENT);
+      SetTextColor(dc, Cr(ink));
+      DrawTextA(dc, "M", -1, &rc, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+      SetBkMode(dc, prevBk);
+
+      SelectObject(dc, oldFont);
+      SelectObject(dc, oldBrush);
+      SelectObject(dc, oldPen);
+      buf.Present();
+      EndPaint(h, &ps);
+      return 0;
+    }
+    case WM_GETDLGCODE:
+      return DLGC_BUTTON;
+    default:
+      return DefWindowProcA(h, m, w, l);
+  }
+}
+
 // Resolves a key into the channel it belongs to and the action it stands for.
 bool TrackKeyFor(WPARAM key, int& idx, int& action)
 {
-  for (int r = 0; r < 3; ++r)
+  for (int r = 0; r < 4; ++r)
     for (int c = 0; c < kMaxMixerChannels; ++c)
       if (key == static_cast<WPARAM>(kTrackKeys[r][c])) {
         idx = c;
@@ -4966,7 +5089,7 @@ bool TrackKeyFor(WPARAM key, int& idx, int& action)
   return false;
 }
 
-// The keys of the mixer: one column of three per track, all eight already on
+// The keys of the mixer: one column of four per track, all eight already on
 // the desk. A key held down is one press: the unit's buttons do not run through
 // the modes on their own either.
 bool HandleTrackKey(WPARAM key, LPARAM lparam)
@@ -4979,6 +5102,7 @@ bool HandleTrackKey(WPARAM key, LPARAM lparam)
     case kKeyCycle: ChannelCycle(idx); break;
     case kKeyStop:  ChannelStop(idx);  break;
     case kKeyUndo:  ChannelUndo(idx);  break;
+    case kKeyMute:  ChannelMute(idx);  break;
   }
   return true;
 }
@@ -5453,6 +5577,7 @@ void ResetMixer()
     ch.led = 0;
     ch.blink = 0;
     ch.undoReady = 0;
+    ch.muteShown = 0;
 
     // With the stream stopped no callback can see the buffers, so the live one
     // and every history snapshot can be released together.
@@ -6588,6 +6713,7 @@ const char* KeyNameFor(BYTE vk)
   static char name[8];
   if (vk >= 'A' && vk <= 'Z') { name[0] = static_cast<char>(vk - 'A' + 'a'); name[1] = 0; }
   else if (vk >= '0' && vk <= '9') { name[0] = static_cast<char>(vk); name[1] = 0; }
+  else if (vk == VK_OEM_COMMA) { name[0] = ','; name[1] = 0; }
   else std::strcpy(name, "?");
   return name;
 }
@@ -6599,9 +6725,9 @@ const char* KeyNameFor(BYTE vk)
 // a track column is a slant, not a line.
 void PaintSplashKeys(HDC dc, int top)
 {
-  const char* const rowNames[3] = {"rotondo", "stop", "undo"};
+  const char* const rowNames[4] = {"rotondo", "stop", "undo", "muto"};
   // Row offsets in tenths of a key pitch.
-  const int rowShift[3] = {0, 5, 8};
+  const int rowShift[4] = {0, 5, 8, 13};
   const int pitch = kKeyCellW + kKeyGap;
 
   SetTextColor(dc, Cr(rn::text_secondary(g_pal)));
@@ -6622,7 +6748,7 @@ void PaintSplashKeys(HDC dc, int top)
   HGDIOBJ oldFont = SelectObject(dc, caps);
   HGDIOBJ oldBrush = SelectObject(dc, RBrush(face));
   HGDIOBJ oldPen = SelectObject(dc, RPen(edge.bottom, 1));
-  for (int r = 0; r < 3; ++r) {
+  for (int r = 0; r < 4; ++r) {
     const int ry = top + 34 + r * (kKeyCellH + kKeyRowGap);
     const int rx = kKeyGridX + (pitch * rowShift[r]) / 10;
     SetTextColor(dc, Cr(rn::text_secondary(g_pal)));
@@ -6645,7 +6771,7 @@ void PaintSplashKeys(HDC dc, int top)
   SelectObject(dc, oldFont);
 
   SetTextColor(dc, Cr(rn::text_secondary(g_pal)));
-  RECT plus{ kSplashTextL, top + 34 + 3 * (kKeyCellH + kKeyRowGap),
+  RECT plus{ kSplashTextL, top + 34 + 4 * (kKeyCellH + kKeyRowGap),
              kSplashTextL + kSplashTextW, top + kSplashKeysHeight };
   DrawTextA(dc, "Otto piste, tutte gia' pronte quando il programma si apre.",
             -1, &plus, DT_LEFT);
@@ -7172,6 +7298,11 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
   hc.lpfnWndProc   = &UndoButtonProc;
   hc.lpszClassName = kUndoClass;
   RegisterClassA(&hc);
+
+  WNDCLASSA uc = bc;
+  uc.lpfnWndProc   = &MuteButtonProc;
+  uc.lpszClassName = kMuteClass;
+  RegisterClassA(&uc);
 
   wc.lpfnWndProc   = &SplashProc;
   wc.lpszClassName = kSplashClass;

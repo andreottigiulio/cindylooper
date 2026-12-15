@@ -1121,11 +1121,13 @@ int main()
   Check(keysOk, "tasti: ogni pista ha la sua colonna, 1 q a fino a 8 i k");
   Check(!TrackKeyFor('P', kIdx, kAct) && !TrackKeyFor('9', kIdx, kAct),
         "tasti: fuori dalla griglia la chiave non e' della mixer");
-  bool zFree = true;
-  const BYTE kRowZ[8] = {'Z', 'X', 'C', 'V', 'B', 'N', 'M', VK_OEM_COMMA};
+  // The fourth row of the column is the mute of that track, comma key included:
+  // its virtual code is not its character, so the table is checked against both.
+  const BYTE kRowMute[8] = {'Z', 'X', 'C', 'V', 'B', 'N', 'M', VK_OEM_COMMA};
+  bool muteKeysOk = true;
   for (int c = 0; c < 8; ++c)
-    if (TrackKeyFor(kRowZ[c], kIdx, kAct)) zFree = false;
-  Check(zFree, "tasti: la fila Z non e' piu' di nessuno, il ripristino non c'e'");
+    if (!TrackKeyFor(kRowMute[c], kIdx, kAct) || kIdx != c || kAct != kKeyMute) muteKeysOk = false;
+  Check(muteKeysOk, "tasti: la fila Z zittisce ogni pista, dalla sua colonna fino a ,");
 
   ChannelStop(0);
   ChannelClear(0);
@@ -1150,8 +1152,14 @@ int main()
   Check(HandleTrackKey('A', 0) && TakeOf(0) == takesDone - 1,
         "tasti: A fa Undo sulla pista 1");
   const int afterUndo = TakeOf(0);
-  Check(!HandleTrackKey('Z', 0) && TakeOf(0) == afterUndo,
-        "tasti: Z non e' una chiave della mixer e non rimette il take");
+  const int modeAfterUndo = ModeOf(0);
+  Check(HandleTrackKey('Z', 0) && TakeOf(0) == afterUndo && ModeOf(0) == modeAfterUndo &&
+            g_mixer.ch[0].mute.load(),
+        "tasti: Z zittisce la pista 1 senza toccarle ne' take ne' modo");
+  Check(!HandleTrackKey('Z', 0x40000000) && g_mixer.ch[0].mute.load(),
+        "tasti: Z tenuta giu' non la rimette a sentire");
+  HandleTrackKey('Z', 0);
+  Check(!g_mixer.ch[0].mute.load(), "tasti: ripremuta, la pista torna a uscire");
 
   // La macchina ha le sue otto piste gia' all'avvio: non c'e' un canale da
   // aggiungere, ne' da tastiera ne' con un pulsante.
@@ -2052,6 +2060,61 @@ int main()
     Check(NonZero(1, 0, grid2) == 100u,
           "Azione Rec REC->PLAY: del suono dopo il confine non ne entra, per scelta");
     g_recAction.store(kRecActionOverdub);
+  }
+
+  // ------------------ 52: il muto zittisce l'uscita, non il giro
+  // "le pressioni del tasto mute (da aggiungere per ogni canale ai tasti
+  // zxcvbnm,)" will have to be replayed by the sequencer, so the state it
+  // touches has to be exactly one thing: the output. The loop, its phase, the
+  // decibels of the fader and the take history stay where they are.
+  {
+    ResetSession();
+    Record(0, MF(), 0.3f);
+    Record(1, MF(), 0.2f);
+    Check(IsPlay(0) && IsPlay(1), "muto: le due piste girano");
+    const std::vector<float> udibile = Tap(64);
+    Check(std::fabs(udibile[10] - 0.5f) < 1e-4f, "muto: senza muto escono entrambe");
+
+    const float gain0 = g_mixer.ch[0].gain.load();
+    ChannelMute(0);
+    Check(g_mixer.ch[0].mute.load() == 1 && IsPlay(0), "muto: la pista resta in play");
+    const std::vector<float> muta = Tap(64);
+    Check(std::fabs(muta[10] - 0.2f) < 1e-4f,
+          "muto: l'altra pista continua a uscire, e da sola");
+    // The phrase keeps running behind the silence: that is what makes a mute
+    // come back in phase, and what a STOP would destroy.
+    Check(g_mixer.ch[0].playPos.load() >= 64u, "muto: la testa del giro avanza lo stesso");
+    Check(NonZero(0, 0, MF()) == MF(), "muto: il buffer della pista muta e' sempre pieno");
+    Check(g_mixer.ch[0].gain.load() == gain0,
+          "muto: i decibels della sua levetta restano scritti dove erano");
+
+    ChannelMute(0);
+    const std::vector<float> rientrata = Tap(64);
+    Check(g_mixer.ch[0].mute.load() == 0, "muto: ripremuto, la pista e' di nuovo accesa");
+    Check(std::fabs(rientrata[10] - 0.5f) < 1e-4f, "muto: rientra col suo suono, non da capo");
+
+    // Recording through a mute: the take still goes in, only the room does not
+    // hear it. A mute that swallowed the input would be a stop with a new name.
+    ChannelMute(0);
+    ChannelClear(1);
+    const unsigned before = NonZero(0, 0, g_loopFrames.load());
+    ChannelOverdub(0);
+    LetTakeStart(0);
+    for (unsigned i = 0; i < 100u && IsDub(0); ++i) Block(0.9f);
+    Check(NonZero(0, 0, g_loopFrames.load()) == before,
+          "muto: cio' che entra mentre la pista e' muta non le cancella niente");
+    ChannelOverdub(0);
+    Check(TakeOf(0) > 1, "muto: la sovraincisione muta e' comunque un take");
+
+    // Undo and stop keep working on a silent track: the mute is not a lock.
+    const int depth = UndoDepth(0);
+    Check(depth > 0, "muto: la pista ha una storia da scalare");
+    ChannelUndo(0);
+    Check(UndoDepth(0) == depth - 1, "muto: l'undo di una pista muta scala il take");
+    ChannelStop(0);
+    Check(ModeOf(0) == static_cast<int>(LooperMode::STOPPED), "muto: una pista muta si arresta");
+    ChannelMute(0);
+    Check(g_mixer.ch[0].mute.load() == 0, "muto: la pista si riascolta anche da fermata");
   }
 
   std::printf("\n");

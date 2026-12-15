@@ -297,12 +297,12 @@ for ($i = 0; $i -lt 8; $i++) {
 }
 
 # ---------------------------------------------------------------- la striscia
-# The unit has two buttons and one fader per track; this mixer adds the undo of
-# that track, so the set of controls on a strip is fixed and nothing else may
-# appear on it. The id 3070 is listed too: the redo button was dropped, a strip
-# must not grow one back.
+# The unit has two buttons and one fader per track; this mixer adds the undo and
+# the mute of that track, so the set of controls on a strip is fixed and nothing
+# else may appear on it. The id 3080 is listed: a free slot after the mute, where
+# a stray control (a redo, say) must not grow back.
 $extra = @()
-foreach ($id in @(3070,3100,3300,3400,3500,3800,3900,4000,4100)) {
+foreach ($id in @(3080,3100,3300,3400,3500,3800,3900,4000,4100)) {
   if ([W2]::GetDlgItem($h, $id) -ne [IntPtr]::Zero) { $extra += $id }
 }
 Check "nessun altro controllo per canale" ($extra.Count -eq 0) ("rimasti: " + ($extra -join ','))
@@ -310,17 +310,23 @@ for ($i = 0; $i -lt 8; $i++) {
   $b = [W2]::GetDlgItem($h, 3000 + $i)
   $s = [W2]::GetDlgItem($h, 3050 + $i)
   $u = [W2]::GetDlgItem($h, 3060 + $i)
+  $m = [W2]::GetDlgItem($h, 3070 + $i)
   Check ("tasto rotondo ch" + ($i + 1)) ([W2]::Cls($b) -eq 'CindyLooperTrackBtn') ("classe='" + [W2]::Cls($b) + "'")
   Check ("tasto stop ch" + ($i + 1)) ([W2]::Cls($s) -eq 'CindyLooperStopBtn') ("classe='" + [W2]::Cls($s) + "'")
   Check ("tasto undo ch" + ($i + 1)) ([W2]::Cls($u) -eq 'CindyLooperUndoBtn') ("classe='" + [W2]::Cls($u) + "'")
+  Check ("tasto muto ch" + ($i + 1)) ([W2]::Cls($m) -eq 'CindyLooperMuteBtn') ("classe='" + [W2]::Cls($m) + "'")
   $sx = [W2]::CenterX($h, 3050 + $i); $ux = [W2]::CenterX($h, 3060 + $i)
+  $mx = [W2]::CenterX($h, 3070 + $i)
   $fx = [W2]::CenterX($h, 3200 + $i)
   $uy = [W2]::CenterY($h, 3060 + $i); $fy = [W2]::CenterY($h, 3200 + $i)
-  # L'ordine chiesto: rotondo, stop, undo, poi lo slider del volume.
+  $my = [W2]::CenterY($h, 3070 + $i)
+  # L'ordine chiesto: rotondo, stop, undo, muto, poi lo slider del volume.
   Check ("undo dopo lo stop ch" + ($i + 1)) ($ux -gt $sx) ("x=" + $ux + " contro " + $sx)
-  Check ("slider dopo undo ch" + ($i + 1)) ($fx -gt $ux) ("x=" + $fx + " contro " + $ux)
+  Check ("muto dopo undo ch" + ($i + 1)) ($mx -gt $ux) ("x=" + $mx + " contro " + $ux)
+  Check ("slider dopo muto ch" + ($i + 1)) ($fx -gt $mx) ("x=" + $fx + " contro " + $mx)
   # Il tasto sta sull'asse dello slider, non sopra o sotto la striscia.
   Check ("undo centrato sullo slider ch" + ($i + 1)) ([Math]::Abs($uy - $fy) -le 2) ("y=" + $uy + " contro " + $fy)
+  Check ("muto centrato sullo slider ch" + ($i + 1)) ([Math]::Abs($my - $fy) -le 2) ("y=" + $my + " contro " + $fy)
   $rd = [W2]::Txt([W2]::GetDlgItem($h, 4200 + $i))
   Check ("readout ch" + ($i + 1)) ($rd -eq 'Traccia vuota') ("'" + $rd + "'")
 }
@@ -343,6 +349,37 @@ $px = $shot.GetPixel([W2]::CenterX($h, 3000), [W2]::CenterY($h, 3000) - 12)
 Check "LED spento sulla traccia vuota" ([Math]::Abs($px.R - 100) -le 4 -and
   [Math]::Abs($px.G - 100) -le 4 -and [Math]::Abs($px.B - 100) -le 4) ("rgb=" + $px.R + "," + $px.G + "," + $px.B)
 $shot.Dispose()
+
+# ------------------------------------------------------- il muto, premuto davvero
+# The mute has to answer to the key of the fourth row, not only to the mouse, and
+# it has to say what it did in the language of the kit: a control at rest carries
+# button_back (#5B5B5B of the default suit = 91), an armed one carries
+# selected_button_back (#DA602D). The same suit assumption the two checks above
+# make with 66 and 100.
+$shotRest = [W2]::Grab($h)
+$pxMuteRest = $shotRest.GetPixel([W2]::CenterX($h, 3070) - 8, [W2]::CenterY($h, 3070))
+$shotRest.Dispose()
+Check "muto a riposo ha la faccia di un controllo" ([Math]::Abs($pxMuteRest.R - 91) -le 4 -and
+  [Math]::Abs($pxMuteRest.G - 91) -le 4 -and [Math]::Abs($pxMuteRest.B - 91) -le 4)
+  ("rgb=" + $pxMuteRest.R + "," + $pxMuteRest.G + "," + $pxMuteRest.B)
+
+[W2]::SetForegroundWindow($h) | Out-Null
+Start-Sleep -Milliseconds 300
+[W2]::Key($h, 0x5A, 0); Start-Sleep -Milliseconds 500        # 'Z'
+$rdZ = [W2]::Txt([W2]::GetDlgItem($h, 4200))
+Check "Z zittisce la pista 1" ($rdZ -like '*in muto*') ("readout='" + $rdZ + "'")
+$shotArm = [W2]::Grab($h)
+$pxMuteArm = $shotArm.GetPixel([W2]::CenterX($h, 3070) - 8, [W2]::CenterY($h, 3070))
+$shotArm.Dispose()
+Check "il tasto armato prende l'accento" ([Math]::Abs($pxMuteArm.R - 218) -le 6 -and
+  [Math]::Abs($pxMuteArm.G - 96) -le 6 -and [Math]::Abs($pxMuteArm.B - 45) -le 6) ("rgb=" + $pxMuteArm.R + "," + $pxMuteArm.G + "," + $pxMuteArm.B)
+# Held down, the key must not chatter: auto-repeat is the message queue, not a
+# person asking for the track back.
+[W2]::Key($h, 0x5A, 1); Start-Sleep -Milliseconds 500
+Check "Z tenuta giu' non la rimette a sentire" ([W2]::Txt([W2]::GetDlgItem($h, 4200)) -like '*in muto*')
+[W2]::Key($h, 0x5A, 0); Start-Sleep -Milliseconds 500
+Check "ripremuta, la scritta torna pulita" ([W2]::Txt([W2]::GetDlgItem($h, 4200)) -eq 'Traccia vuota')
+  ("readout='" + [W2]::Txt([W2]::GetDlgItem($h, 4200)) + "'")
 
 # Il selettore globale non c'e' piu': l'Undo vive sul pulsante di ogni striscia,
 # quindi sotto le piste non resta niente da armare.
