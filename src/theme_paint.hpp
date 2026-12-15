@@ -213,6 +213,61 @@ rn::Rgb TextOf(int role)
   return rn::text_primary(g_pal);
 }
 
+// Paints a control off-screen and shows it with a single blit. GDI writes reach
+// the window as they happen, so a control built from a fill plus dozens of
+// stripes is seen while it is being built, which is what reads as flicker on the
+// strips. This is how the reference tracker presents its frame too, and it costs
+// one bitmap per paint instead of one per primitive.
+class Offscreen {
+ public:
+  Offscreen(HWND h, HDC target) : target_(target)
+  {
+    RECT rc{};
+    GetClientRect(h, &rc);
+    w_ = rc.right - rc.left;
+    h_ = rc.bottom - rc.top;
+    if (w_ <= 0 || h_ <= 0) return;
+    mem_ = CreateCompatibleDC(target);
+    if (!mem_) return;
+    bmp_ = CreateCompatibleBitmap(target, w_, h_);
+    if (!bmp_) { DeleteDC(mem_); mem_ = nullptr; return; }
+    old_ = SelectObject(mem_, bmp_);
+    // A fresh bitmap holds nothing, and a control may paint only part of its
+    // area (a group box paints its frame), so the surface it sits on goes down
+    // first.
+    const RECT full{0, 0, w_, h_};
+    FillRect(mem_, &full, RBrush(SurfaceBehind(h)));
+  }
+
+  // The DC to draw on: the memory one, or the window itself if no bitmap could
+  // be made, so a paint always happens.
+  HDC dc() const { return mem_ ? mem_ : target_; }
+
+  void Present() const
+  {
+    if (mem_) BitBlt(target_, 0, 0, w_, h_, mem_, 0, 0, SRCCOPY);
+  }
+
+  ~Offscreen()
+  {
+    if (!mem_) return;
+    if (old_) SelectObject(mem_, old_);
+    DeleteDC(mem_);
+    if (bmp_) DeleteObject(bmp_);
+  }
+
+  Offscreen(const Offscreen&) = delete;
+  Offscreen& operator=(const Offscreen&) = delete;
+
+ private:
+  HDC target_ = nullptr;
+  HDC mem_ = nullptr;
+  HBITMAP bmp_ = nullptr;
+  HGDIOBJ old_ = nullptr;
+  int w_ = 0;
+  int h_ = 0;
+};
+
 // The relief of the kit: a flat fill with one pixel lighter on top and left,
 // darker on bottom and right. No gradient, no shadow, no bitmap.
 void FillBevel(HDC dc, const RECT& rc, rn::Rgb back, const rn::Edges& edge)
@@ -537,8 +592,10 @@ LRESULT CALLBACK ThemeButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
   TouchThemeState(h, m);
   if (m == WM_PAINT) {
     PAINTSTRUCT ps{};
-    HDC dc = BeginPaint(h, &ps);
-    PaintThemeButton(h, dc);
+    HDC win = BeginPaint(h, &ps);
+    Offscreen buf(h, win);
+    PaintThemeButton(h, buf.dc());
+    buf.Present();
     EndPaint(h, &ps);
     return 0;
   }
@@ -583,8 +640,10 @@ LRESULT CALLBACK ThemeComboProc(HWND h, UINT m, WPARAM w, LPARAM l)
   TouchThemeState(h, m);
   if (m == WM_PAINT) {
     PAINTSTRUCT ps{};
-    HDC dc = BeginPaint(h, &ps);
-    PaintThemeCombo(h, dc);
+    HDC win = BeginPaint(h, &ps);
+    Offscreen buf(h, win);
+    PaintThemeCombo(h, buf.dc());
+    buf.Present();
     EndPaint(h, &ps);
     return 0;
   }
@@ -692,7 +751,9 @@ LRESULT CALLBACK ThemeTrackProc(HWND h, UINT m, WPARAM w, LPARAM l)
     const LRESULT r = CallWindowProcA(g_trkPrev, h, m, w, l);
     HDC dc = GetDC(h);
     if (dc) {
-      PaintThemeTrack(h, dc);
+      Offscreen buf(h, dc);
+      PaintThemeTrack(h, buf.dc());
+      buf.Present();
       ReleaseDC(h, dc);
     }
     return r;

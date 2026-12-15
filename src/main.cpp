@@ -3620,7 +3620,9 @@ LRESULT CALLBACK MeterProc(HWND h, UINT m, WPARAM w, LPARAM l)
       return 1;                        // WM_PAINT covers the whole area
     case WM_PAINT: {
       PAINTSTRUCT ps{};
-      HDC dc = BeginPaint(h, &ps);
+      HDC win = BeginPaint(h, &ps);
+      Offscreen buf(h, win);
+      HDC dc = buf.dc();
       RECT rc{};
       GetClientRect(h, &rc);
 
@@ -3633,6 +3635,7 @@ LRESULT CALLBACK MeterProc(HWND h, UINT m, WPARAM w, LPARAM l)
         hold  = LevelFraction(g_meterHold[slot]);
       }
       PaintMeter(dc, h, rc, level, hold);
+      buf.Present();
       EndPaint(h, &ps);
       return 0;
     }
@@ -3710,7 +3713,9 @@ LRESULT CALLBACK FaderScaleProc(HWND h, UINT m, WPARAM w, LPARAM l)
       return 1;                        // WM_PAINT covers the whole area
     case WM_PAINT: {
       PAINTSTRUCT ps{};
-      HDC dc = BeginPaint(h, &ps);
+      HDC win = BeginPaint(h, &ps);
+      Offscreen buf(h, win);
+      HDC dc = buf.dc();
       RECT rc{};
       GetClientRect(h, &rc);
       const int idx = GetDlgCtrlID(h) - IDC_CH_SCALE_BASE;
@@ -3726,6 +3731,7 @@ LRESULT CALLBACK FaderScaleProc(HWND h, UINT m, WPARAM w, LPARAM l)
       } else {
         FillRect(dc, &rc, RBrush(SurfaceBehind(h)));
       }
+      buf.Present();
       EndPaint(h, &ps);
       return 0;
     }
@@ -4681,7 +4687,9 @@ LRESULT CALLBACK TrackButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
       return 0;
     case WM_PAINT: {
       PAINTSTRUCT ps{};
-      HDC dc = BeginPaint(h, &ps);
+      HDC win = BeginPaint(h, &ps);
+      Offscreen buf(h, win);
+      HDC dc = buf.dc();
       RECT rc{};
       GetClientRect(h, &rc);
       FillRect(dc, &rc, RBrush(SurfaceBehind(h)));
@@ -4723,6 +4731,7 @@ LRESULT CALLBACK TrackButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
 
       SelectObject(dc, oldBrush);
       SelectObject(dc, oldPen);
+      buf.Present();
       EndPaint(h, &ps);
       return 0;
     }
@@ -4764,7 +4773,9 @@ LRESULT CALLBACK StopButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
       return 0;
     case WM_PAINT: {
       PAINTSTRUCT ps{};
-      HDC dc = BeginPaint(h, &ps);
+      HDC win = BeginPaint(h, &ps);
+      Offscreen buf(h, win);
+      HDC dc = buf.dc();
       RECT rc{};
       GetClientRect(h, &rc);
       FillRect(dc, &rc, RBrush(SurfaceBehind(h)));
@@ -4791,6 +4802,7 @@ LRESULT CALLBACK StopButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
 
       SelectObject(dc, oldBrush);
       SelectObject(dc, oldPen);
+      buf.Present();
       EndPaint(h, &ps);
       return 0;
     }
@@ -4851,7 +4863,9 @@ LRESULT CALLBACK UndoButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
       return 0;
     case WM_PAINT: {
       PAINTSTRUCT ps{};
-      HDC dc = BeginPaint(h, &ps);
+      HDC win = BeginPaint(h, &ps);
+      Offscreen buf(h, win);
+      HDC dc = buf.dc();
       RECT rc{};
       GetClientRect(h, &rc);
       FillRect(dc, &rc, RBrush(SurfaceBehind(h)));
@@ -4877,6 +4891,7 @@ LRESULT CALLBACK UndoButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
 
       SelectObject(dc, oldBrush);
       SelectObject(dc, oldPen);
+      buf.Present();
       EndPaint(h, &ps);
       return 0;
     }
@@ -7117,6 +7132,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
   AdjustWindowRect(&rc, style, FALSE);
   char title[64];
   std::snprintf(title, sizeof(title), "%s %s", kAppTitle, kAppVersion);
+  // WS_EX_COMPOSITED is the wrong lever here and was tried: with it the child
+  // controls stop painting at all (the strips go blank grey), see the note in
+  // handoff.md. Flicker is killed by painting each window off-screen instead.
   g_main = CreateWindowExA(0, kAppClass, title, style,
                            CW_USEDEFAULT, CW_USEDEFAULT,
                            rc.right - rc.left, rc.bottom - rc.top,

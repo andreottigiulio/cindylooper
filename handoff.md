@@ -27,6 +27,10 @@ annotato `v0.4.1` su `f9cc3ac` (codice `4d87150` + versione e documenti
 `08558c9ccbdbb3c41ac3446123dc9d7bc77b9598b1ea5b41b00de2bcdc8daf5f` (uguale al
 `digest` di GitHub e alla copia riscaricata, `cmp` identico byte a byte), release id
 `479895321`, `releases/latest` risponde `v0.4.1`.
+**Sull'albero, non ancora rilasciato, c'e' il giro "le strisce si dipingono fuori
+schermo"** (`th::Offscreen`, nove punti di pittura): exe ricostruita a 3108 KB, 454
++ 199 + 55 + 8 verdi, e la prova di `WS_EX_COMPOSITED` fallita documentata per non
+rifarla. Lui deve ancora guardarla a schermo.
 Base precedente rilasciata: **`v0.4.0`** (codice `365abba`+`90c5b78`, versione e
 documenti `23a4e56`, registro della pubblicazione `e929feb`, zip
 `work/dist/cindylooper-0.4.0-win64.zip` **1336851 byte = 1306 KB**, md5
@@ -75,6 +79,68 @@ comandi, `STOP` tenuto 2 s,
 tastiera `1qaz`..`8ik,`), `v0.3.3` (pannello `Tempo
 sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
 (tempo/beat/misure RC-505, guida al primo avvio).
+
+## Fatto in questo giro (un rilasciato: le strisce si dipingono fuori schermo)
+
+La domanda sua, dopo la 0.4.1: *"ma secondo te renoise usa directx per la grafica?
+perche' al contrario del qui presente cindylooper non trovo sfarfallii
+nell'interfaccia"*. Verificato sul suo eseguibile, non ipotizzato
+(`work/tools/mingw64/bin/objdump.exe -p "C:\Program Files\Renoise 3.3.2/Renoise.exe"`):
+
+```
+DDRAW.dll  -> DirectDrawCreateEx            (una sola funzione)
+DSOUND.dll DINPUT8.dll                      (audio e gamepad)
+GDI32.dll  -> CreateCompatibleDC, CreateCompatibleBitmap, BitBlt, StretchBlt,
+              SetStretchBltMode, CreateFontW, EnumFontFamiliesExW
+USER32.dll                                  (nessuna COMCTL32, nessuna GDIPLUS)
+```
+
+**Non c'e' `D3D9`, non c'e' `DXGI`, non c'e' `OPENGL32`**: Renoise non disegna
+l'interfaccia con la GPU. DirectDraw serve come *blitter* verso una superficie dove
+il frame viene composto, e i caratteri sono impressi da GDI in DC fuori schermo.
+Quindi lo sfarfallio del cindylooper **non era una questione GDI contro DirectX**:
+era che qui ogni primitiva scritta su `HDC` della finestra arriva al video nell'
+istante in cui viene disegnata, e una striscia e' fatta di un riempimento piu'
+centinaia di righe da 2 px.
+
+**Prima prova, fallita e documentata perche' non si rifaccia: `WS_EX_COMPOSITED`**
+sulla finestra principale. Lui ha guardato lo schermo e ha detto *"no infatti cosi'
+non va bene i controlli sono tutti spariti"* — ed era vero anche a schermo, non solo
+nelle prove: con quello stile le figlie smettono di dipingere (strisce grigie vuote).
+Le prove pixel ci sono cascate dentro come doveva essere: pannello **197 OK / 2
+FAIL**, palloncini **28 OK / 17 FAIL**, testo centrato **0 OK / 8 FAIL** (leggeva
+`rgb=70,70,70` ovunque, `righe -1--1`). Lo stile e' stato tolto; il perche' sta nel
+commento a `:7135`.
+
+**Cambiamento (seconda strada, quella fedele):** in `src/theme_paint.hpp` la classe
+`th::Offscreen` (**:221**): `CreateCompatibleDC` + `CreateCompatibleBitmap` del
+client, riempita subito con `SurfaceBehind(h)` perche' un bitmap nuovo non ha
+contenuto e un gruppo dipinge solo la cornice, e `Present()` che fa **un solo
+`BitBlt`**. `dc()` ricade sull'HDC della finestra se il bitmap non si crea, quindi
+un dipinto salta solo perche' non c'era memoria. I nove punti che prima scrivevano
+diretto sul video ora passano di li': `ThemeButtonProc` `:596`, `ThemeComboProc`
+`:644`, `ThemeTrackProc` `:754` (che continua a far passare `WM_PAINT` al nativo
+prima, vedi la nota sulle geometrie della levetta), e in `src/main.cpp`
+`MeterProc` **:3624**, `FaderScaleProc` **:3717**, `TrackButtonProc` **:4691**,
+`StopButtonProc` **:4777**, `UndoButtonProc` **:4867**. `PaintSplash` e' rimasta
+diretta: la guida si dipinge una volta e non si muove.
+
+**Non toccato, e va detto:** i tre `InvalidateRect(..., TRUE)` di `:2633`, `:3889` e
+`:3890` restano cosi' **perche' sono giusti** — `InvalidateFreed` deve ridare ai
+pixel del posto liberato il fondo del padre, e le due etichette sono `STATIC` che
+dipingono solo il testo e hanno bisogno della cancellazione. Non e' sfarfallio
+loro: e' il cancellare-e-ridipingere che per una casella di testo e' l'unico modo.
+
+**Test.** Ricostruita l'exe (**3108 KB**, +8 KB dal doppio buffer) e rieseguita tutta
+la batteria: **454 controlli senza interfaccia / 0 falliti**, pannello **199 OK / 0
+FAIL / 0 SKIP**, palloncini **55 OK / 0 FAIL**, testo centrato **8 OK**, `strip-fill`
+OK, `options-alive` `title: CindyLooper 0.4.1` e viva. I 27 controlli che lo stile
+aveva accecato vedono di nuovo i pixel: `LED spento` e `il tasto si vede premuto`
+sono tornati verdi coi loro valori di prima (`rgb=100,100,100` e `91,91,91` contro
+`218,96,45`), e `readout-centre` rilegge `righe 5-14`.
+**Il verdetto che manca e' il suo occhio**: lo sfarfallio non e' misurabile da qui
+senza un driver ASIO che muova i meter, quindi la prova e' lanciare `bin\cindylooper.exe`
+e muovere una levetta con una pista che suona.
 
 ## Fatto in questo giro (0.4.1, rilasciato: il confine del giro e' una porta)
 
@@ -1295,6 +1361,13 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 
 ## Semantica da non rompere
 
+- **Si dipinge fuori schermo, e lo stile composito non deve tornare.** Le nove
+  finestre dipinte a mano passano da `th::Offscreen` (`src/theme_paint.hpp:221`) e
+  presentano il client con un solo `BitBlt`; `dc()` ricade sull'HDC della finestra se
+  il bitmap non si crea. **`WS_EX_COMPOSITED` sulla principale e' stato provato ed e'
+  sbagliato**: a schermo le figlie smettono di dipingere (strisce grigie vuote) e le
+  prove pixel diventano cieche per lo stesso motivo. Se un domani serve di nuovo il
+  compositor, la strada e' catturare dal video reale, non accecare `PrintWindow`.
 - **Il confine del giro e' una porta, governata da `Azione Rec`.** Una pista in REC
   che arriva a `limit` (griglia o `Measure` che sia) passa a OVERDUB con
   `kRecActionOverdub` — il valore di fabbrica dell'unita', p.15 e p.30 — e a PLAY
@@ -1487,6 +1560,13 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 
 ## Caveat onesti
 
+- **Lo sfarfallio non l'ha ancora guardato nessuno**: il doppio buffer toglie il
+  meccanismo (le primitive non arrivano piu' al video una per una), ma qui non c'e'
+  un driver ASIO che muova i meter, quindi nessuno ha visto la differenza a schermo.
+  Se dice che sfarfalla ancora, il prossimo indiziato non e' piu' il dipinto delle
+  strisce: sono le `STATIC` di etichetta e stato, che si cancellano e si ridipingono
+  per conto loro, e la cosa si risolve trasformandole in finestre dipinte (un modulo
+  a se'), non con un altro buffer.
 - **Il confine del giro non e' stato ascoltato**: i 454 controlli senza interfaccia
   girano su un clock sintetico, senza driver ASIO/WASAPI. Dicono che la presa passa a
   OVERDUB e che il buffer resta lungo la griglia della prima pista, non come suona un
