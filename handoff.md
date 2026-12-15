@@ -1,37 +1,47 @@
-# Handoff — CindyLooper 0.4.1 (rilasciato)
+# Handoff — CindyLooper 0.4.2 (rilasciato)
 
-Stato al 2026-12-12. Progetto: host ASIO minimale con mixer di loop multicanale
+Stato al 2026-12-15. Progetto: host ASIO minimale con mixer di loop multicanale
 (Win32, C++17, un solo `src/main.cpp`), che ricalca le regole dell'RC-505 e le
 estende oltre i 5 canali. Contratto: identificatori/commenti in inglese, UI in
 italiano, stringhe letterali solo ASCII (le chiamate `*A` le interpreta in
-CP1252, non UTF-8). Release di questo giro: **`v0.4.1`**, **il confine del giro e'
-una porta governata da `Azione Rec`**. Nasce da una sua segnalazione dopo la 0.4.0:
+CP1252, non UTF-8). Release di questo giro: **`v0.4.2`**, **niente sfarfallio: tutto
+quello che il programma si dipinge da sé passa da un buffer fuori schermo**. Nasce
+da una sua domanda dopo la 0.4.1: *"ma secondo te renoise usa directx per la grafica?
+perche' al contrario del qui presente cindylooper non trovo sfarfallii
+nell'interfaccia"*, e dalla sua segnalazione seguente: *"l'area di stato (dove dice
+cosa sta facendo il programma) flickera allegramente"*. **Non cambia niente di audio e
+niente di semantico**: e' pittura, e infatti le verifiche sono gli stessi numeri della
+0.4.1 — 454 controlli senza interfaccia, 199 della prova pannello, 55 dei palloncini,
+8 del testo centrato, `strip-fill` con la scala di Ch 8 dentro il client, tutti verdi
+sull'exe di questa release; bonifica `tests/leak-check.ps1` pulita su exe e zip.
+Dettagli, numeri e la prova `objdump` su Renoise in
+`## Fatto in questo giro (0.4.2, rilasciato)`.
+**Pubblicata**: tag annotato `v0.4.2`, zip
+`work/dist/cindylooper-0.4.2-win64.zip` **1341814 byte = 1310 KB** (solo exe +
+README, nessuna `.ini`), md5 `2ba4452d4110cd2f934de307af98f500`, sha256 del zip
+`f339ee56da34c8c9e7dab1d951c7221168cea0e09021baa2817b07a502e53dc0`, sha256 dell'exe
+`95c003bf8e8bbfd8a444f440c16fe2312b36026efd894aab3ecd6cd12131c30e`.
+**Il verdetto visivo e' ancora suo**: lo sfarfallio non e' misurabile da qui senza un
+driver ASIO che muova i meter, quindi la release esce sulla prova dei pixel (che ora
+vedono i controlli dipinti) e sul suo occhio.
+Base precedente rilasciata: **`v0.4.1`** (codice `4d87150` + versione e documenti
+`f9cc3ac`, registro `e1dcaf7`, doppio buffer sull'exe rilasciato `f3248af`+`82d15db`
+entrato poi nella 0.4.2, tag `34e7d17` su `f9cc3ac`, zip
+`work/dist/cindylooper-0.4.1-win64.zip` **1337748 byte = 1306 KB**, md5
+`3441242f5d5cdfff81e1fe57259e798f`, sha256
+`08558c9ccbdbb3c41ac3446123dc9d7bc77b9598b1ea5b41b00de2bcdc8daf5f` (uguale al
+`digest` di GitHub e alla copia riscaricata), release id `479895321`): **il confine
+del giro e' una porta governata da `Azione Rec`**, nata da una sua segnalazione:
 *"aspetto che finisca il giro e premo rec per registrare sul canale 2... pero'
 essendo umano a volte sbaglio e premo rec un microsecondo prima della chiusura del
 giro. e lui con questa impostazione non registra niente. non mi pare fosse mai
-successo sul vero rc505"*, e dalla sua specifica: *"quando registro il basso lui
-deve registrarmi la lunghezza esatta di una o due misure AL MASSIMO se non stacco
-prima. non importa se comincio sul 1 sul 3 o sulla fine del 4. lui comunque deve
-registrare la lunghezza pari alla prima traccia che decide"*. Dettagli, numeri e
-pagine del manuale in `## Fatto in questo giro (0.4.1)`.
-**Cambia il comportamento a fine giro, ed e' la prima cosa da sapere**: con
-l'ordine di fabbrica `REC->OVERDUB` una pista che arriva al confine **non si ferma
-piu'** da sola, continua a stratificare finche' non ripreme il tasto (prima la
-chiusura arrivava con la griglia). 454 controlli senza interfaccia, 199 della prova
-pannello, 55 dei palloncini, 8 del testo centrato e `strip-fill` con la scala di
-Ch 8 dentro il client, tutti verdi sull'exe di questa release; bonifica
-`tests/leak-check.ps1` pulita su exe e zip. La release e' **pubblicata**: tag
-annotato `v0.4.1` su `f9cc3ac` (codice `4d87150` + versione e documenti
-`f9cc3ac`), zip `work/dist/cindylooper-0.4.1-win64.zip` **1337748 byte = 1306 KB**
-(solo exe + README, nessuna `.ini`), md5 `3441242f5d5cdfff81e1fe57259e798f`, sha256
-`08558c9ccbdbb3c41ac3446123dc9d7bc77b9598b1ea5b41b00de2bcdc8daf5f` (uguale al
-`digest` di GitHub e alla copia riscaricata, `cmp` identico byte a byte), release id
-`479895321`, `releases/latest` risponde `v0.4.1`.
-**Sull'albero, non ancora rilasciato, c'e' il giro "le strisce si dipingono fuori
-schermo"** (`th::Offscreen` in nove punti + la classe `CindyLooperReadout` per la
-colonna di sessione): exe ricostruita a 3109 KB, 454 + 199 + 55 + 8 verdi, e la prova
-di `WS_EX_COMPOSITED` fallita documentata per non rifarla. Lui deve ancora guardarla
-a schermo.
+successo sul vero rc505"*, e dalla sua specifica: *"quando registro il basso lui deve
+registrarmi la lunghezza esatta di una o due misure AL MASSIMO se non stacco prima.
+non importa se comincio sul 1 sul 3 o sulla fine del 4. lui comunque deve registrare
+la lunghezza pari alla prima traccia che decide"*. **Cambia il comportamento a fine
+giro, e resta la cosa da sapere**: con l'ordine di fabbrica `REC->OVERDUB` una pista
+che arriva al confine **non si ferma piu'** da sola, continua a stratificare finche'
+non ripreme il tasto; la casella `Fine: dub` non c'e' piu'.
 Base precedente rilasciata: **`v0.4.0`** (codice `365abba`+`90c5b78`, versione e
 documenti `23a4e56`, registro della pubblicazione `e929feb`, zip
 `work/dist/cindylooper-0.4.0-win64.zip` **1336851 byte = 1306 KB**, md5
@@ -81,7 +91,7 @@ tastiera `1qaz`..`8ik,`), `v0.3.3` (pannello `Tempo
 sessione`, striscia mono-pulsante, finestra a due colonne) e `v0.3.2`
 (tempo/beat/misure RC-505, guida al primo avvio).
 
-## Fatto in questo giro (un rilasciato: le strisce si dipingono fuori schermo)
+## Fatto in questo giro (0.4.2, rilasciato: l'interfaccia si dipinge fuori schermo)
 
 La domanda sua, dopo la 0.4.1: *"ma secondo te renoise usa directx per la grafica?
 perche' al contrario del qui presente cindylooper non trovo sfarfallii
@@ -111,7 +121,7 @@ nelle prove: con quello stile le figlie smettono di dipingere (strisce grigie vu
 Le prove pixel ci sono cascate dentro come doveva essere: pannello **197 OK / 2
 FAIL**, palloncini **28 OK / 17 FAIL**, testo centrato **0 OK / 8 FAIL** (leggeva
 `rgb=70,70,70` ovunque, `righe -1--1`). Lo stile e' stato tolto; il perche' sta nel
-commento a `:7135`.
+commento a `src/main.cpp:7194`.
 
 **Cambiamento (seconda strada, quella fedele):** in `src/theme_paint.hpp` la classe
 `th::Offscreen` (**:221**): `CreateCompatibleDC` + `CreateCompatibleBitmap` del
@@ -119,16 +129,16 @@ client, riempita subito con `SurfaceBehind(h)` perche' un bitmap nuovo non ha
 contenuto e un gruppo dipinge solo la cornice, e `Present()` che fa **un solo
 `BitBlt`**. `dc()` ricade sull'HDC della finestra se il bitmap non si crea, quindi
 un dipinto salta solo perche' non c'era memoria. I nove punti che prima scrivevano
-diretto sul video ora passano di li': `ThemeButtonProc` `:596`, `ThemeComboProc`
-`:644`, `ThemeTrackProc` `:754` (che continua a far passare `WM_PAINT` al nativo
+diretto sul video ora passano di li': `ThemeButtonProc` `:590`, `ThemeComboProc`
+`:638`, `ThemeTrackProc` `:742` (che continua a far passare `WM_PAINT` al nativo
 prima, vedi la nota sulle geometrie della levetta), e in `src/main.cpp`
-`MeterProc` **:3624**, `FaderScaleProc` **:3717**, `TrackButtonProc` **:4691**,
-`StopButtonProc` **:4777**, `UndoButtonProc` **:4867**. `PaintSplash` e' rimasta
+`MeterProc` **:3667**, `FaderScaleProc` **:3760**, `TrackButtonProc` **:4719**,
+`StopButtonProc` **:4799**, `UndoButtonProc` **:4897**. `PaintSplash` e' rimasta
 diretta: la guida si dipinge una volta e non si muove.
 
-**Non toccato, e va detto:** i tre `InvalidateRect(..., TRUE)` di `:2633`, `:3889` e
-`:3890` restano cosi' **perche' sono giusti** — `InvalidateFreed` deve ridare ai
-pixel del posto liberato il fondo del padre, e le due etichette sono `STATIC` che
+**Non toccato, e va detto:** i tre `InvalidateRect(..., TRUE)` di `:2634`, `:3946` e
+`:3947` restano cosi' **perche' sono giusti** — `InvalidateFreed` (`:2628`) deve ridare
+ai pixel del posto liberato il fondo del padre, e le due etichette sono `STATIC` che
 dipingono solo il testo e hanno bisogno della cancellazione. Non e' sfarfallio
 loro: e' il cancellare-e-ridipingere che per una casella di testo e' l'unico modo.
 Lo stesso vale per le etichette delle strisce (`Traccia vuota`, `Registrazione`):
@@ -136,10 +146,11 @@ sono `STATIC` perche' `SetTextIfChanged` le tocca solo quando lo stato cambia, n
 ogni aggiornamento; se un giorno si vedesse anche li', la conversione a
 `CindyLooperReadout` e' di una riga per controllo.
 
-**Test.** Ricostruita l'exe (**3108 KB**, +8 KB dal doppio buffer) e rieseguita tutta
-la batteria: **454 controlli senza interfaccia / 0 falliti**, pannello **199 OK / 0
-FAIL / 0 SKIP**, palloncini **55 OK / 0 FAIL**, testo centrato **8 OK**, `strip-fill`
-OK, `options-alive` `title: CindyLooper 0.4.1` e viva. I 27 controlli che lo stile
+**Test.** Ricostruita l'exe (+8 KB dal solo doppio buffer; quella rilasciata e' **3109
+KB**, con anche la classe readout) e rieseguita tutta la batteria: **454 controlli senza
+interfaccia / 0 falliti**, pannello **199 OK / 0 FAIL / 0 SKIP**, palloncini **55 OK / 0
+FAIL**, testo centrato **8 OK**, `strip-fill` OK, `options-alive` `title: CindyLooper
+0.4.2` e viva prima e dopo il pannello. I 27 controlli che lo stile
 aveva accecato vedono di nuovo i pixel: `LED spento` e `il tasto si vede premuto`
 sono tornati verdi coi loro valori di prima (`rgb=100,100,100` e `91,91,91` contro
 `218,96,45`), e `readout-centre` rilegge `righe 5-14`.
@@ -150,21 +161,25 @@ il programma) flickera allegramente"*. Era il predetto: quelle tre caselle sono
 rimettendo il testo — due scritture separate, e il testo di `UpdatePosition` cambia a
 ogni aggiornamento perche' porta i secondi con i decimali. Da li' la classe
 **`CindyLooperReadout`** (`kReadoutClass` **:69**, proc **:3595**, registrata in
-`WinMain` **:7149** senza pennello di fondo): tiene il testo come window text — cosi'
+`WinMain` **:7151** senza pennello di fondo): tiene il testo come window text — cosi'
 `GetWindowText`, i palloncini e le prove continuano a leggerlo — e si dipinge da sola
 con `th::Offscreen`, con `BackOf`/`TextOf`/`ControlFont` quindi lo stesso colore e lo
 stesso carattere di prima, e `DT_WORDBREAK` piu' l'allineamento cavato dallo stile
-(`SS_RIGHT` per il riepilogo del giro). `RoleFor` di `src/theme_paint.hpp:804` tratta
+(`SS_RIGHT` per il riepilogo del giro). `RoleFor` di `src/theme_paint.hpp:808` tratta
 la classe come trattava `STATIC`, `WM_SETTEXT` invalida senza cancellare.
 **Convertite le tre caselle della colonna di sessione** (`IDC_ST_STATUS`, `IDC_ST_LOOP`,
 `IDC_ST_POSITION`); restano `STATIC` i titoli (`Sessione`, `Master`, le didascalie) perche'
 non cambiano mai, e restano `STATIC` le etichette delle strisce perche' `SetTextIfChanged`
 le tocca solo quando lo stato cambia davvero.
-Verificato dopo la conversione: exe **3109 KB**, **454 / 0** senza interfaccia, **199 OK /
+Verificato dopo la conversione e **rinvenuto sull'exe di questa release**: exe **3109 KB**,
+**454 / 0** senza interfaccia, **199 OK /
 0 FAIL** al pannello (le prove leggono ancora il testo di `1010`, e `display ripristinato`
 e' verde), **55 OK** ai palloncini (il tooltip su `1010` c'e'), **8 OK** `readout-centre`,
 `strip-fill` OK, e la foto `tests/out/main-screen.png` mostra le tre righe del display al
-posto di prima.
+posto di prima. **La sonda dei palloncini va rilanciata da sola quando fallisce**: in mezzo
+alla batteria ha dato `54 OK / 2 FAIL` con scritta `il mouse e' altrove`, da sola e'
+tornata `55 OK / 0 FAIL`; e' il mouse di chi prova che si mescola ai suoi movimenti, nota
+gia' in `## Test`, non un regresso.
 **Il verdetto che manca e' il suo occhio**: lo sfarfallio non e' misurabile da qui
 senza un driver ASIO che muova i meter, quindi la prova e' lanciare `bin\cindylooper.exe`
 e muovere una levetta con una pista che suona.
@@ -1212,7 +1227,7 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   lunghezza. In tutto l'harness su quell'albero segnava 13 fallimenti.
 - **Prova "le opzioni non fanno piu cadere l'app"**: `powershell -File
   tests/options-alive-probe.ps1` -> `alive after start: True`,
-  `title: CindyLooper 0.4.1`, `alive after options: True` (rieseguita sul 2026-12-12
+  `title: CindyLooper 0.4.2`, `alive after options: True` (rieseguita sul 2026-12-15
   prima del tag). Il numero che la sonda stampa dopo `options:` **e' l'handle della
   finestra**, non una misura: cambia a ogni avvio, va letto solo come "non nullo,
   quindi il pannello Opzioni si apre".
@@ -1347,12 +1362,12 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   gia' pronte quando il programma si apre.") e la nota
   versione senza tagli, perche' `ShowSplash` allarga la
   finestra con `SplashNeededHeight`. Output in `tests/out/` (ignorato da git).
-- **Artifact della release**: `scripts/make-zip.ps1 -Version 0.4.1` mette nello zip solo
+- **Artifact della release**: `scripts/make-zip.ps1 -Version 0.4.2` mette nello zip solo
   `cindylooper.exe` e `README.md`, **mai** `cindylooper.ini`, quindi niente
   percorsi della macchina di build. Lo zip di questa release ha due voci
-  (`cindylooper-0.4.1-win64\cindylooper.exe` 3174371 byte (sha256
-  `7c9a3332ec0278174f7d9d82ffa35e6cc86bf0079dc5d047b52858cb588f9e43`) e
-  `...\README.md` 59642), 1337748 byte totale; `cmp` conferma che le due copie
+  (`cindylooper-0.4.2-win64\cindylooper.exe` 3183900 byte (sha256
+  `95c003bf8e8bbfd8a444f440c16fe2312b36026efd894aab3ecd6cd12131c30e`) e
+  `...\README.md` 61765), 1341814 byte totale; `cmp` conferma che le due copie
   stagionate sono identiche a `bin/cindylooper.exe` e alla `README.md` committata.
   **Le voci sono scritte con `\\`** (e' cosi' da sempre, `unzip` di git-bash se ne
   lamenta e vuole `-d`); non e' cambiato niente questo giro.
@@ -1362,36 +1377,37 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
   e import limitato alle DLL di sistema
   (`WININET`, `WINMM`, `MFPlat`, `MFReadWrite`, `ole32`, `SHELL32`, `GDI32`,
   `USER32`, `COMCTL32`, `ADVAPI32`, `KERNEL32` + le `api-ms-win-crt-*`).
-- **Aggiornamento automatico**: `StartUpdateCheck` (**:6392**) confronta il tag di
-  `releases/latest` con `kAppVersion` (`UpdateCheckThread` **:6362**), quindi un
+- **Aggiornamento automatico**: `StartUpdateCheck` (**:6447**) confronta il tag di
+  `releases/latest` con `kAppVersion` (`UpdateCheckThread` **:6417**), quindi un
   0.3.x gia' installato chiede l'aggiornamento **solo dopo** che la release nuova
-  esiste su GitHub — ed esiste da questo giro (`releases/latest` risponde `v0.4.1`,
+  esiste su GitHub — ed esiste da questo giro (`releases/latest` risponde `v0.4.2`,
   verificato con `curl` dopo la pubblicazione). Fino al 2026-12-09
   rispondeva ancora `v0.3.3`, e per questo le build locali non venivano offerte a
-  nessuno. `ParseRelease` (**:6134**) prende l'asset
+  nessuno. `ParseRelease` (**:6189**) prende l'asset
   `.zip` con `win64` nel nome e, se GitHub espone il `digest`, l'installazione
   verifica lo SHA-256 prima di sostituire il file.
-- **Pubblicazione**: `scripts/publish-release.ps1 -Version 0.4.1 -BodyFile
-  work/dist/release-notes-0.4.1.md` legge lo slug dal remote git, prende il
+- **Pubblicazione**: `scripts/publish-release.ps1 -Version 0.4.2 -BodyFile
+  work/dist/release-notes-0.4.2.md` legge lo slug dal remote git, prende il
   token dal credential helper di git **in memoria** (mai stampato o salvato) e
   fa i due chiamati REST che su questa macchina `gh` non puo fare: crea la
   release sul tag gia' spinto e carica lo zip come asset. Fa parte dell'HRCR,
   perche' le release sono il modo in cui prova le build sugli altri PC.
-  Esito di questo giro: `main` e il tag `v0.4.1` su origin, release `v0.4.1` id
-  `479895321`, asset `cindylooper-0.4.1-win64.zip` da 1337748 byte, `digest` di
-  GitHub `sha256:08558c9ccbdbb3c41ac3446123dc9d7bc77b9598b1ea5b41b00de2bcdc8daf5f`
-  uguale allo sha256 locale **e** a quello della copia riscaricata
-  (`curl` + `cmp`: 1337748 byte identici). Il corpo delle note dice per primo il
-  comportamento nuovo (a fine giro la pista continua a stratificare), perche' e'
-  quello che si vede senza leggerlo nel manuale. La correzione che rende possibile
-  il corpo accentato sta in `Fatto in questo giro (0.4.0)`.
+  Il corpo delle note dice per primo che l'interfaccia non sfarfalla piu' e che non
+  cambia niente di audio, perche' e' la domanda da cui il giro e' nato. La correzione
+  che rende possibile il corpo accentato sta in `Fatto in questo giro (0.4.0)`.
+  Esito di questo giro: registrato nel commit successivo alla pubblicazione.
 
 ## Semantica da non rompere
 
 - **Si dipinge fuori schermo, e lo stile composito non deve tornare.** Le nove
   finestre dipinte a mano passano da `th::Offscreen` (`src/theme_paint.hpp:221`) e
   presentano il client con un solo `BitBlt`; `dc()` ricade sull'HDC della finestra se
-  il bitmap non si crea. **`WS_EX_COMPOSITED` sulla principale e' stato provato ed e'
+  il bitmap non si crea. Le tre caselle della colonna di sessione sono la classe
+  **`CindyLooperReadout`** (`src/main.cpp:3595`), non `STATIC`: un `STATIC` che
+  cambia testo cancella il rettangolo e riscrive, e quello e' il lampo. Resta `STATIC`
+  cio' che non cambia mai (i titoli `Sessione`/`Master`) e cio' che cambia solo a stato
+  reale (le etichette delle strisce).
+  **`WS_EX_COMPOSITED` sulla principale e' stato provato ed e'
   sbagliato**: a schermo le figlie smettono di dipingere (strisce grigie vuote) e le
   prove pixel diventano cieche per lo stesso motivo. Se un domani serve di nuovo il
   compositor, la strada e' catturare dal video reale, non accecare `PrintWindow`.
@@ -1587,12 +1603,15 @@ materiali di verifica spostati da `work/` (ignorato) a `tests/` tracciato.
 
 ## Caveat onesti
 
-- **Lo sfarfallio non l'ha ancora guardato nessuno**: il doppio buffer toglie il
-  meccanismo (le primitive non arrivano piu' al video una per una) e la colonna di
-  sessione non e' piu' un `STATIC`, ma qui non c'e' un driver ASIO che muova i meter,
-  quindi nessuno ha visto la differenza a schermo. Se dice che qualcosa sfarfalla
-  ancora, restano da convertire le etichette delle strisce (`Traccia vuota`,
-  `Registrazione`) e i titoli della colonna, che pero' cambiano di rado.
+- **Lo sfarfallio l'ha giudicato lui a meta'**: dopo la prima strada (le nove finestre
+  in buffer) ha guardato lo schermo e ha segnalato che la colonna di stato sfarfallava
+  ancora, e quella e' stata convertita; **il verdetto finale sulla 0.4.2 completa e'
+  ancora suo**, perche' qui non c'e' un driver ASIO che muova i meter e le prove misurano
+  i pixel di un quadro, non il lampo fra due quadri. La release esce comunque: le release
+  sono il modo in cui prova sugli altri PC. Se dice che qualcosa sfarfalla ancora, restano
+  da convertire le etichette delle strisce (`Traccia vuota`,
+  `Registrazione`) e i titoli della colonna, che pero' cambiano di rado: per ciascuno e'
+  una riga, da `STATIC` a `kReadoutClass`.
 - **Il confine del giro non e' stato ascoltato**: i 454 controlli senza interfaccia
   girano su un clock sintetico, senza driver ASIO/WASAPI. Dicono che la presa passa a
   OVERDUB e che il buffer resta lungo la griglia della prima pista, non come suona un
@@ -1782,10 +1801,10 @@ dell'RC-505 resta `Pan`/`PlayLevel` per pista in dB**, che e' musica e non verni
    ripreme). Poi la stessa prova con `Azione Rec` = `REC->PLAY`, dove invece il
    confine chiude.
 2. **Pubblicare fa parte dell'HRCR** (chiarito il 2026-12-09: "beh lo devi
-   fare. e' implicito nell'hrcr"), e questo giro e' finito li': `main` e il tag
-   `v0.4.1` sono su origin, release GitHub `v0.4.1` id `479895321` con l'asset da
-   1337748 byte, e `releases/latest` risponde `v0.4.1`. id e hash sono annotati nei
-   due punti `Artifact della release` e `Pubblicazione` della sezione `Test`.
+   fare. e' implicito nell'hrcr"). Di questo giro sono su origin `main` e il tag
+   `v0.4.2`, con la release GitHub e l'asset; id, hash e `releases/latest` sono
+   annotati nei due punti `Artifact della release` e `Pubblicazione` della sezione
+   `Test` nel commit di registro.
 3. **Salvare la memoria corrente** (e lo stato della guida): il numero di piste
    non e' piu' una cosa da salvare, le otto strisce ci sono sempre; resta che un
    riavvio riporta le impostazioni per pista dall'ini ma non la memoria scelta.

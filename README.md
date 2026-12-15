@@ -10,6 +10,36 @@ attivi, mandando il mix a un canale di uscita dello stesso driver.
 > usabili; il mixer ha ancora funzioni essenziali
 > (vedi [Limiti noti](#limiti-noti)).
 
+## Novità 0.4.2
+
+- **L'interfaccia non sfarfalla più**: "al contrario del qui presente cindylooper
+  non trovo sfarfallii nell'interfaccia" (Renoise). Ogni finestra che il programma
+  si dipinge da sé — i tasti pista, il tasto stop, undo, i VU meter, la scala dei
+  decibel, le manopole e le levette del pannello opzioni — ora compone il proprio
+  disegno in una bitmap fuori schermo e la presenta in un solo `BitBlt`. Prima le
+  scritture GDI raggiungevano lo schermo nell'ordine in cui venivano fatte, e il
+  riempimento del fondo si vedeva come un lampo fra un quadro e il successivo.
+- **Anche la colonna di sessione**, quella che dice cosa sta facendo il programma,
+  misura e battiti: "l'area di stato (dove dice cosa sta facendo il programma)
+  flickera allegramente". Erano tre `STATIC`, che a ogni aggiornamento cancellavano
+  tutto il rettangolo per riscrivere il testo; ora usano una classe loro,
+  `CindyLooperReadout`, che resta leggibile dall'esterno come una qualsiasi casella
+  di testo.
+- **Perché Renoise non sfarfalla, verificato**: `objdump` sull'eseguibile installato
+  mostra GDI (`CreateCompatibleDC`, `CreateCompatibleBitmap`, `BitBlt`, `StretchBlt`)
+  e USER32, DirectSound/DirectInput per l'audio e i controller, nessuna traccia di
+  Direct3D, DXGI o OpenGL. Disegna la sua interfaccia a mano con lo stesso trucco del
+  buffer fuori schermo; CindyLooper adesso fa altrettanto.
+- **Lo stile composito di Windows (`WS_EX_COMPOSITED`) è stato provato e scartato**,
+  non teorizzato: con quello stile le finestre figlie smettono proprio di dipingersi
+  (le strisce restavano grigie vuote) e `PrintWindow` non legge più niente. La prova
+  ha dato 2 esiti falliti sul pannello e 17 palloncini illeggibili; è documentata in
+  `handoff.md` perché nessuno ci ricada.
+- **Niente di audio e niente di semantico è cambiato**: le verifiche sono le stesse
+  della 0.4.1 — 454 controlli senza interfaccia, 199 esiti della prova pannello, 55
+  dei palloncini, 8 del testo centrato — e i pixel misurati dai test hanno i valori
+  di prima (`LED spento rgb=100,100,100`, tasto premuto `91,91,91`).
+
 ## Novità 0.4.1
 
 - **Premere `REC` un istante prima della fine del giro non cancella più la
