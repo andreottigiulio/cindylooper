@@ -2117,6 +2117,111 @@ int main()
     Check(g_mixer.ch[0].mute.load() == 0, "muto: la pista si riascolta anche da fermata");
   }
 
+  // ------------------ 53: il sequencer registra gli stati, non i tasti
+  // "registri (oltre all'audio sui canali ovviamente) anche le varie pressioni dei
+  // tasti nel tempo": what the log keeps is the state a track reached and the
+  // frame of the session grid it reached it on, so a replay can rebuild the
+  // arrangement from silence in the order it was built. Frames count from the
+  // moment the recorder was armed, not from the top of the stream.
+  {
+    ResetSession();
+    SequencerClear();
+    Check(g_seqState.load() == kSeqIdle && g_seqCount.load() == 0,
+          "sequencer: da spento non scrive niente");
+    ChannelRec(0);
+    ChannelStop(0);
+    Check(g_seqCount.load() == 0, "sequencer: premere senza registro non lo riempie");
+    SequencerClear();
+    ChannelClear(0);
+
+    // An arrangement built the way a player builds it: the first loop, the second
+    // one on top, then one track silenced.
+    AlignBar();
+    SequencerArm();
+    const unsigned long long origin = Clock();
+    Check(g_seqState.load() == kSeqRecording && g_seqCount.load() == 0,
+          "sequencer: armarlo azzera il registro e lo ancora a questo istante");
+    Record(0, MF(), 0.3f);
+    Record(1, MF(), 0.2f);
+    ChannelMute(0);
+    Check(HandleTrackKey('Z', 0x40000000) == false, "sequencer: Z tenuta giu' non e' un gesto");
+    ChannelMute(0);
+    const unsigned pressed = g_seqCount.load();
+    Check(pressed > 0, "sequencer: i gesti del giro sono finiti nel registro");
+
+    // The first thing a sequence has to say is where the arrangement began, and on
+    // which track: armed on a bar boundary, the press of track 1 is frame zero.
+    Check(g_seq[0].frame == 0 && g_seq[0].channel == 0 && g_seq[0].kind == kSeqMode &&
+              g_seq[0].value == static_cast<int>(LooperMode::REC),
+          "sequencer: il primo evento e' la pista 1 che entra in presa sul frame zero");
+
+    // Monotonic and without repeats: a transition may not be written twice by the
+    // path that made it, and a track may not be told to be in a state it is in.
+    bool ordered = true, repeated = false;
+    int lastMode[kMaxMixerChannels];
+    for (int i = 0; i < kMaxMixerChannels; ++i) lastMode[i] = static_cast<int>(LooperMode::STOPPED);
+    for (unsigned i = 1; i < pressed; ++i) {
+      if (g_seq[i].frame < g_seq[i - 1].frame) ordered = false;
+      if (g_seq[i].kind == kSeqMode && g_seq[i].value == lastMode[g_seq[i].channel])
+        repeated = true;
+      if (g_seq[i].kind == kSeqMode) lastMode[g_seq[i].channel] = g_seq[i].value;
+    }
+    Check(ordered, "sequencer: il registro cammina avanti nel tempo, non a salti");
+    Check(!repeated, "sequencer: nessuna pista scrive due volte lo stesso stato");
+    Check(g_seqSpan.load() == g_seq[pressed - 1].frame,
+          "sequencer: la lunghezza del registro e' il suo ultimo frame");
+
+    // The mute is in there as its own kind, with the state it put on the track.
+    bool muteOn = false, muteOff = false;
+    for (unsigned i = 0; i < pressed; ++i) {
+      if (g_seq[i].kind != kSeqMute || g_seq[i].channel != 0) continue;
+      if (g_seq[i].value == 1 && !muteOn) muteOn = true;
+      if (g_seq[i].value == 0 && muteOn) muteOff = true;
+    }
+    Check(muteOn && muteOff,
+          "sequencer: il muto e' un evento suo, con il suo acceso e il suo spento");
+
+    // Stopping the recorder freezes the sequence and remembers the giro it was
+    // built on, which is what a replay will repeat instead of the wall clock.
+    const unsigned grid = g_loopFrames.load();
+    SequencerStop();
+    Check(g_seqState.load() == kSeqIdle && g_seqLoop.load() == grid && grid > 0,
+          "sequencer: fermarlo congela il registro e gli lascia scritto il suo giro");
+    ChannelRec(2);
+    ChannelStop(2);
+    ChannelMute(2);
+    Check(g_seqCount.load() == pressed,
+          "sequencer: dopo fermato le piste non ci scrivono piu' sopra");
+    ChannelMute(2);
+    ChannelClear(2);
+
+    // A start parked on the grid is logged on the boundary it will happen on, not
+    // on the press: the sequence stores where the state lands, which is the only
+    // thing a replay can honour.
+    ResetSession();
+    Record(0, MF(), 0.3f);
+    SequencerClear();
+    AlignBar();
+    g_quantize.store(1);   // MEASURE: a press during a bar waits for the next one
+    SequencerArm();
+    const unsigned long long armedOn = Clock();
+    // Move inside the bar first, so the press and the boundary cannot coincide.
+    RunSilence(static_cast<int>(MF() / 2));
+    ChannelRec(1);
+    const unsigned long long boundary = g_mixer.ch[1].pendingAt.load();
+    Check(g_seqCount.load() == 0,
+          "sequencer: una presa ancora in attesa non ha scritto niente");
+    Check(boundary > armedOn, "sequencer: la pressione di prima era finita su un confine dopo");
+    LetTakeStart(1);
+    Check(g_seqCount.load() == 1 && g_seq[0].frame == boundary - armedOn &&
+              g_seq[0].channel == 1 && g_seq[0].value == static_cast<int>(LooperMode::REC),
+          "sequencer: l'evento e' sul confine della griglia, non sull'istante del dito");
+    g_quantize.store(0);
+    SequencerClear();
+    Check(g_seqCount.load() == 0 && g_seqState.load() == kSeqIdle,
+          "sequencer: cancellarlo toglie tutto, come fa il reset di una sessione");
+  }
+
   std::printf("\n");
   if (g_failures == 0) std::printf("TUTTI I TEST PASSATI\n");
   else std::printf("%d FALLIMENTI\n", g_failures);

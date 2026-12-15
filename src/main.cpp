@@ -718,6 +718,106 @@ std::atomic<unsigned long long> g_posOrigin{0};
 bool g_groupStart = false;
 unsigned long long g_groupStartAt = 0;
 
+// ------------------------------------------------------------------- sequencer
+// The RC-505 remembers the audio of a phrase, not the hand that built it: on the
+// unit a take has to be played again by the player. The sequencer here keeps the
+// states the player put on the tracks - "pista 2 va in PLAY al frame N", "pista 1
+// va in muto al frame M" - pinned to the session grid, so a replay rebuilds the
+// arrangement from silence in the order it was made and follows the giro, not the
+// wall clock: change the tempo and the sequence moves with it.
+//
+// A frame in a sequence is frames from g_seqOrigin, the clock frame the recording
+// was armed on, so a start parked on a boundary keeps its distance from that
+// boundary however long the session had been running. The audio thread is the one
+// that fires a quantized transition, and no allocation is allowed there, so the
+// log is a fixed array with an atomic count rather than a vector.
+enum SeqKind { kSeqMode = 0, kSeqMute = 1 };
+
+struct SeqEvent {
+  unsigned long long frame;   // frames since g_seqOrigin
+  int channel;                // 0-based track
+  int kind;                   // SeqKind
+  int value;                  // the LooperMode reached, or the mute state
+};
+
+// 4096 transitions is far more than an arrangement of eight tracks needs; a
+// sequence that reaches the end simply stops growing rather than overwriting.
+constexpr unsigned kSeqMaxEvents = 4096;
+constexpr int kSeqIdle = 0, kSeqRecording = 1;
+
+SeqEvent g_seq[kSeqMaxEvents];
+std::atomic<unsigned> g_seqCount{0};
+std::atomic<int> g_seqState{kSeqIdle};
+std::atomic<unsigned long long> g_seqOrigin{0};
+std::atomic<unsigned long long> g_seqSpan{0};   // frames of the last event
+std::atomic<unsigned> g_seqLoop{0};             // giro the sequence was built on
+
+// The channels live in one array, so a transition knows which track it belongs to
+// without every caller carrying the index around.
+int ChannelIndexOf(const MixerChannel& ch) { return static_cast<int>(&ch - g_mixer.ch); }
+
+void SeqCaptureAt(const MixerChannel& ch, int kind, int value, unsigned long long clockFrame)
+{
+  if (g_seqState.load(std::memory_order_relaxed) != kSeqRecording) return;
+  const unsigned long long origin = g_seqOrigin.load(std::memory_order_relaxed);
+  const unsigned long long frame = clockFrame > origin ? clockFrame - origin : 0;
+  const unsigned n = g_seqCount.load(std::memory_order_relaxed);
+  if (n >= kSeqMaxEvents) return;
+  g_seq[n] = SeqEvent{ frame, ChannelIndexOf(ch), kind, value };
+  g_seqSpan.store(frame, std::memory_order_relaxed);
+  g_seqCount.store(n + 1, std::memory_order_release);
+}
+
+// The clock frame of a transition is known by whoever makes it: the callback owns
+// the boundary a pending action fires on, the UI thread only has the instant.
+void SeqCapture(const MixerChannel& ch, int kind, int value)
+{
+  SeqCaptureAt(ch, kind, value, g_streamFrames.load(std::memory_order_relaxed));
+}
+
+// Every mode a track reaches goes through here, so no path can be forgotten by the
+// sequence: the button, the undo, the door at the end of the giro, a one-shot that
+// ends, the group start.
+void SetChannelMode(MixerChannel& ch, int mode)
+{
+  SeqCapture(ch, kSeqMode, mode);
+  ch.mode.store(mode, std::memory_order_release);
+}
+
+void SetChannelModeAt(MixerChannel& ch, int mode, unsigned long long clockFrame)
+{
+  SeqCaptureAt(ch, kSeqMode, mode, clockFrame);
+  ch.mode.store(mode, std::memory_order_release);
+}
+
+// Arming begins an empty sequence counted from this instant. The giro the sequence
+// will repeat on is only known when the player stops it, because on this unit the
+// first take of the session is what defines the loop length.
+void SequencerArm()
+{
+  g_seqCount.store(0, std::memory_order_relaxed);
+  g_seqSpan.store(0, std::memory_order_relaxed);
+  g_seqLoop.store(0, std::memory_order_relaxed);
+  g_seqOrigin.store(g_streamFrames.load(std::memory_order_relaxed), std::memory_order_relaxed);
+  g_seqState.store(kSeqRecording, std::memory_order_release);
+}
+
+void SequencerStop()
+{
+  if (g_seqState.load(std::memory_order_relaxed) != kSeqRecording) return;
+  g_seqLoop.store(g_loopFrames.load(std::memory_order_relaxed), std::memory_order_relaxed);
+  g_seqState.store(kSeqIdle, std::memory_order_release);
+}
+
+void SequencerClear()
+{
+  g_seqState.store(kSeqIdle, std::memory_order_relaxed);
+  g_seqCount.store(0, std::memory_order_relaxed);
+  g_seqSpan.store(0, std::memory_order_relaxed);
+  g_seqOrigin.store(0, std::memory_order_relaxed);
+  g_seqLoop.store(0, std::memory_order_relaxed);
+}
+
 // Frames of one measure: beats per measure, each one worth 4/denominator of a
 // minute at the given tempo. Zero when any input is unusable.
 double MeasureFrames(double rate, double tempo, int num, int den)
@@ -1482,7 +1582,9 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
     if (pending < 0) continue;
     if (clock < ch.pendingAt.load(std::memory_order_relaxed)) continue;
     ch.pendingMode.store(-1, std::memory_order_release);
-    ch.mode.store(pending, std::memory_order_release);
+    // The boundary the press asked for, not the buffer that noticed it: the
+    // sequence replays the transition on the frame it was meant to land on.
+    SetChannelModeAt(ch, pending, ch.pendingAt.load(std::memory_order_relaxed));
     // The press asked for the phrase from its first sample, on this frame.
     if (pending == static_cast<int>(LooperMode::PLAY))
       ch.playPos.store(0, std::memory_order_relaxed);
@@ -1548,8 +1650,9 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
                        !ch.reverse.load(std::memory_order_relaxed) &&
                        !ch.oneShot.load(std::memory_order_relaxed);
       ch.playPos.store(0, std::memory_order_relaxed);
-      ch.mode.store(static_cast<int>(dub ? LooperMode::OVERDUB : LooperMode::PLAY),
-                    std::memory_order_release);
+      // Logged on the frame of the callback that crossed the door, which is the
+      // buffer it happened in rather than the exact sample.
+      SetChannelModeAt(ch, static_cast<int>(dub ? LooperMode::OVERDUB : LooperMode::PLAY), clock);
       // A One-Shot phrase plays once from the start to the end and stops; the
       // first pass of it begins with the next callback.
       if (ch.oneShot.load(std::memory_order_relaxed))
@@ -1638,7 +1741,9 @@ void OnBufferSwitch(long index, ASIOBool /*directProcess*/)
       ch.fadeStep.store(0, std::memory_order_relaxed);
       ch.playFade.store(kUnity, std::memory_order_relaxed);
       ch.playPos.store(0, std::memory_order_relaxed);
-      ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_release);
+      // The parked frame is the exact instant the phrase ends, so it is the frame
+      // the sequence has to replay.
+      SetChannelModeAt(ch, static_cast<int>(LooperMode::STOPPED), stopAt);
     }
   }
 
@@ -3088,7 +3193,7 @@ void ApplyTimingFromMain(HWND h)
       // the loop simply plays backwards from where it is.
       if (rev && ch.mode.load(std::memory_order_acquire) ==
                      static_cast<int>(LooperMode::OVERDUB))
-        ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+        SetChannelMode(ch, static_cast<int>(LooperMode::PLAY));
       timingChanged = true;
     }
     const int shot = SendMessageA(GetDlgItem(h, IDC_CHK_ONESHOT), BM_GETCHECK, 0, 0)
@@ -4027,10 +4132,10 @@ void EndOtherTakes(int keep)
       ch.recLimitFrames.store(0, std::memory_order_relaxed);
       ch.playPos.store(GridPlayPos(ch, head), std::memory_order_relaxed);
       ch.gridTake.store(0, std::memory_order_relaxed);
-      ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+      SetChannelMode(ch, static_cast<int>(LooperMode::PLAY));
       UpdateChannelStrip(i);
     } else if (m == static_cast<int>(LooperMode::OVERDUB)) {
-      ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+      SetChannelMode(ch, static_cast<int>(LooperMode::PLAY));
       UpdateChannelStrip(i);
     }
   }
@@ -4320,7 +4425,7 @@ unsigned long long StartChannelMode(MixerChannel& ch, int mode)
   }
 
   if (at == 0) {
-    ch.mode.store(mode, std::memory_order_release);
+    SetChannelMode(ch, mode);
     return 0;
   }
   ch.pendingAt.store(at, std::memory_order_relaxed);
@@ -4457,7 +4562,7 @@ void ChannelRec(int idx)
     ch.recLimitFrames.store(0, std::memory_order_relaxed);
     ch.playPos.store(GridPlayPos(ch, head), std::memory_order_relaxed);
     ch.gridTake.store(0, std::memory_order_relaxed);
-    ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+    SetChannelMode(ch, static_cast<int>(LooperMode::PLAY));
     // A One-Shot take ends with the pass that was just recorded.
     if (ch.oneShot.load(std::memory_order_relaxed)) ArmPhraseEnd(ch);
     UpdateChannelStrip(idx);
@@ -4476,7 +4581,7 @@ void ChannelRec(int idx)
   // REC during an overdub closes the overdub and keeps the loop: a second
   // press starts a fresh take.
   if (mode == static_cast<int>(LooperMode::OVERDUB)) {
-    ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+    SetChannelMode(ch, static_cast<int>(LooperMode::PLAY));
     UpdateChannelStrip(idx);
     return;
   }
@@ -4565,7 +4670,7 @@ void ChannelStop(int idx)
   ch.fadeStep.store(0, std::memory_order_relaxed);
   ch.fadingOut.store(0, std::memory_order_relaxed);
   ch.stopAt.store(0, std::memory_order_relaxed);
-  ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_release);
+  SetChannelMode(ch, static_cast<int>(LooperMode::STOPPED));
   ch.playPos.store(0, std::memory_order_relaxed);
   UpdateChannelStrip(idx);
 }
@@ -4634,7 +4739,7 @@ void ChannelOverdub(int idx)
   const int mode = ch.mode.load(std::memory_order_acquire);
 
   if (mode == static_cast<int>(LooperMode::OVERDUB)) {
-    ch.mode.store(static_cast<int>(LooperMode::PLAY), std::memory_order_release);
+    SetChannelMode(ch, static_cast<int>(LooperMode::PLAY));
   } else if (mode == static_cast<int>(LooperMode::REC)) {
     return;
   } else if (ch.pendingMode.load(std::memory_order_acquire) ==
@@ -4664,7 +4769,7 @@ void ChannelClear(int idx)
   ch.recLimitFrames.store(0, std::memory_order_relaxed);
   ch.playFade.store(kUnity, std::memory_order_relaxed);
   ch.fadeStep.store(0, std::memory_order_relaxed);
-  ch.mode.store(static_cast<int>(LooperMode::STOPPED), std::memory_order_release);
+  SetChannelMode(ch, static_cast<int>(LooperMode::STOPPED));
   ch.length.store(0, std::memory_order_relaxed);
   ch.phraseFrames.store(0, std::memory_order_relaxed);
   ch.recordPos.store(0, std::memory_order_relaxed);
@@ -4700,9 +4805,8 @@ void ChannelUndo(int idx)
   const unsigned len = ch.length.load(std::memory_order_relaxed);
   if (ch.playPos.load(std::memory_order_relaxed) >= len)
     ch.playPos.store(0, std::memory_order_relaxed);
-  ch.mode.store(len > 0 ? static_cast<int>(LooperMode::PLAY)
-                        : static_cast<int>(LooperMode::STOPPED),
-                std::memory_order_release);
+  SetChannelMode(ch, len > 0 ? static_cast<int>(LooperMode::PLAY)
+                             : static_cast<int>(LooperMode::STOPPED));
   ReleaseGridIfEmpty();
   UpdateChannelStrip(idx);
 }
@@ -4716,7 +4820,11 @@ void ChannelMute(int idx)
   const int n = g_mixer.count.load(std::memory_order_acquire);
   if (idx < 0 || idx >= n) return;
   MixerChannel& ch = g_mixer.ch[idx];
-  ch.mute.store(ch.mute.load(std::memory_order_relaxed) ? 0 : 1, std::memory_order_relaxed);
+  const int next = ch.mute.load(std::memory_order_relaxed) ? 0 : 1;
+  // The hand that silenced a track is part of the arrangement as much as the
+  // hand that started it, so the sequence keeps it with the same care.
+  SeqCapture(ch, kSeqMute, next);
+  ch.mute.store(next, std::memory_order_relaxed);
   UpdateChannelStrip(idx);
 }
 
@@ -5608,6 +5716,10 @@ void ResetMixer()
   }
   g_masterPeakMilli.store(0, std::memory_order_relaxed);
   ClearSessionGrid();
+  // A reset erases the loops, so the story of how they were built has nothing
+  // left to describe: the sequence goes with them instead of replaying states on
+  // an empty mixer.
+  SequencerClear();
   g_countInUntil.store(0, std::memory_order_relaxed);
   g_streamFrames.store(0, std::memory_order_relaxed);
   g_posOrigin.store(0, std::memory_order_relaxed);
