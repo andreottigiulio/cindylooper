@@ -22,6 +22,18 @@ public class WinApi2 {
   [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+  [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFOEXI i);
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct MONITORINFOEXI {
+    public int cbSize; public RECT rcMonitor; public RECT rcWork; public int dwFlags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice; }
+  // Il desktop utile del monitor dove la finestra sta davvero: la barra delle
+  // applicazioni e' li' che la guida non deve finire.
+  public static int[] Box(IntPtr h) { RECT r; GetWindowRect(h, out r); return new int[]{r.L,r.T,r.R,r.B}; }
+  public static int[] Work(IntPtr h) {    MONITORINFOEXI mi = new MONITORINFOEXI(); mi.cbSize = System.Runtime.InteropServices.Marshal.SizeOf(typeof(MONITORINFOEXI));
+    if (!GetMonitorInfo(MonitorFromWindow(h, 2), ref mi)) return new int[]{0,0,1920,1080};
+    return new int[]{mi.rcWork.L, mi.rcWork.T, mi.rcWork.R, mi.rcWork.B}; }
   public static IntPtr Find(uint pid, string cls, bool visibleOnly) {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, l) => {
@@ -76,8 +88,21 @@ else {
   $bmp.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
   Write-Output "saved: $png"
 
-  # "Ho capito" only hides the window, [?] on the main strip brings it back.
+  # La guida deve starci, nel desktop utile: alta quanto lo schermo vuol dire che
+  # meta' dei passi non si leggono e la finestra non lo dice.
+  $b = [WinApi2]::Box($s)
+  $wk = [WinApi2]::Work($s)
+  Write-Output ("guida " + ($b[2]-$b[0]) + "x" + ($b[3]-$b[1]) + " a " + $b[0] + "," + $b[1] +
+                "  desktop utile " + ($wk[2]-$wk[0]) + "x" + ($wk[3]-$wk[1]))
+  if ($b[0] -lt $wk[0] -or $b[1] -lt $wk[1] -or $b[2] -gt $wk[2] -or $b[3] -gt $wk[3]) {
+    Write-Output 'FAIL: la guida esce dal desktop utile'; $fail = 1 }
+  if (($b[3]-$b[1]) -gt ($wk[3]-$wk[1]) - 40) {
+    Write-Output "FAIL: la guida e' alta quasi quanto il desktop"; $fail = 1 }
+
+  # "Ho capito" solo nasconde la finestra, [?] sulla striscia principale la riporta su.
   $ok = [WinApi2]::GetDlgItem($s, 2101)
+  $ob = [WinApi2]::Box($ok)
+  if ($ob[3] -gt $b[3] -or $ob[2] -gt $b[2]) { Write-Output 'FAIL: "Ho capito" fuori dalla finestra'; $fail = 1 }
   [WinApi2]::PostMessageW($ok, 0x00F5, [IntPtr]0, [IntPtr]0) | Out-Null
   Start-Sleep -Milliseconds 400
   $hidden = -not [WinApi2]::IsWindowVisible($s)

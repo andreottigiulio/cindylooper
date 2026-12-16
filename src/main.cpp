@@ -69,6 +69,7 @@ constexpr const char* kUndoClass = "CindyLooperUndoBtn";
 constexpr const char* kMuteClass = "CindyLooperMuteBtn";
 constexpr const char* kReadoutClass = "CindyLooperReadout";
 constexpr const char* kSplashClass = "CindyLooperSplash";
+constexpr const char* kDockClass = "CindyLooperDock";
 constexpr const char* kAppTitle = "CindyLooper";
 constexpr const char* kIniSectionAudio = "Audio";
 constexpr const char* kIniSectionTiming = "Timing";
@@ -122,10 +123,13 @@ enum : int {
   IDC_CMB_THEME        = 2140,   // which colour set the interface is wearing
   // Session metronome: a latching on/off, not a per-track setting.
   IDC_BTN_METRONOME    = 2130,
-  // The sequencer row under the timing panel: two keys and what they hold.
+  // The sequencer: two keys and what they hold, inside the dock under both columns.
   IDC_BTN_SEQ_ARM      = 2150,
   IDC_BTN_SEQ_PLAY     = 2151,
   IDC_ST_SEQ           = 2152,
+  // The key that opens the dock those three controls live in.
+  IDC_BTN_SEQ_DOCK     = 2153,
+  IDC_ST_DOCK_FRAME    = 2154,   // the panel the dock draws its keys on
 
   // One control block per mixer channel index (base + channel). The strip has
   // the three controls the unit has per track - the round [play/record] button,
@@ -265,6 +269,37 @@ constexpr int    kStripBottomPad   = 4;     // the column ends level with the ma
 // name band, the keys centred under it and the decibel scale under the fader. This
 // is also what the window opens with, and what it refuses to shrink below.
 constexpr int    kRowHeightBase    = (kLeftBottom - kStripTop - kStripBottomPad) / kMaxMixerChannels;
+// The dock: a band under both columns, the way the old Reason kept its rack. It
+// adds height to the window instead of taking it away from the strips, because a
+// strip at its base pitch has nothing left to give: the name band, the keys and the
+// decibel scale already fill it. Shut, it leaves the window the height it had before.
+constexpr int    kDockSplitter     = 7;    // the grab band on the top edge
+constexpr int    kDockCaption      = 18;   // the caption band the frame draws
+constexpr int    kDockKeyGap       = 6;    // between the caption and the keys
+constexpr int    kDockKeyRow       = 26;   // the two keys of the row
+constexpr int    kDockListGap      = 8;    // between the keys and what comes under them
+constexpr int    kDockInset        = 8;    // padding along the bottom edge
+constexpr int    kDockListMin      = 44;   // a few rows are still a list
+constexpr int    kDockLeft         = 8;    // same inset the group boxes keep
+constexpr int    kDockHeightMin    = kDockSplitter + kDockCaption + kDockKeyGap +
+                                     kDockKeyRow + kDockListGap + kDockListMin + kDockInset;
+constexpr int    kDockHeightDefault = 150;
+constexpr int    kDockHeightMax     = 420;
+// The strip column at its floor, which is also where the session column ends: what
+// is left of the client below this line belongs to the dock.
+constexpr int    kStripAreaMin     = kStripTop + kMaxMixerChannels * kRowHeightBase + kStripBottomPad;
+
+bool g_dockOpen = false;
+int  g_dockHeight = kDockHeightDefault;
+HWND g_dock = nullptr;
+// The splitter owns both numbers at once: the band grows and the window grows by the
+// same amount, so the top edge of the window stays where the hand left it.
+bool g_dockDrag = false;
+int  g_dockDragY = 0, g_dockDragBand = 0, g_dockDragWin = 0;
+
+// What the dock band takes off the client area: nothing while it is shut.
+int DockBand() { return g_dockOpen ? g_dockHeight : 0; }
+
 // Everything below is derived from the pitch, so it lives in one place and moves
 // with the window instead of being written into the stone of a constexpr. The struct
 // computes itself at the base pitch on the way in: a strip created before the first
@@ -291,19 +326,22 @@ struct StripLayout {
 StripLayout g_lay;
 
 // The pitch the mixer column gets from a window of this client height: never less
-// than the base, so a strip cannot be squeezed out of its own controls.
+// than the base, so a strip cannot be squeezed out of its own controls. The band the
+// dock owns is not part of the column, so it comes off before the eight are counted.
 int RowHeightForClient(int clientHeight)
 {
-  const int row = (clientHeight - kStripTop - kStripBottomPad) / kMaxMixerChannels;
+  const int row = (clientHeight - DockBand() - kStripTop - kStripBottomPad) / kMaxMixerChannels;
   return row > kRowHeightBase ? row : kRowHeightBase;
 }
 
 void FillStripLayout(int rowHeight) { g_lay.Apply(rowHeight); }
 
 // First-run guide window ("splash"). Pure GDI text, so the exe needs no .rc.
-// 420 px: five steps plus the version note have to fit without the note
-// running under the bottom edge (the step texts are wrapped at paint time).
-constexpr int kSplashWidth   = 470;
+// The guide is as wide as it has to be to stay on the screen: every step is a
+// paragraph that wraps at paint time, and with the text column at 426 px the five
+// steps together asked for more height than the desktop has. The same words in a
+// 716 px column take about half the rows.
+constexpr int kSplashWidth   = 760;
 constexpr int kSplashHeight  = 420;
 constexpr int kSplashTextL   = 22;
 constexpr int kSplashTextW   = kSplashWidth - 2 * kSplashTextL;
@@ -353,12 +391,11 @@ const char* const kSplashSteps[] = {
   "c'e' il tasto Metronomo: "
   "premuta una volta resta giu' e fa il click a due toni, TI sul primo "
   "battere e TA sugli altri, ripremuto si rilascia; senza BPM non suona. "
-  "Nell'ultima riga del pannello c'e' il Sequencer: Registra accende il registro "
-  "e da' luce a tutto cio' che le piste fanno - presa, riproduzione, arresto, "
-  "muto - scritto sul frame del giro in cui succede; Riproduci mette il mixer in "
-  "silenzio e rifà quei gesti in ordine, ripetendoli ogni giro. La riga accanto "
-  "dice quanti gesti ci sono e su quanti giri stanno. Sotto, il display dice in "
-  "parole cosa e attivo.",
+  "Nell'ultima riga del pannello c'e' il Sequencer, con la sua chiave Pannello: "
+  "apre la banda sotto le due colonne, dove Registra scrive i gesti delle piste "
+  "sul frame del giro e Riproduci li rifà in ordine col mixer in silenzio. La "
+  "striscia sopra il pannello si trascina per allargarlo e un doppio colpo lo "
+  "chiude. Sotto, il display dice in parole cosa e attivo.",
 
   "5.  Esporta progetto salva audio e impostazioni in un unico file, Importa "
   "progetto rimette giu' tutto. Il pulsante [?] in alto a destra riapre "
@@ -1222,6 +1259,9 @@ void SnapToLoopLength(MixerChannel& ch);
 // Track:Loop Sync of one track, with the phrase it already holds.
 void SetTrackLoopSync(MixerChannel& ch, int sync);
 void UpdateChannelStrip(int idx);
+// Defined with the mixer column: the height the window has decides the pitch of the
+// strips and the band the dock keeps.
+bool ApplyWindowHeight(int clientHeight);
 void UpdateChannelStrips();
 void UpdateLoopInfo();
 void RefreshSequencerRow();
@@ -2159,9 +2199,10 @@ void SaveThemeSetting()
 
 // -------------------------------------------------------------- UI helpers
 // Hover help, the Windows 95 kind: every control the pointer rests on gets a
-// balloon saying what it does. One tooltip control per owner window, kept as a
-// property of that window so a destroyed window takes its tooltips with it and a
-// rebuilt one cannot inherit stale tools.
+// balloon saying what it does. One tooltip control per holder window -- the window
+// that owns the control and so receives the point when the control itself does not
+// -- kept as a property of that window so a destroyed window takes its tooltips with
+// it and a rebuilt one cannot inherit stale tools.
 constexpr const char* kTipProperty = "CindyLooperTips";
 std::vector<char*> g_tipTexts;
 
@@ -2177,18 +2218,20 @@ char* TipText(const char* text)
   return copy;
 }
 
-HWND TipWindow(HWND owner)
+HWND TipWindow(HWND holder, HWND frame)
 {
-  HWND tt = static_cast<HWND>(GetPropA(owner, kTipProperty));
+  HWND tt = static_cast<HWND>(GetPropA(holder, kTipProperty));
   if (tt && IsWindow(tt)) return tt;
   tt = CreateWindowExA(0, TOOLTIPS_CLASS, nullptr,
                        WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
                        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
-                       owner, nullptr, g_hInst, nullptr);
+                       frame, nullptr, g_hInst, nullptr);
   if (!tt) return nullptr;
-  // Nessuno stile topmost: il palloncino e' posseduto dalla finestra che
-  // spiega, quindi le sta sopra da solo.  Topmost lo terrebbe sopra anche le
-  // finestre degli altri programmi, che e' la cosa opposta a quella giusta.
+  // Nessuno stile topmost: il palloncino e' posseduto dalla finestra che spiega,
+  // quindi le sta sopra da solo.  Topmost lo terrebbe sopra anche le finestre degli
+  // altri programmi, che e' la cosa opposta a quella giusta.  Il possessore deve
+  // essere una finestra vera: un WS_POPUP posseduto da un figlio non esce, e questo
+  // vale anche per la nota agganciata al pannello dockato.
   SendMessageA(tt, TTM_SETDELAYTIME, TTDT_INITIAL, 250);
   SendMessageA(tt, TTM_SETDELAYTIME, TTDT_AUTOPOP, 15000);
   SendMessageA(tt, TTM_SETMAXTIPWIDTH, 0, 320);
@@ -2198,7 +2241,7 @@ HWND TipWindow(HWND owner)
   // (bordo 219, testo scuro) e coi due messaggi resta un rettangolo piatto
   // 107,107,107 senza una riga di testo. Il palloncino di sistema e' gia' la
   // nota chiara con la scritta scura che vuole il kit.
-  SetPropA(owner, kTipProperty, tt);
+  SetPropA(holder, kTipProperty, tt);
   return tt;
 }
 
@@ -2237,14 +2280,20 @@ bool TakesMouse(HWND tool)
 
 void InstallTip(HWND tool, char* text)
 {
-  HWND owner = GetParent(tool);
-  if (!owner) owner = tool;
-  HWND tt = TipWindow(owner);
+  // Due finestre diverse, a seconda di che cosa fanno: il possessore del palloncino
+  // deve essere una finestra vera, non un figlio, mentre l'area della nota va appesa
+  // a chi riceve il punto quando il controllo non lo prende -- che per un controllo
+  // del pannello dockato e' il pannello, non la finestra.
+  HWND holder = GetParent(tool);
+  if (!holder) holder = tool;
+  HWND frame = GetAncestor(tool, GA_ROOT);
+  if (!frame) frame = holder;
+  HWND tt = TipWindow(holder, frame);
   if (!tt) return;
   TOOLINFOA ti;
   std::memset(&ti, 0, sizeof(ti));
   ti.cbSize = sizeof(ti);
-  ti.hwnd = owner;
+  ti.hwnd = holder;
   ti.uId = reinterpret_cast<UINT_PTR>(tool);
   ti.lpszText = text;
   if (TakesMouse(tool))
@@ -2257,7 +2306,7 @@ void InstallTip(HWND tool, char* text)
     // appeso all'area che il controllo occupa li' dentro.
     RECT rc;
     GetWindowRect(tool, &rc);
-    MapWindowPoints(nullptr, owner, reinterpret_cast<POINT*>(&rc), 2);
+    MapWindowPoints(nullptr, holder, reinterpret_cast<POINT*>(&rc), 2);
     ti.rect = rc;
     ti.uFlags = TTF_SUBCLASS;
   }
@@ -2736,6 +2785,104 @@ void FillCountInCombo(HWND h, int value)
   SelectComboItemByData(h, value);
 }
 
+// --------------------------------------------------------------- the dock band
+// Pinned to the bottom edge of the client, under both columns: the window's top edge
+// and everything the hands already know the position of stay where they are.
+void PlaceDock()
+{
+  if (!g_dock || !g_main) return;
+  RECT c{};
+  GetClientRect(g_main, &c);
+  // Chiuso, il pannello resta della sua misura e si nasconde da solo: appeso a un
+  // figlio alto zero il palloncino di una chiave spenta non esce mai, perche' l'area
+  // registrata finisce fuori dal client del possessore.  Aperto, la banda e' quella.
+  const int band = g_dockHeight;
+  RECT now{};
+  GetWindowRect(g_dock, &now);
+  POINT org{0, 0};
+  ClientToScreen(g_main, &org);
+  const int w = c.right - 2 * kDockLeft;
+  const int top = org.y + c.bottom - band;
+  // The band hangs off the bottom edge, so every height the window takes moves it.
+  // Asking first keeps a resize that changed nothing from repainting the panel.
+  if (now.left == org.x + kDockLeft && now.top == top && (now.right - now.left) == w &&
+      (now.bottom - now.top) == band)
+    return;
+  MoveWindow(g_dock, kDockLeft, c.bottom - band, w, band, TRUE);
+}
+
+// One control of the dock. The keys live here rather than on the session panel, so
+// asking the main window for them would find nothing.
+HWND DockCtl(int id) { return g_dock ? GetDlgItem(g_dock, id) : nullptr; }
+
+void CreateDock(HWND owner)
+{
+  g_dock = CreateWindowExA(0, kDockClass, "", WS_CHILD | WS_CLIPCHILDREN, 0, 0, 0, 0,
+                           owner, nullptr, g_hInst, nullptr);
+  if (!g_dock) return;
+  // The same panel the timing block wears, so the keys inside it find the raised
+  // surface they are cut for and the band is named like every other panel.
+  AddControl(g_dock, "BUTTON", "Sequencer", BS_GROUPBOX, 0, kDockSplitter, 10, 10,
+             IDC_ST_DOCK_FRAME);
+  AddControl(g_dock, "BUTTON", "Registra", BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
+             0, 0, 0, 0, IDC_BTN_SEQ_ARM, true,
+             "Da' luce al registro: da adesso ogni pista che entra in presa, si mette a "
+             "suonare, si sovraincide, si ferma o va in muto viene scritta col suo frame. "
+             "Ripremuto, il registro si congela come e'.");
+  AddControl(g_dock, "BUTTON", "Riproduci", BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
+             0, 0, 0, 0, IDC_BTN_SEQ_PLAY, true,
+             "Suona il registro: mette prima il mixer in silenzio, poi rifà i gesti sul "
+             "confine del giro, uno dopo l'altro, e ritorna dal capo quando il giro del "
+             "registro finisce. Una presa registrata diventa la pista che rientra e suona, "
+             "non una ripresa nuova.");
+  AddControl(g_dock, kReadoutClass, "vuoto", SS_LEFT, 0, 0, 0, 0, IDC_ST_SEQ, true,
+             "Quanti gesti sono nel registro e su quanti giri sta. Il conteggio riparte "
+             "quando lo armi di nuovo.");
+  PlaceDock();
+}
+
+// The key in the panel says what the band does, and the band says it back: the splitter
+// can shut the dock without touching the key, so neither of them trusts the other.
+void UpdateDockKey()
+{
+  HWND key = GetDlgItem(g_main, IDC_BTN_SEQ_DOCK);
+  if (!key) return;
+  const int want = g_dockOpen ? BST_CHECKED : BST_UNCHECKED;
+  if (SendMessageA(key, BM_GETCHECK, 0, 0) != want) SendMessageA(key, BM_SETCHECK, want, 0);
+}
+
+void SetDockOpen(bool open)
+{
+  if (!g_dock || open == g_dockOpen) return;
+  RECT wr{};
+  GetWindowRect(g_main, &wr);
+  RECT cl{};
+  GetClientRect(g_main, &cl);
+  const int bandNow = DockBand();
+  g_dockOpen = open;   // DockBand() reads the state from here on
+  PlaceDock();
+  // Open, the window grows by exactly what the band needs beyond the height the two
+  // columns already take, so the strips keep the pitch they had. Shut, the band goes
+  // back and nothing else moves. Maximized, the screen owns the edges: the band simply
+  // comes out of the height there is.
+  int want = static_cast<int>(cl.bottom);
+  if (open) want = std::max(want, kStripAreaMin + g_dockHeight);
+  else if (!IsZoomed(g_main)) want = std::max(want - bandNow, kStripAreaMin);
+  const int delta = IsZoomed(g_main) ? 0 : want - static_cast<int>(cl.bottom);
+  if (delta)
+    SetWindowPos(g_main, nullptr, 0, 0, wr.right - wr.left, (wr.bottom - wr.top) + delta,
+                 SWP_NOMOVE | SWP_NOZORDER);
+  ShowWindow(g_dock, open ? SW_SHOWNOACTIVATE : SW_HIDE);
+  // Read back the height the window really ended up with: the minimum the two columns
+  // ask for, or the screen, can both refuse what was asked, and then the band has to
+  // take the room there is instead of the room there was meant to be.
+  RECT cl2{};
+  GetClientRect(g_main, &cl2);
+  ApplyWindowHeight(static_cast<int>(cl2.bottom));
+  UpdateDockKey();
+  RefreshSequencerRow();
+}
+
 // ---------------------------------------------------------- timing panel
 // The groove belongs to the looper, not to the audio driver, so it lives on
 // the main window: one panel between the status line and the mixer.
@@ -2927,29 +3074,18 @@ void CreateTimingPanel(HWND h)
                    "andare a loop (Track:One-Shot).");
 
   // ------------------------------------------------------------- il sequencer
-  // Two keys under the groove, where the hands already are: one writes what the
-  // tracks do, the other plays it back on the giro. The line beside them is the
-  // only place that says how long the arrangement in the log really is.
+  // The keys of the register live in the dock under both columns; what stays here is
+  // the hand that opens it, on the row the panel has always ended with.
   const int seqLabel = ctlG + 20 + 8, seqCtl = seqLabel + kTextRow + 4;
   AddControl(h, "STATIC", "Sequencer", SS_LEFT, kTimingLeft, seqLabel, 160, kTextRow, 0,
              true, "Registra gli stati che dai alle piste, non il suono: la ripetizione "
                    "li rimette nell'ordine in cui li hai fatti, sugli stessi frame del "
                    "giro. L'audio resta quello che hai gia' preso.");
-  AddControl(h, "BUTTON", "Registra", BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
-             kTimingLeft, seqCtl, 96, 26, IDC_BTN_SEQ_ARM,
-             true, "Da' luce al registro: da adesso ogni pista che entra in presa, si "
-                   "mette a suonare, si sovraincide, si ferma o va in muto viene scritta "
-                   "col suo frame. Ripremuto, il registro si congela come e'.");
-  AddControl(h, "BUTTON", "Riproduci", BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
-             kTimingLeft + 104, seqCtl, 104, 26, IDC_BTN_SEQ_PLAY,
-             true, "Suona il registro: mette prima il mixer in silenzio, poi rifà i gesti "
-                   "sul confine del giro, uno dopo l'altro, e ritorna dal capo quando il "
-                   "giro del registro finisce. Una presa registrata diventa la pista che "
-                   "rientra e suona, non una ripresa nuova.");
-  AddControl(h, kReadoutClass, "vuoto", SS_LEFT, 240, seqCtl + 5, 160, kTextRow,
-             IDC_ST_SEQ, true,
-             "Quanti gesti sono nel registro e su quanti giri sta. Il conteggio riparte "
-             "quando lo armi di nuovo.");
+  AddControl(h, "BUTTON", "Pannello", BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,
+             kTimingLeft, seqCtl, 110, 26, IDC_BTN_SEQ_DOCK,
+             true, "Apre e chiude il pannello del sequencer sotto la finestra: li' stanno "
+                   "le due chiavi del registro e la lista dei gesti. La finestra cresce di "
+                   "quanto il pannello prende, le piste restano come sono.");
 }
 
 // WS_CLIPCHILDREN keeps the parent from wiping the controls, but hiding a slot
@@ -2972,8 +3108,8 @@ void RefreshSequencerRow()
   const unsigned n = g_seqCount.load(std::memory_order_relaxed);
   const int armed = state == kSeqRecording ? BST_CHECKED : BST_UNCHECKED;
   const int play = state == kSeqPlaying ? BST_CHECKED : BST_UNCHECKED;
-  HWND armBtn = GetDlgItem(g_main, IDC_BTN_SEQ_ARM);
-  HWND playBtn = GetDlgItem(g_main, IDC_BTN_SEQ_PLAY);
+  HWND armBtn = DockCtl(IDC_BTN_SEQ_ARM);
+  HWND playBtn = DockCtl(IDC_BTN_SEQ_PLAY);
   // A tick repaints the keys only when the engine moved, so the row can ride the
   // timer without flickering for nothing.
   if (armBtn && SendMessageA(armBtn, BM_GETCHECK, 0, 0) != armed)
@@ -2999,7 +3135,7 @@ void RefreshSequencerRow()
                   giri == 1 ? "giro" : "giri");
   else
     std::snprintf(text, sizeof(text), "vuoto");
-  HWND st = GetDlgItem(g_main, IDC_ST_SEQ);
+  HWND st = DockCtl(IDC_ST_SEQ);
   if (!st) return;
   char current[96] = {};
   GetWindowTextA(st, current, sizeof(current));
@@ -3993,6 +4129,11 @@ LRESULT CALLBACK ReadoutProc(HWND h, UINT m, WPARAM w, LPARAM l)
       InvalidateRect(h, nullptr, FALSE);
       return r;
     }
+    // A readout that answers its own hit-test keeps the hover note hung on the text.
+    // Hung on an area of the parent instead, the note stays where the line was before
+    // a resize moved it - which is exactly what the dock band does on every drag.
+    case WM_NCHITTEST:
+      return HTCLIENT;
     case WM_PAINT: {
       PAINTSTRUCT ps{};
       HDC win = BeginPaint(h, &ps);
@@ -4026,13 +4167,15 @@ LRESULT CALLBACK ReadoutProc(HWND h, UINT m, WPARAM w, LPARAM l)
   }
 }
 
-// The shortest window the mixer needs: the strips at their base pitch, and never
-// less than the session column. The hand can drag the window taller than this, not
-// shorter, and what it gains goes to the strips.
+// The shortest window the mixer needs: the strips at their base pitch, never less
+// than the session column, and with the dock open the band's own floor on top. The
+// hand can drag the window taller than this, not shorter, and what it gains goes to
+// the strips.
 int WindowHeightFor(int strips)
 {
   const int stripsBottom = kStripTop + strips * kRowHeightBase + kStripBottomPad;
-  return stripsBottom > kLeftBottom ? stripsBottom : kLeftBottom;
+  const int columns = stripsBottom > kLeftBottom ? stripsBottom : kLeftBottom;
+  return columns + (g_dockOpen ? kDockHeightMin : 0);
 }
 
 // Where the controls of one strip live for the pitch of the moment. A strip is built
@@ -4072,15 +4215,26 @@ void RelayoutStrips()
   if (g_main) InvalidateRect(g_main, nullptr, TRUE);
 }
 
-// Reads the height the window actually has and gives the mixer column its pitch.
-// Returns false when nothing moved, so a caller does not repaint for nothing.
+// Reads the height the window actually has and gives the mixer column its pitch, and
+// the dock its band. Returns false when nothing moved, so a caller does not repaint
+// for nothing.
 bool ApplyWindowHeight(int clientHeight)
 {
+  // The strips keep their floor and the dock keeps what it was handed: a window made
+  // shorter than both is the dock that gives way, never the mixer.
+  bool trimmed = false;
+  if (g_dockOpen) {
+    const int room = clientHeight - kStripAreaMin;
+    const int band = Clamp(room, kDockHeightMin, g_dockHeight);
+    if (band != g_dockHeight) { g_dockHeight = band; trimmed = true; }
+  }
   const int row = RowHeightForClient(clientHeight);
-  if (row == g_lay.rowHeight) return false;
-  FillStripLayout(row);
-  RelayoutStrips();
-  return true;
+  const bool grew = row != g_lay.rowHeight;
+  if (grew) FillStripLayout(row);
+  PlaceDock();
+  if (grew) RelayoutStrips();
+  else if (trimmed && g_dock) InvalidateRect(g_dock, nullptr, TRUE);
+  return grew || trimmed;
 }
 
 // Sizes the window for the full mixer, without ever taking height away: a window the
@@ -5484,6 +5638,139 @@ LRESULT CALLBACK MuteButtonProc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     case WM_GETDLGCODE:
       return DLGC_BUTTON;
+    default:
+      return DefWindowProcA(h, m, w, l);
+  }
+}
+
+// Three short lines in the middle of the grab band: the band is not a control, it is
+// the edge of the panel, and it says so the way the kit says everything - a shape,
+// not a word.
+void PaintDockGrip(HDC dc, const RECT& rc)
+{
+  RECT band{rc.left, rc.top, rc.right, rc.top + kDockSplitter};
+  FillRect(dc, &band, RBrush(rn::surface_chrome_alt(g_pal)));
+  HGDIOBJ old = SelectObject(dc, RPen(rn::text_muted(g_pal), 1));
+  const int cx = (rc.left + rc.right) / 2;
+  for (int i = -1; i <= 1; ++i)
+    for (int row = 0; row < 2; ++row) {
+      const int x = cx + i * 16, y = band.top + 2 + row * 2;
+      MoveToEx(dc, x - 6, y, nullptr);
+      LineTo(dc, x + 7, y);
+    }
+  SelectObject(dc, old);
+}
+
+LRESULT CALLBACK DockProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+  switch (m) {
+    case WM_ERASEBKGND:
+      return 1;                        // WM_PAINT covers the whole area
+    case WM_PAINT: {
+      PAINTSTRUCT ps{};
+      HDC win = BeginPaint(h, &ps);
+      Offscreen buf(h, win);
+      HDC dc = buf.dc();
+      RECT rc{};
+      GetClientRect(h, &rc);
+      FillRect(dc, &rc, RBrush(rn::surface_base(g_pal)));
+      PaintDockGrip(dc, rc);
+      buf.Present();
+      EndPaint(h, &ps);
+      return 0;
+    }
+    case WM_SIZE: {
+      const int width = LOWORD(l), height = HIWORD(l);
+      if (height <= 0) return 0;
+      MoveWindow(GetDlgItem(h, IDC_ST_DOCK_FRAME), 0, kDockSplitter, width,
+                 height - kDockSplitter, TRUE);
+      const int row = kDockSplitter + kDockCaption + kDockKeyGap;
+      MoveWindow(GetDlgItem(h, IDC_BTN_SEQ_ARM), 10, row, 96, kDockKeyRow, TRUE);
+      MoveWindow(GetDlgItem(h, IDC_BTN_SEQ_PLAY), 114, row, 104, kDockKeyRow, TRUE);
+      const int textW = width - 228 - 12 > 60 ? width - 228 - 12 : 60;
+      MoveWindow(GetDlgItem(h, IDC_ST_SEQ), 228, row + (kDockKeyRow - kTextRow) / 2, textW,
+                 kTextRow, TRUE);
+      return 0;
+    }
+    case WM_SETCURSOR:
+      // The band is worth a cursor of its own: the hand has to know it found the edge
+      // before it pulls, not after.
+      if (LOWORD(l) == HTCLIENT) {
+        POINT pt{};
+        GetCursorPos(&pt);
+        ScreenToClient(h, &pt);
+        if (pt.y < kDockSplitter) {
+          SetCursor(LoadCursor(nullptr, IDC_SIZENS));
+          return 1;
+        }
+      }
+      return DefWindowProcA(h, m, w, l);
+    case WM_LBUTTONDOWN: {
+      POINT sp{};
+      GetCursorPos(&sp);
+      POINT pt = sp;
+      ScreenToClient(h, &pt);
+      if (pt.y >= kDockSplitter) return DefWindowProcA(h, m, w, l);
+      g_dockDrag = true;
+      g_dockDragY = sp.y;
+      g_dockDragBand = g_dockHeight;
+      RECT wr{};
+      GetWindowRect(g_main, &wr);
+      g_dockDragWin = wr.bottom - wr.top;
+      SetCapture(h);
+      return 0;
+    }
+    case WM_MOUSEMOVE: {
+      if (!g_dockDrag || GetCapture() != h) return 0;
+      POINT sp{};
+      GetCursorPos(&sp);
+      RECT wr{};
+      GetWindowRect(g_main, &wr);
+      const int dy = static_cast<int>(sp.y) - g_dockDragY;
+      int band = Clamp(g_dockDragBand + dy, kDockHeightMin, kDockHeightMax);
+      int winH = g_dockDragWin + (band - g_dockDragBand);
+      HMONITOR mon = MonitorFromWindow(g_main, MONITOR_DEFAULTTONEAREST);
+      MONITORINFO mi{};
+      mi.cbSize = sizeof(mi);
+      if (GetMonitorInfo(mon, &mi) && winH > mi.rcWork.bottom - wr.top)
+        winH = mi.rcWork.bottom - wr.top;   // the bottom stops at the screen, not before it
+      if (band == g_dockHeight && winH == wr.bottom - wr.top) return 0;
+      g_dockHeight = band;
+      SetWindowPos(g_main, nullptr, 0, 0, wr.right - wr.left, winH, SWP_NOMOVE | SWP_NOZORDER);
+      // The screen owns the bottom edge: when it stops the window, the band takes what
+      // the window actually got rather than what the hand asked for.
+      RECT cl{};
+      GetClientRect(g_main, &cl);
+      ApplyWindowHeight(static_cast<int>(cl.bottom));
+      return 0;
+    }
+    case WM_LBUTTONUP:
+      if (!g_dockDrag) return DefWindowProcA(h, m, w, l);
+      g_dockDrag = false;
+      if (GetCapture() == h) ReleaseCapture();
+      return 0;
+    case WM_LBUTTONDBLCLK: {
+      POINT sp{};
+      GetCursorPos(&sp);
+      POINT pt = sp;
+      ScreenToClient(h, &pt);
+      if (pt.y >= kDockSplitter) return DefWindowProcA(h, m, w, l);
+      SetDockOpen(false);   // the same gesture that opens a dock closes it back
+      return 0;
+    }
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLORLISTBOX:
+      return reinterpret_cast<LRESULT>(
+          ThemeColor(reinterpret_cast<HWND>(l), reinterpret_cast<HDC>(w)));
+    case WM_COMMAND:
+      // The keys belong to the sequencer, and the sequencer answers to the main
+      // window: the band only passes the note along.
+      return SendMessageW(g_main, WM_COMMAND, w, l);
+    case WM_DESTROY:
+      if (g_dock == h) g_dock = nullptr;
+      return 0;
     default:
       return DefWindowProcA(h, m, w, l);
   }
@@ -7311,7 +7598,7 @@ void ShowSplash()
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     RECT rc{ 0, 0, kSplashWidth, kSplashHeight };
     AdjustWindowRect(&rc, style, FALSE);
-    const int w = rc.right - rc.left;
+    int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
     g_splash = CreateWindowExA(0, kSplashClass, kAppTitle, style,
                                CW_USEDEFAULT, CW_USEDEFAULT, w, h,
@@ -7327,8 +7614,18 @@ void ShowSplash()
       AdjustWindowRect(&grown, style, FALSE);
       h = grown.bottom - grown.top;
     }
-    const int screenH = GetSystemMetrics(SM_CYSCREEN);
-    if (h > screenH - 20) h = screenH - 20;
+    // The limit is the desktop the person actually has, not the panel: under the
+    // taskbar and off the monitor the guide would show half of itself and say nothing
+    // about the missing half.
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    RECT work = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+    if (GetMonitorInfo(MonitorFromWindow(g_main ? g_main : GetDesktopWindow(),
+                                         MONITOR_DEFAULTTONEAREST),
+                       &mi))
+      work = mi.rcWork;
+    if (w > (work.right - work.left) - 20) w = (work.right - work.left) - 20;
+    if (h > (work.bottom - work.top) - 20) h = (work.bottom - work.top) - 20;
 
     int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
     if (g_main) {
@@ -7336,10 +7633,10 @@ void ShowSplash()
       if (GetWindowRect(g_main, &owner)) {
         const int ow = static_cast<int>(owner.right - owner.left);
         const int oh = static_cast<int>(owner.bottom - owner.top);
-        x = Clamp(static_cast<int>(owner.left) + (ow - w) / 2,
-                  0, GetSystemMetrics(SM_CXSCREEN) - w);
-        y = Clamp(static_cast<int>(owner.top) + (oh - h) / 2,
-                  0, screenH - h);
+        x = Clamp(static_cast<int>(owner.left) + (ow - w) / 2, static_cast<int>(work.left),
+                  static_cast<int>(work.right) - w);
+        y = Clamp(static_cast<int>(owner.top) + (oh - h) / 2, static_cast<int>(work.top),
+                  static_cast<int>(work.bottom) - h);
       }
     }
     SetWindowPos(g_splash, nullptr, x, y, w, h, SWP_NOZORDER);
@@ -7369,8 +7666,12 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
           ThemeColor(reinterpret_cast<HWND>(l), reinterpret_cast<HDC>(w)));
     case WM_ACTIVATE:
       // Chi cambia schermata non deve dover passare sopra al palloncino per
-      // chiuderlo: si sfila da solo quando la finestra perde l'attivazione.
-      if (LOWORD(w) == WA_INACTIVE) PopTips(h);
+      // chiuderlo: si sfila da solo quando la finestra perde l'attivazione.  Il
+      // pannello ha la sua schiera di note, agganciate a lui, quindi si sfila pure.
+      if (LOWORD(w) == WA_INACTIVE) {
+        PopTips(h);
+        if (g_dock) PopTips(g_dock);
+      }
       break;
     case kMsgTempoTyped:
       OnTempoEditChanged(reinterpret_cast<HWND>(w));
@@ -7484,6 +7785,7 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                  true, "Che cosa sta facendo il programma in questo momento: driver, "
                        "canali e avvisi.");
       CreateTimingPanel(h);
+      CreateDock(h);
       AddControl(h, "STATIC", "Sessione", SS_LEFT, 10, kTimingTop + kTimingHeight + 8,
                  120, 18, 0, true,
                  "Riassunto del tempo in uso: BPM, battute e durata del giro.");
@@ -7606,6 +7908,12 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (id == IDC_BTN_SEQ_ARM) SequencerToggleArm();
         else SequencerTogglePlay();
         RefreshSequencerRow();
+        break;
+      }
+      // The key opens the band the two live in. What the window ends up tall is the
+      // dock's business, not the key's, so the state is read back after the change.
+      if (note == BN_CLICKED && id == IDC_BTN_SEQ_DOCK) {
+        SetDockOpen(SendMessageA(reinterpret_cast<HWND>(l), BM_GETCHECK, 0, 0) == BST_CHECKED);
         break;
       }
       // The row of numbers picks which channel the parameters below edit.
@@ -7752,6 +8060,15 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
   wc.lpszClassName = kSplashClass;
   wc.hbrBackground = nullptr;   // PaintSplash owns the background
   RegisterClassA(&wc);
+
+  // The dock wants its double clicks (one on the grab band shuts it) and a full
+  // repaint when the window it hangs off changes shape.
+  WNDCLASSA dwc = wc;
+  dwc.style         = CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW;
+  dwc.lpfnWndProc   = &DockProc;
+  dwc.lpszClassName = kDockClass;
+  dwc.hbrBackground = nullptr;   // DockProc owns the whole band
+  RegisterClassA(&dwc);
 
   if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
   if (SUCCEEDED(MFStartup(MF_VERSION))) g_mfReady = true;

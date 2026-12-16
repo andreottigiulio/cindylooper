@@ -49,6 +49,12 @@ public class T2 {
   public static int IdOf(IntPtr h){ return h==IntPtr.Zero ? 0 : GetDlgCtrlID(h); }
   public static bool Enabled(IntPtr h){ return h!=IntPtr.Zero && IsWindowEnabled(h); }
   public static string Cls(IntPtr h){ if(h==IntPtr.Zero) return "nessuna"; var sb=new StringBuilder(256); GetClassNameW(h,sb,256); return sb.ToString(); }
+  // Il pannello del sequencer e' un figlio della finestra: EnumWindows non lo vede
+  // e GetDlgItem della main non trova le sue chiavi.
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr p, EnumWindowsProc cb, IntPtr l);
+  public static IntPtr Child(IntPtr parent, string cls){ IntPtr f=IntPtr.Zero;
+    EnumChildWindows(parent,(c,l)=>{ var n=new StringBuilder(256); GetClassNameW(c,n,256);
+      if(n.ToString()==cls && IsWindowVisible(c)){f=c;return false;} return true;},IntPtr.Zero); return f;}
   // Il centro di un controllo: la sonda segue il rect reale, mai un pixel fisso.
   public static int[] Center(IntPtr c){ RECT r; GetWindowRect(c,out r); return new int[]{(r.L+r.R)/2,(r.T+r.B)/2}; }
   public static string Rect(IntPtr c){ RECT r; GetWindowRect(c,out r); return r.L + "," + r.T + "-" + r.R + "," + r.B; }
@@ -216,7 +222,10 @@ function Test-Options([IntPtr]$o, [uint32]$procId) {
 if ($o -ne [IntPtr]::Zero) { Test-Options $o $procId } else { Write-Output '  (opzioni non aperta dal programma)' }
 
 # ------------------------------------------------------------ la colonna di sinistra
-[T2]::SetWindowPos($h, [IntPtr](-1), 60, 60, 0, 0, 0x0001 -bor 0x0200) | Out-Null
+# In alto a sinistra, con il bordo di sotto lontano dal fondo dello schermo: il
+# pannello del sequencer apre la finestra verso il basso e li' sotto il palloncino
+# deve avere lo spazio per uscire.
+[T2]::SetWindowPos($h, [IntPtr](-1), 40, 20, 0, 0, 0x0001 -bor 0x0200) | Out-Null
 [T2]::SetForegroundWindow($h) | Out-Null
 Start-Sleep -Milliseconds 500
 
@@ -242,9 +251,22 @@ Hover 'Loop sync'        2124 'capo del loop'        $h $procId
 Hover 'Reverse'          2122 'ultimo campione'      $h $procId
 Hover 'One shot'         2123 'una volta sola'       $h $procId
 Hover 'Avvio di gruppo'  2061 'TUTTI AVVIA'          $h $procId
-Hover 'Sequencer: Registra'   2150 'luce al registro'  $h $procId
-Hover 'Sequencer: Riproduci'  2151 'mette prima il mixer in silenzio' $h $procId
-Hover 'Sequencer: riga'       2152 'Quanti gesti'      $h $procId
+# ------------------------------------------------------------------- il pannello
+# Il registro non sta piu' sulla finestra: la chiave "Pannello" apre la banda dockata
+# sotto le due colonne e li' stanno i suoi controlli.  Il palloncino di una finestra
+# figlia deve comunque uscire, perche' il possessore della nota e' la finestra vera.
+Hover 'Sequencer: chiave pannello' 2153 'Apre e chiude il pannello' $h $procId
+[void][T2]::SendMessageW([T2]::GetDlgItem($h, 2153), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)   # BM_CLICK
+Start-Sleep -Milliseconds 600
+$dock = [T2]::Child($h, 'CindyLooperDock')
+Check "il pannello si e' aperto" ($dock -ne [IntPtr]::Zero) ('hwnd=' + $dock)
+if ($dock -ne [IntPtr]::Zero) {
+  Hover 'Sequencer: Registra'   2150 'luce al registro'  $dock $procId
+  Hover 'Sequencer: Riproduci'  2151 'mette prima il mixer in silenzio' $dock $procId
+  Hover 'Sequencer: riga'       2152 'Quanti gesti'      $dock $procId
+} else {
+  Check 'Sequencer: Registra' $false 'pannello chiuso, niente da sorvolare'
+}
 
 # -------------------------------------------------------------------- le strisce
 foreach ($i in 0..7) {

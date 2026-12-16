@@ -57,6 +57,14 @@ public class W2 {
   public static void Key(IntPtr h,int vk,int repeat){
     PostMessageW(h,0x100,(IntPtr)vk,(IntPtr)(repeat<<30)); } // WM_KEYDOWN
   public static string Cls(IntPtr h){ var sb=new StringBuilder(64); GetClassNameW(h,sb,64); return sb.ToString(); }
+  // Il pannello del sequencer e' un figlio della finestra, non una finestra sua:
+  // EnumWindows non lo vede, e GetDlgItem della main non trova le sue chiavi.
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr p, EnumWindowsProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr h);
+  public static IntPtr Child(IntPtr parent, string cls){ IntPtr f=IntPtr.Zero;
+    EnumChildWindows(parent,(c,l)=>{ var n=new StringBuilder(64); GetClassNameW(c,n,64);
+      if(n.ToString()==cls && IsWindowVisible(c)){f=c;return false;} return true;},IntPtr.Zero); return f;}
+  public static int[] Box(IntPtr h){ RECT r; GetWindowRect(h,out r); return new int[]{r.L,r.T,r.R,r.B}; }
   // The tempo box is an edit with a format filter, so a probe has to type the way
   // a person does: EM_SETSEL to pick what to replace, WM_CHAR one glyph at a time
   // through the filter, VK_RETURN to hand it over.
@@ -429,28 +437,56 @@ Check "seconda pressione: il tasto si rilascia" ([W2]::GetCheck($meta) -eq 0) ("
 Check "terza pressione: il metronomo e' di nuovo giu'" ([W2]::GetCheck($meta) -eq 1) ("check=" + [W2]::GetCheck($meta))
 
 # ----------------------------------------------------------------- il sequencer
-# Under the groove, where the hands already are: two latching keys and the line
-# that says what the log holds. The row is a keyboard row like the metronome, so
-# it has to carry the same BS_AUTOCHECKBOX (3) + BS_PUSHLIKE (0x1000) face, and it
-# has to sit between One shot and the session readout rather than on top of either.
-$seqArm = [W2]::GetDlgItem($h, 2150)
-$seqPlay = [W2]::GetDlgItem($h, 2151)
-$seqLine = [W2]::GetDlgItem($h, 2152)
+# Il registro non vive piu' sulla finestra: sta nel pannello dockato sotto le due
+# colonne, e la chiave "Pannello" lo apre.  Prima di parlare delle sue chiavi il
+# pannello va aperto, perche' chiuso i controlli non sono a portata di mano.
+$panelKey = [W2]::GetDlgItem($h, 2153)
+Check "la chiave del pannello c'e'" ($panelKey -ne [IntPtr]::Zero) ("classe='" + [W2]::Cls($panelKey) + "' testo='" + [W2]::Txt($panelKey) + "'")
+$pstyle = [W2]::Style($panelKey)
+Check "il pannello lo apre una chiave a scatto" ((($pstyle -band 0xF) -eq 3) -and (($pstyle -band 0x1000) -ne 0)) ("stile=0x" + $pstyle.ToString('X8'))
+Check "il pannello parte chiuso" ([W2]::Child($h, 'CindyLooperDock') -eq [IntPtr]::Zero) ("figlio visibile=" + [W2]::Child($h, 'CindyLooperDock'))
+function Pitch([IntPtr]$main) { [Math]::Round((([W2]::Box([W2]::GetDlgItem($main, 4207))[1]) -
+  ([W2]::Box([W2]::GetDlgItem($main, 4200))[1])) / 7) }
+$pitchClosed = Pitch $h
+$winClosed = [W2]::Box($h)[3] - [W2]::Box($h)[1]
+[W2]::Click($panelKey); Start-Sleep -Milliseconds 500
+$dock = [W2]::Child($h, 'CindyLooperDock')
+Check "la chiave apre il pannello" ($dock -ne [IntPtr]::Zero) ("hwnd=" + $dock)
+if ($dock -eq [IntPtr]::Zero) { Write-Output '  FAIL: senza pannello le chiavi del registro non si provano'; $fail++ }
+$dbox = [W2]::Box($dock)
+# Sotto le colonne, non sopra: la riga che stava in fondo al pannello tempo ora e'
+# li', e la finestra e' cresciuta di quanto il pannello ha preso senza toccare il
+# passo delle piste, che e' la misura le mani gia' conoscono.
+Check "il pannello sta sotto la griglia" ($dbox[1] -ge [W2]::Bottom($h, 1004))
+  ("pannello " + $dbox[1] + ", griglia fino a " + [W2]::Bottom($h, 1004))
+Check "il pannello non tocca la misura delle piste" ((Pitch $h) -eq $pitchClosed) ("passo $pitchClosed -> " + (Pitch $h))
+Check "la finestra e' cresciuta del pannello" (([W2]::Box($h)[3] - [W2]::Box($h)[1]) -gt $winClosed + 60)
+  ("finestra $winClosed -> " + ([W2]::Box($h)[3] - [W2]::Box($h)[1]))
+# Two latching keys and the line that says what the log holds. The keys are a
+# keyboard row like the metronome, so they have to carry the same BS_AUTOCHECKBOX
+# (3) + BS_PUSHLIKE (0x1000) face, and the line has to sit beside them rather than
+# on top of either.
+$seqArm = [W2]::GetDlgItem($dock, 2150)
+$seqPlay = [W2]::GetDlgItem($dock, 2151)
+$seqLine = [W2]::GetDlgItem($dock, 2152)
 Check "chiave Registra presente" ($seqArm -ne [IntPtr]::Zero) ("classe='" + [W2]::Cls($seqArm) + "' testo='" + [W2]::Txt($seqArm) + "'")
 Check "chiave Riproduci presente" ($seqPlay -ne [IntPtr]::Zero) ("classe='" + [W2]::Cls($seqPlay) + "' testo='" + [W2]::Txt($seqPlay) + "'")
 Check "riga di stato presente" (([W2]::Cls($seqLine) -eq 'CindyLooperReadout')) ("classe='" + [W2]::Cls($seqLine) + "'")
+Check "le chiavi stanno nel pannello" ([W2]::GetParent($seqArm) -eq $dock)
+  ("genitore=" + [W2]::GetParent($seqArm) + " pannello=" + $dock)
+Check "sulla finestra le chiavi non ci sono piu'" ([W2]::GetDlgItem($h, 2150) -eq [IntPtr]::Zero)
+  ("id 2150 sulla finestra=" + [W2]::GetDlgItem($h, 2150))
 foreach ($pair in @(@(2150, 'Registra'), @(2151, 'Riproduci'))) {
-  $st = [W2]::Style([W2]::GetDlgItem($h, $pair[0]))
+  $st = [W2]::Style([W2]::GetDlgItem($dock, $pair[0]))
   Check ("'" + $pair[1] + "' e' una chiave a scatto") ((($st -band 0xF) -eq 3) -and (($st -band 0x1000) -ne 0)) ("stile=0x" + $st.ToString('X8'))
 }
-Check "la riga sta sotto One shot" ([W2]::Bottom($h, 2123) -le [W2]::Top($h, 2150))
-  ("oneshot=" + [W2]::Bottom($h, 2123) + " riga=" + [W2]::Top($h, 2150))
-Check "la riga sta sopra il readout sessione" ([W2]::Bottom($h, 2150) -lt [W2]::Top($h, 1004))
-  ("riga=" + [W2]::Bottom($h, 2150) + " sessione=" + [W2]::Top($h, 1004))
-Check "chiavi in ordine, stato a destra" ([W2]::CenterX($h, 2150) -lt [W2]::CenterX($h, 2151) -and
-  [W2]::CenterX($h, 2151) -lt [W2]::CenterX($h, 2152)) ("x=" + [W2]::CenterX($h, 2150) + "," + [W2]::CenterX($h, 2151) + "," + [W2]::CenterX($h, 2152))
-Check "stato centrato sulla riga delle chiavi" ([Math]::Abs([W2]::CenterY($h, 2152) - [W2]::CenterY($h, 2150)) -le 2)
-  ("y=" + [W2]::CenterY($h, 2152) + " contro " + [W2]::CenterY($h, 2150))
+Check "il pannello sta sotto One shot" ($dbox[1] -ge [W2]::Bottom($h, 2123))
+  ("oneshot=" + [W2]::Bottom($h, 2123) + " pannello=" + $dbox[1])
+$ab = [W2]::Box($seqArm); $pb = [W2]::Box($seqPlay); $lb = [W2]::Box($seqLine)
+Check "chiavi in ordine, stato a destra" (($ab[0] -lt $pb[0]) -and ($pb[0] -lt $lb[0]))
+  ("x=" + $ab[0] + "," + $pb[0] + "," + $lb[0])
+Check "stato centrato sulla riga delle chiavi" ([Math]::Abs((($lb[1] + $lb[3])/2) - (($ab[1] + $ab[3])/2)) -le 2)
+  ("y=" + (($lb[1] + $lb[3])/2) + " contro " + (($ab[1] + $ab[3])/2))
 # A session that never wrote a gesture has nothing to replay: the line says so and
 # the key that would silence the mixer for nothing stays out of reach.
 $seqTxt0 = [W2]::Txt($seqLine)
@@ -458,7 +494,7 @@ Check "registro vuoto all'avvio" ($seqTxt0 -eq 'vuoto') ("'" + $seqTxt0 + "'")
 Check "senza gesti Riproduci e' spento" (-not [W2]::Enabled($seqPlay)) ("attivo=" + [W2]::Enabled($seqPlay))
 [W2]::Click($seqArm); Start-Sleep -Milliseconds 300
 Check "Registra resta giu'" ([W2]::GetCheck($seqArm) -eq 1) ("check=" + [W2]::GetCheck($seqArm))
-$seqTxt1 = [W2]::Txt([W2]::GetDlgItem($h, 2152))
+$seqTxt1 = [W2]::Txt([W2]::GetDlgItem($dock, 2152))
 Check "il registro dice che e' acceso" ($seqTxt1 -match 'registro acceso') ("'" + $seqTxt1 + "'")
 # The mute of the track is the gesture this build can capture by keyboard, and the
 # line has to count it - the engine owns the number, the panel only reports it.
@@ -466,35 +502,35 @@ Check "il registro dice che e' acceso" ($seqTxt1 -match 'registro acceso') ("'" 
 Start-Sleep -Milliseconds 300
 [W2]::Key($h, 0x5A, 0); Start-Sleep -Milliseconds 400
 [W2]::Key($h, 0x5A, 0); Start-Sleep -Milliseconds 400
-$seqTxt2 = [W2]::Txt([W2]::GetDlgItem($h, 2152))
+$seqTxt2 = [W2]::Txt([W2]::GetDlgItem($dock, 2152))
 Check "due pressioni di Z, due gesti nel registro" ($seqTxt2 -match 'registro acceso: 2 gesti') ("'" + $seqTxt2 + "'")
-[W2]::Click([W2]::GetDlgItem($h, 2150)); Start-Sleep -Milliseconds 300
-Check "seconda pressione: il registro si congela" ([W2]::GetCheck([W2]::GetDlgItem($h, 2150)) -eq 0)
-  ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2150)))
-$seqTxt3 = [W2]::Txt([W2]::GetDlgItem($h, 2152))
+[W2]::Click([W2]::GetDlgItem($dock, 2150)); Start-Sleep -Milliseconds 300
+Check "seconda pressione: il registro si congela" ([W2]::GetCheck([W2]::GetDlgItem($dock, 2150)) -eq 0)
+  ("check=" + [W2]::GetCheck([W2]::GetDlgItem($dock, 2150)))
+$seqTxt3 = [W2]::Txt([W2]::GetDlgItem($dock, 2152))
 Check "la riga dice su quanti giri sta" ($seqTxt3 -match '^2 gesti su [0-9]+ (giro|giri)$') ("'" + $seqTxt3 + "'")
-Check "con i gesti Riproduci diventa raggiungibile" ([W2]::Enabled([W2]::GetDlgItem($h, 2151))) ("attivo=" + [W2]::Enabled([W2]::GetDlgItem($h, 2151)))
+Check "con i gesti Riproduci diventa raggiungibile" ([W2]::Enabled([W2]::GetDlgItem($dock, 2151))) ("attivo=" + [W2]::Enabled([W2]::GetDlgItem($dock, 2151)))
 # Frozen means frozen: what the hand does to the mixer after the release must not
 # lengthen the arrangement that was just written.
 [W2]::SetForegroundWindow($h) | Out-Null
 Start-Sleep -Milliseconds 300
 [W2]::Key($h, 0x5A, 0); Start-Sleep -Milliseconds 400
-Check "con il registro spento nessun gesto si aggiunge" ([W2]::Txt([W2]::GetDlgItem($h, 2152)) -eq $seqTxt3)
-  ("'" + [W2]::Txt([W2]::GetDlgItem($h, 2152)) + "' contro '" + $seqTxt3 + "'")
-[W2]::Click([W2]::GetDlgItem($h, 2151)); Start-Sleep -Milliseconds 400
-Check "Riproduci resta giu'" ([W2]::GetCheck([W2]::GetDlgItem($h, 2151)) -eq 1) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2151)))
-Check "la riga passa a in riproduzione" ([W2]::Txt([W2]::GetDlgItem($h, 2152)) -match '^in riproduzione: 2 gesti$')
-  ("'" + [W2]::Txt([W2]::GetDlgItem($h, 2152)) + "'")
-Check "riprendo, Registra resta su" ([W2]::GetCheck([W2]::GetDlgItem($h, 2150)) -eq 0) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2150)))
+Check "con il registro spento nessun gesto si aggiunge" ([W2]::Txt([W2]::GetDlgItem($dock, 2152)) -eq $seqTxt3)
+  ("'" + [W2]::Txt([W2]::GetDlgItem($dock, 2152)) + "' contro '" + $seqTxt3 + "'")
+[W2]::Click([W2]::GetDlgItem($dock, 2151)); Start-Sleep -Milliseconds 400
+Check "Riproduci resta giu'" ([W2]::GetCheck([W2]::GetDlgItem($dock, 2151)) -eq 1) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($dock, 2151)))
+Check "la riga passa a in riproduzione" ([W2]::Txt([W2]::GetDlgItem($dock, 2152)) -match '^in riproduzione: 2 gesti$')
+  ("'" + [W2]::Txt([W2]::GetDlgItem($dock, 2152)) + "'")
+Check "riprendo, Registra resta su" ([W2]::GetCheck([W2]::GetDlgItem($dock, 2150)) -eq 0) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($dock, 2150)))
 # A replay is not a new recording: the log stays the one it is reading from.
 [W2]::SetForegroundWindow($h) | Out-Null
 Start-Sleep -Milliseconds 300
 [W2]::Key($h, 0x5A, 0); Start-Sleep -Milliseconds 400
-Check "in riproduzione il registro non cresce" ([W2]::Txt([W2]::GetDlgItem($h, 2152)) -match '^in riproduzione: 2 gesti$')
-  ("'" + [W2]::Txt([W2]::GetDlgItem($h, 2152)) + "'")
-[W2]::Click([W2]::GetDlgItem($h, 2151)); Start-Sleep -Milliseconds 400
-Check "Riproduci si rilascia" ([W2]::GetCheck([W2]::GetDlgItem($h, 2151)) -eq 0) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($h, 2151)))
-Check "la riga torna al conteggio" ([W2]::Txt([W2]::GetDlgItem($h, 2152)) -eq $seqTxt3) ("'" + [W2]::Txt([W2]::GetDlgItem($h, 2152)) + "'")
+Check "in riproduzione il registro non cresce" ([W2]::Txt([W2]::GetDlgItem($dock, 2152)) -match '^in riproduzione: 2 gesti$')
+  ("'" + [W2]::Txt([W2]::GetDlgItem($dock, 2152)) + "'")
+[W2]::Click([W2]::GetDlgItem($dock, 2151)); Start-Sleep -Milliseconds 400
+Check "Riproduci si rilascia" ([W2]::GetCheck([W2]::GetDlgItem($dock, 2151)) -eq 0) ("check=" + [W2]::GetCheck([W2]::GetDlgItem($dock, 2151)))
+Check "la riga torna al conteggio" ([W2]::Txt([W2]::GetDlgItem($dock, 2152)) -eq $seqTxt3) ("'" + [W2]::Txt([W2]::GetDlgItem($dock, 2152)) + "'")
 # Replay stops the tracks it owns, and a cycle ends on the last gesture written: the
 # row has to leave the strip as the player left it, not mute it for the rest of the run.
 $rdStop = [W2]::Txt([W2]::GetDlgItem($h, 4200))
