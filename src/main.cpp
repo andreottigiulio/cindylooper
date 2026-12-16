@@ -255,27 +255,50 @@ constexpr int    kStripTop         = 10;    // first strip, aligned with the top
 constexpr int    kWinWidth         = kStripLeft + kRowWidth + 12;
 constexpr int    kLeftBottom       = kMasterTop + kMasterHeight + 8;
 // One strip's pitch and the vertical placement inside it. The mixer column is
-// filled, not padded: the eight strips share the height of the session column
-// from kStripTop down to kLeftBottom, so no empty band is left under Ch 8. The
-// frame keeps a gap between rows; the name band stays pinned to its top and the
-// keys (round button, stop, undo, mute, fader) are centred in the room under it, all
-// four still on the same centre line they had in the 64 px row.
+// filled, not padded: the eight strips share the height of the window from kStripTop
+// down to its bottom edge, so no empty band is left under Ch 8. The frame keeps a gap
+// between rows; the name band stays pinned to its top and the keys (round button,
+// stop, undo, mute, fader) are centred in the room under it.
 constexpr int    kStripGap         = 6;     // space between one frame and the next
 constexpr int    kStripBottomPad   = 4;     // the column ends level with the master row
-constexpr int    kRowHeight        = (kLeftBottom - kStripTop - kStripBottomPad) / kMaxMixerChannels;
-constexpr int    kFrameHeight      = kRowHeight - kStripGap;
-constexpr int    kKeysCenter       = (kStripBandTop + kStripBandHeight + kFrameHeight) / 2;
-constexpr int    kBtnTop           = kKeysCenter - kBtnSize / 2;
-constexpr int    kStopTop          = kKeysCenter - kStopSize / 2;
-constexpr int    kUndoTop          = kKeysCenter - kUndoSize / 2;
-constexpr int    kMuteTop          = kKeysCenter - kMuteSize / 2;
-constexpr int    kFaderTop         = kKeysCenter - kFaderHeight / 2;
-constexpr int    kMeterTop         = kStripBandTop + (kStripBandHeight - kMeterHeight) / 2;
-// The scale of the fader sits under it, in what the frame leaves free below the keys:
-// a tick every 4 px of the band and one row of DejaVu under them, which is exactly the
-// reference strip's 3 / 0 / -3 / -12 / -36 laid sideways.
-constexpr int    kScaleTop         = kFaderTop + kFaderHeight;
-constexpr int    kScaleHeight      = kFrameHeight - kScaleTop;
+// The shortest pitch a strip can be given and still own everything it shows: the
+// name band, the keys centred under it and the decibel scale under the fader. This
+// is also what the window opens with, and what it refuses to shrink below.
+constexpr int    kRowHeightBase    = (kLeftBottom - kStripTop - kStripBottomPad) / kMaxMixerChannels;
+// Everything below is derived from the pitch, so it lives in one place and moves
+// with the window instead of being written into the stone of a constexpr. The struct
+// computes itself at the base pitch on the way in: a strip created before the first
+// WM_SIZE must not be placed by a layout that was never filled.
+struct StripLayout {
+  int rowHeight, frameHeight, keysCenter;
+  int btnTop, stopTop, undoTop, muteTop, faderTop, meterTop, scaleTop, scaleHeight;
+  explicit StripLayout(int row = kRowHeightBase) { Apply(row); }
+  void Apply(int row)
+  {
+    rowHeight = row;
+    frameHeight = row - kStripGap;
+    keysCenter = (kStripBandTop + kStripBandHeight + frameHeight) / 2;
+    btnTop = keysCenter - kBtnSize / 2;
+    stopTop = keysCenter - kStopSize / 2;
+    undoTop = keysCenter - kUndoSize / 2;
+    muteTop = keysCenter - kMuteSize / 2;
+    faderTop = keysCenter - kFaderHeight / 2;
+    meterTop = kStripBandTop + (kStripBandHeight - kMeterHeight) / 2;
+    scaleTop = faderTop + kFaderHeight;
+    scaleHeight = frameHeight - scaleTop;
+  }
+};
+StripLayout g_lay;
+
+// The pitch the mixer column gets from a window of this client height: never less
+// than the base, so a strip cannot be squeezed out of its own controls.
+int RowHeightForClient(int clientHeight)
+{
+  const int row = (clientHeight - kStripTop - kStripBottomPad) / kMaxMixerChannels;
+  return row > kRowHeightBase ? row : kRowHeightBase;
+}
+
+void FillStripLayout(int rowHeight) { g_lay.Apply(rowHeight); }
 
 // First-run guide window ("splash"). Pure GDI text, so the exe needs no .rc.
 // 420 px: five steps plus the version note have to fit without the note
@@ -4003,21 +4026,77 @@ LRESULT CALLBACK ReadoutProc(HWND h, UINT m, WPARAM w, LPARAM l)
   }
 }
 
-// The window is as tall as the taller of its two columns. With the pitch derived
-// from kLeftBottom the eight strips end exactly where the master row does, so the
-// session column is the taller one and the height never moves.
+// The shortest window the mixer needs: the strips at their base pitch, and never
+// less than the session column. The hand can drag the window taller than this, not
+// shorter, and what it gains goes to the strips.
 int WindowHeightFor(int strips)
 {
-  const int stripsBottom = kStripTop + strips * kRowHeight + kStripBottomPad;
+  const int stripsBottom = kStripTop + strips * kRowHeightBase + kStripBottomPad;
   return stripsBottom > kLeftBottom ? stripsBottom : kLeftBottom;
 }
 
-// Sizes the window for the full mixer.
+// Where the controls of one strip live for the pitch of the moment. A strip is built
+// with nothing but these rectangles, so the window can be dragged and the column
+// simply answers: the name band stays on top, the keys stay centred under it, and the
+// decibel scale takes whatever the frame leaves free under the fader.
+void PlaceStrip(int idx)
+{
+  MixerChannel& ch = g_mixer.ch[idx];
+  const int x = kStripLeft;
+  const int y = kStripTop + idx * g_lay.rowHeight;
+  const int faderW = kRowWidth - kFaderLeft - 8;
+  if (ch.frame) MoveWindow(ch.frame, x, y, kRowWidth, g_lay.frameHeight, TRUE);
+  if (ch.label) MoveWindow(ch.label, x + kStripTextLeft, y + kStripBandTop, 40,
+                           kStripBandHeight, TRUE);
+  if (ch.status) MoveWindow(ch.status, x + kStripTextLeft + 44, y + kStripBandTop, 176,
+                            kStripBandHeight, TRUE);
+  if (ch.btn) MoveWindow(ch.btn, x + kBtnLeft, y + g_lay.btnTop, kBtnSize, kBtnSize, TRUE);
+  if (ch.stop) MoveWindow(ch.stop, x + kStopLeft, y + g_lay.stopTop, kStopSize, kStopSize, TRUE);
+  if (ch.undo) MoveWindow(ch.undo, x + kUndoLeft, y + g_lay.undoTop, kUndoSize, kUndoSize, TRUE);
+  if (ch.muteBtn) MoveWindow(ch.muteBtn, x + kMuteLeft, y + g_lay.muteTop, kMuteSize,
+                             kMuteSize, TRUE);
+  if (ch.meter) MoveWindow(ch.meter, x + kMeterX, y + g_lay.meterTop, kMeterWidth,
+                           kMeterHeight, TRUE);
+  if (ch.slider) MoveWindow(ch.slider, x + kFaderLeft, y + g_lay.faderTop, faderW,
+                            kFaderHeight, TRUE);
+  if (ch.scale) MoveWindow(ch.scale, x + kFaderLeft, y + g_lay.scaleTop, faderW,
+                           g_lay.scaleHeight, TRUE);
+}
+
+// Puts every strip where the pitch of the moment says it goes. Creation, resize and
+// the window finding its own height all end here, so the column cannot be laid out
+// two different ways.
+void RelayoutStrips()
+{
+  for (int i = 0; i < kMaxMixerChannels; ++i) PlaceStrip(i);
+  if (g_main) InvalidateRect(g_main, nullptr, TRUE);
+}
+
+// Reads the height the window actually has and gives the mixer column its pitch.
+// Returns false when nothing moved, so a caller does not repaint for nothing.
+bool ApplyWindowHeight(int clientHeight)
+{
+  const int row = RowHeightForClient(clientHeight);
+  if (row == g_lay.rowHeight) return false;
+  FillStripLayout(row);
+  RelayoutStrips();
+  return true;
+}
+
+// Sizes the window for the full mixer, without ever taking height away: a window the
+// player made taller on purpose stays taller, and the strips simply grow.
 void LayoutMainWindow()
 {
   RECT rc{0, 0, kWinWidth, WindowHeightFor(kMaxMixerChannels)};
   const DWORD style = static_cast<DWORD>(GetWindowLongA(g_main, GWL_STYLE));
   AdjustWindowRect(&rc, style, FALSE);
+  RECT client{};
+  GetClientRect(g_main, &client);
+  if (client.bottom >= WindowHeightFor(kMaxMixerChannels))
+  {
+    ApplyWindowHeight(client.bottom);
+    return;
+  }
   SetWindowPos(g_main, nullptr, 0, 0, rc.right - rc.left, rc.bottom - rc.top,
                SWP_NOMOVE | SWP_NOZORDER);
 }
@@ -4212,11 +4291,10 @@ const char* KeyNameFor(BYTE vk);
 // Creates one channel strip. The unit has three controls per track - the round
 // [play/record] button, the [stop] button and the volume fader - and this has
 // the same three, plus the level meter and the readout line that stand for what
-// the display shows.
+// the display shows. The controls are born without a place of their own: PlaceStrip
+// gives it to them at the end, which is the same call a resize makes.
 void CreateChannelControls(int idx)
 {
-  const int y = kStripTop + idx * kRowHeight;
-  const int x = kStripLeft;
   // A fresh strip recovers the measure setting saved for its slot.
   g_mixer.ch[idx].measure.store(g_measurePref[idx] ? g_measurePref[idx] : kMeasureFree,
                                 std::memory_order_relaxed);
@@ -4233,7 +4311,7 @@ void CreateChannelControls(int idx)
   g_mixer.ch[idx].fadeStep.store(0, std::memory_order_relaxed);
 
   g_mixer.ch[idx].frame = AddControl(g_main, "STATIC", "",
-                                     SS_LEFT | WS_BORDER, x, y, kRowWidth, kFrameHeight, 0);
+                                     SS_LEFT | WS_BORDER, 0, 0, 0, 0, 0);
 
   char label[32];
   sprintf(label, "Ch %d", idx + 1);
@@ -4245,28 +4323,24 @@ void CreateChannelControls(int idx)
                idx + 1, KeyNameFor(kTrackKeys[0][idx]), KeyNameFor(kTrackKeys[1][idx]),
                KeyNameFor(kTrackKeys[2][idx]), KeyNameFor(kTrackKeys[3][idx]));
   g_mixer.ch[idx].label = AddControl(g_main, "STATIC", label, SS_LEFT | SS_CENTERIMAGE,
-                                     x + kStripTextLeft, y + kStripBandTop, 40, kStripBandHeight,
-                                     0, true, tip);
+                                     0, 0, 0, 0, 0, true, tip);
 
   std::snprintf(tip, sizeof(tip), "Pista %d: che sta facendo adesso (vuota, REC, in play o overdub) "
                     "e quanto dura il suo giro.", idx + 1);
   g_mixer.ch[idx].status = AddControl(g_main, "STATIC", "", SS_LEFT | SS_CENTERIMAGE,
-                                      x + kStripTextLeft + 44, y + kStripBandTop, 176, kStripBandHeight,
-                                      IDC_CH_STATUS_BASE + idx, true, tip);
+                                      0, 0, 0, 0, IDC_CH_STATUS_BASE + idx, true, tip);
 
   std::snprintf(tip, sizeof(tip), "Pista %d: premi per registrare il giro. Con un loop gia pronto "
                     "riparte in overdub, o si rimette in play: lo decide Azione Rec.",
                idx + 1);
   g_mixer.ch[idx].btn = AddControl(g_main, kBtnClass, "", WS_TABSTOP,
-                                   x + kBtnLeft, y + kBtnTop, kBtnSize, kBtnSize,
-                                   IDC_CH_BTN_BASE + idx, true, tip);
+                                   0, 0, 0, 0, IDC_CH_BTN_BASE + idx, true, tip);
 
   std::snprintf(tip, sizeof(tip), "Ferma la pista %d secondo il suo Arresto; un secondo colpo la "
                     "ferma subito. Tenendola due secondi cancella anche il loop.",
                idx + 1);
   g_mixer.ch[idx].stop = AddControl(g_main, kStopClass, "", WS_TABSTOP,
-                                    x + kStopLeft, y + kStopTop, kStopSize, kStopSize,
-                                    IDC_CH_STOP_BASE + idx, true, tip);
+                                    0, 0, 0, 0, IDC_CH_STOP_BASE + idx, true, tip);
 
   // The undo of this track: the unit routes the history through its global
   // selector, here a mistake on a channel is corrected on that channel.
@@ -4274,8 +4348,7 @@ void CreateChannelControls(int idx)
                     "Si spegne mentre la pista registra o quando non c'e' piu' "
                     "niente da scalare.", idx + 1);
   g_mixer.ch[idx].undo = AddControl(g_main, kUndoClass, "", WS_TABSTOP,
-                                    x + kUndoLeft, y + kUndoTop, kUndoSize, kUndoSize,
-                                    IDC_CH_UNDO_BASE + idx, true, tip);
+                                    0, 0, 0, 0, IDC_CH_UNDO_BASE + idx, true, tip);
   g_mixer.ch[idx].undoReady = 0;
 
   std::snprintf(tip, sizeof(tip), "Zittisce la pista %d senza fermarle il giro: il loop continua a "
@@ -4283,8 +4356,7 @@ void CreateChannelControls(int idx)
                     "sulla tastiera e' %s.",
                 idx + 1, KeyNameFor(kTrackKeys[kKeyMute][idx]));
   g_mixer.ch[idx].muteBtn = AddControl(g_main, kMuteClass, "", WS_TABSTOP,
-                                       x + kMuteLeft, y + kMuteTop, kMuteSize, kMuteSize,
-                                       IDC_CH_MUTE_BASE + idx, true, tip);
+                                       0, 0, 0, 0, IDC_CH_MUTE_BASE + idx, true, tip);
   g_mixer.ch[idx].muteShown = g_mixer.ch[idx].mute.load(std::memory_order_relaxed) ? 1 : 0;
 
   g_meterVal[idx] = 0.0f;
@@ -4292,8 +4364,7 @@ void CreateChannelControls(int idx)
   std::snprintf(tip, sizeof(tip), "Livello della pista %d: durante la registrazione mostra cio' che "
                     "sta entrando, in play quello che suona.", idx + 1);
   g_mixer.ch[idx].meter = AddControl(g_main, kMeterClass, "", 0,
-                                     x + kMeterX, y + kMeterTop, kMeterWidth, kMeterHeight,
-                                     IDC_CH_METER_BASE + idx, true, tip);
+                                     0, 0, 0, 0, IDC_CH_METER_BASE + idx, true, tip);
 
   // The fader of the track, beside its three buttons.
   //
@@ -4306,11 +4377,9 @@ void CreateChannelControls(int idx)
                     idx + 1);
   HWND slider = AddControl(g_main, "msctls_trackbar32", "",
                            TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-                           x + kFaderLeft, y + kFaderTop, kRowWidth - kFaderLeft - 8,
-                           kFaderHeight, IDC_CH_SLIDER_BASE + idx, false, tip);
+                           0, 0, 0, 0, IDC_CH_SLIDER_BASE + idx, false, tip);
   SendMessageA(slider, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
   SendMessageA(slider, TBM_SETPOS, TRUE, 80);
-  ShowWindow(slider, SW_SHOW);
   g_mixer.ch[idx].slider = slider;
 
   // The marks of the fader, in the band under it. They are a window of their own and
@@ -4321,10 +4390,12 @@ void CreateChannelControls(int idx)
                     "quarto, -36 e' un sessantesimo. Sotto il -36 la levetta chiude il canale.",
                     idx + 1);
   g_mixer.ch[idx].scale = AddControl(g_main, kFaderScaleClass, "", 0,
-                                     x + kFaderLeft, y + kScaleTop,
-                                     kRowWidth - kFaderLeft - 8, kScaleHeight,
-                                     IDC_CH_SCALE_BASE + idx, true, tip);
+                                     0, 0, 0, 0, IDC_CH_SCALE_BASE + idx, true, tip);
 
+  // The strip gets its rectangles from the same call a resize uses, and the fader is
+  // only shown once it stands where it belongs.
+  PlaceStrip(idx);
+  ShowWindow(g_mixer.ch[idx].slider, SW_SHOW);
   UpdateChannelStrip(idx);
   // A strip built under an already visible window inherits the pixels the
   // frame static painted before its own text existed, so the two text lines
@@ -7367,6 +7438,22 @@ LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
                   L"ASIO4ALL", MB_OK | (found ? MB_ICONINFORMATION : MB_ICONWARNING));
       return 0;
     }
+    // The window can be dragged, but not below what the two columns need: under
+    // that pitch a strip loses the decibel scale sitting under its fader.
+    case WM_GETMINMAXINFO: {
+      MINMAXINFO* mm = reinterpret_cast<MINMAXINFO*>(l);
+      const DWORD st = static_cast<DWORD>(GetWindowLongA(h, GWL_STYLE));
+      RECT rc{0, 0, kWinWidth, WindowHeightFor(kMaxMixerChannels)};
+      AdjustWindowRect(&rc, st, FALSE);
+      mm->ptMinTrackSize.x = rc.right - rc.left;
+      mm->ptMinTrackSize.y = rc.bottom - rc.top;
+      return 0;
+    }
+    case WM_SIZE:
+      // The mixer column is the part that follows the drag; the session column keeps
+      // its rows where they are, so the hand never has to chase a control.
+      if (HIWORD(l) > 0) ApplyWindowHeight(HIWORD(l));
+      return 0;
     case WM_CREATE:
       AddControl(h, "BUTTON", "Opzioni audio", BS_PUSHBUTTON | WS_TABSTOP,
                  10, 10, 118, 28, IDC_BTN_OPTIONS,
@@ -7675,7 +7762,11 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR cmdLine, int show)
   InitCommonControlsEx(&icc);
 
   RECT rc{0, 0, kWinWidth, WindowHeightFor(kMaxMixerChannels)};
-  DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+  // WS_THICKFRAME so the window can be dragged: the mixer column takes whatever
+  // height it is given, and the dock that will live under it needs a window that
+  // can be made taller without the strips being squeezed.
+  DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
+                WS_THICKFRAME | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
   AdjustWindowRect(&rc, style, FALSE);
   char title[64];
   std::snprintf(title, sizeof(title), "%s %s", kAppTitle, kAppVersion);
